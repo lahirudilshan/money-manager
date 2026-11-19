@@ -5,10 +5,12 @@ import { Row, Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import type { HealthLabResult } from '~/db/schema';
 import { rangeBands } from '~/features/health/logic/labReports';
-import { canonicalKey } from '~/features/health/logic/healthMetrics';
+import { canonicalKey, normalRangeText } from '~/features/health/logic/healthMetrics';
+import type { Comparison } from '~/features/health/logic/reportCompare';
 import { adviceFor } from '~/features/health/logic/measureGuide';
 import { firstSentence, lowHighMeaning, plainName } from '~/features/health/logic/plainTests';
 import { formatLabValue, GlossaryText, LabStatusPill, labStatusStyle } from './LabUi';
+import { TrendLine } from './TrendChip';
 
 /**
  * One result on a report, readable by anyone:
@@ -22,18 +24,22 @@ import { formatLabValue, GlossaryText, LabStatusPill, labStatusStyle } from './L
  *   └───────────────────────────────────────────────┘
  *   What to do: Nothing urgent. Mention it at your next check-up.
  *
- * The everyday name leads and the printed one sits under it, so the row can
- * be matched to the paper. The low / normal / high guide is always open on a
- * result that is off, and one tap away on a normal one.
+ * Closed, a row is an overview: the everyday name, what normal is, and —
+ * when an earlier check-up had the same test — whether it got better or
+ * worse. Tap to open the low / normal / high guide, the printed name (to
+ * match the paper) and what to do.
  */
 export function ResultRow({
   result,
   initiallyOpen,
   onHistory,
+  comparison,
 }: {
   result: HealthLabResult;
   initiallyOpen: boolean;
   onHistory?: () => void;
+  /** This result against the same test at the last earlier check-up. */
+  comparison?: Comparison | null;
 }) {
   const { colors, radius, space } = useTheme();
   const [open, setOpen] = useState(initiallyOpen);
@@ -55,6 +61,7 @@ export function ResultRow({
   const off = zone === 'low' || zone === 'high';
   const advice = adviceFor(key, result.status, result);
   const mine = firstSentence(result.explanation);
+  const normalText = normalRangeText({ ...result, testKey: key });
 
   const lines = bands
     ? ([
@@ -85,11 +92,12 @@ export function ResultRow({
           <Text variant="bodyStrong" numberOfLines={2}>
             {name}
           </Text>
-          {showPrinted ? (
+          {normalText ? (
             <Text variant="caption" tone="secondary" numberOfLines={1}>
-              {`On the report: ${printed}`}
+              {`Normal: ${normalText}${result.unit ? ` ${result.unit}` : ''}`}
             </Text>
           ) : null}
+          <TrendLine comparison={comparison} />
         </View>
         <View style={{ alignItems: 'flex-end', gap: 4 }}>
           <Text variant="figure" style={{ fontVariant: ['tabular-nums'] }}>
@@ -97,6 +105,7 @@ export function ResultRow({
           </Text>
           <LabStatusPill status={result.status} />
         </View>
+        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.inkMuted} />
       </Pressable>
 
       {open ? (
@@ -166,6 +175,12 @@ export function ResultRow({
             </Text>
           ) : null}
 
+          {showPrinted ? (
+            <Text variant="caption" tone="secondary">
+              {`On the paper: ${printed}`}
+            </Text>
+          ) : null}
+
           {onHistory ? (
             <Pressable
               onPress={onHistory}
@@ -175,7 +190,7 @@ export function ResultRow({
             >
               <Ionicons name="trending-up" size={15} color={colors.accent} />
               <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
-                See all results and chart
+                See every check-up on a chart
               </Text>
             </Pressable>
           ) : null}

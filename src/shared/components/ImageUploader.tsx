@@ -10,7 +10,8 @@ import {
 import { isPdfAttachment, localRef } from '~/shared/lib/imageRef';
 import { resolveImageUri } from '~/shared/lib/imageCache';
 import { attachmentGate } from '~/shared/lib/attachmentGate';
-import { openAttachment, pickPdfFiles } from '~/shared/lib/attachmentPicker';
+import { pickPdfFiles } from '~/shared/lib/attachmentPicker';
+import { useDocumentViewer } from './DocumentViewer';
 import { useTheme } from '../theme/ThemeProvider';
 import { useDriveGate } from './DriveConnectSheet';
 import { Glyph, Label, Text } from './ui';
@@ -67,15 +68,19 @@ export function ImageUploader({
   const isPdf = isPdfAttachment(resolved ?? value);
 
   /** A PDF has no thumbnail; tapping it opens the system viewer. */
+  // Without a screen-specific viewer, open it full screen in the app (pinch to
+  // zoom; a PDF in its reader) rather than handing it to the share sheet.
+  const { open: openViewer, viewer } = useDocumentViewer();
   function viewAttachment() {
     if (onViewFullScreen && !isPdf) return onViewFullScreen();
-    if (resolved) void openAttachment(resolved);
+    if (value) openViewer({ id: value, title: label, imageUri: value, documentDate: new Date() });
   }
 
   return (
     <View style={{ gap: space.sm }}>
       {hideLabel ? null : <Label>{label.toUpperCase()}</Label>}
       {driveSheet}
+      {viewer}
 
       {value ? (
         <View
@@ -87,7 +92,7 @@ export function ImageUploader({
         >
           <Pressable
             onPress={viewAttachment}
-            disabled={!onViewFullScreen && !(isPdf && resolved)}
+            disabled={!resolved}
             accessibilityRole="imagebutton"
             accessibilityLabel={isPdf ? 'Open attached PDF' : 'View attached photo'}
             style={({ pressed }) => ({ opacity: pressed ? 0.8 : 1 })}

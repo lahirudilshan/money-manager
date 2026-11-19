@@ -56,6 +56,9 @@ export interface Classification {
  * That is a deliberately high bar: a veto beats all positive evidence, so a
  * rule that is merely "usually" true would silently delete real transactions.
  */
+/** Pay links on the state utilities' own domains. */
+const OFFICIAL_BILLER_LINK = /https?:\/\/[\w.-]*\b(?:waterboard\.lk|ceb\.lk|leco\.lk)\b/i;
+
 const DISQUALIFIERS: [name: string, pattern: RegExp][] = [
   /*
    * OTP / verification codes.
@@ -206,6 +209,12 @@ export function classifySms(input: string): Classification {
 
   // Conclusive disqualifiers beat any amount of positive evidence.
   for (const [name, pattern] of DISQUALIFIERS) {
+    /*
+     * A utility e-bill's "click to pay" link is the biller's own site, not
+     * marketing — NWSDB's water bill ends "To pay instantly click
+     * https://ebis.waterboard.lk/…" and was vetoed as a promo.
+     */
+    if (name === 'promo-visit' && OFFICIAL_BILLER_LINK.test(text)) continue;
     if (pattern.test(text)) return { ...empty, veto: name };
   }
 
@@ -251,7 +260,11 @@ export function classifySms(input: string): Classification {
   const isBillNotice =
     /\bbill\b[\s\S]{0,80}?\bdue\b/i.test(text) ||
     /\bdue\s+(?:on|by|date)\b/i.test(text) ||
-    /\b(?:outstanding|payable|amount\s+due)\b/i.test(text);
+    /\b(?:outstanding|payable|amount\s+due)\b/i.test(text) ||
+    // NWSDB's water e-bill opens "Bill Ref" and states "Total Due" a dozen
+    // lines later — too far apart for the bill…due pattern, so the whole
+    // statement was ignored as noise.
+    /\btotal\s+due\s*[:.]?\s*(?:rs\.?|lkr)/i.test(text);
 
   if (!hasMovement && !isBillNotice) {
     return { ...empty, score: Math.min(1, score), signals: [...signals, 'no-movement-verb'] };

@@ -1,0 +1,10 @@
+{
+  "name": "share-inbox",
+  "version": "1.0.0",
+  "description": "Takes the photos and files the Dayly share extension left on its named pasteboard.",
+  "license": "MIT",
+  "author": "Dayly",
+  "homepage": "https://github.com/expo/expo",
+  "private": true,
+  "main": "index.ts"
+}

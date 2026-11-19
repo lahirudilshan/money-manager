@@ -133,15 +133,17 @@ export function useLoanDraft({
   seedMethod,
   seedLentOn,
   seedNote,
+  seedPersonName,
 }: {
   existing?: BuddyLoan;
+  seedPersonName?: string;
   seedAmountMinor?: Minor;
   seedDirection?: LoanDirection;
   seedMethod?: LoanMethod;
   seedLentOn?: Date;
   seedNote?: string | null;
 } = {}): LoanDraft {
-  const [personName, setPersonName] = React.useState(existing?.personName ?? '');
+  const [personName, setPersonName] = React.useState(existing?.personName ?? seedPersonName ?? '');
   /** Everyone lent to before — so a typed name is saved in their spelling. */
   const knownLoans = useAppStore((s) => s.buddyLoans);
   /*
@@ -255,11 +257,21 @@ export function LoanFields({
   hideAmount,
   /** Shown above the fields — the SMS path explains why this is not spending. */
   intro,
+  /**
+   * The money is paying BACK an open loan, not starting one (SMS review only).
+   * Keeps the direction and person, drops everything that describes a NEW
+   * loan — "Another loan for…", the return date, method — and shows `notice`
+   * in their place.
+   */
+  repayMode,
+  notice,
 }: {
   draft: LoanDraft;
   existing?: BuddyLoan;
   hideAmount?: boolean;
   intro?: string;
+  repayMode?: boolean;
+  notice?: React.ReactNode;
 }) {
   const { colors, radius, space } = useTheme();
   const loans = useAppStore((s) => s.buddyLoans);
@@ -430,7 +442,9 @@ export function LoanFields({
         same friend is a deliberate "another one for Nuwan", with what they
         already owe in view.
       */}
-      {!existing && chosen ? (
+      {notice}
+
+      {!existing && chosen && !repayMode ? (
         <View
           style={{
             flexDirection: 'row',
@@ -519,6 +533,8 @@ export function LoanFields({
         </ScrollView>
       ) : null}
 
+      {repayMode ? null : (
+      <>
       {/*
         The due date as ONE row, not a toggle plus a field. "No date" and a
         picker were two controls answering one question.
@@ -643,6 +659,8 @@ export function LoanFields({
           />
         </>
       ) : null}
+      </>
+      )}
     </>
   );
 }

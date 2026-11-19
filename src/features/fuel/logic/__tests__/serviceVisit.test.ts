@@ -181,3 +181,30 @@ describe('autoTitle', () => {
     ).toBe('New tyres · Bridgestone 175/65 R15');
   });
 });
+
+describe('adding a bill line to the schedule', () => {
+  it('offers real jobs that are not on the schedule, never labour', async () => {
+    const { canAddToSchedule, customKeyFor } = await import('../serviceVisit');
+    expect(canAddToSchedule({ name: 'Full service', kind: 'part', itemKey: '' })).toBe(true);
+    expect(canAddToSchedule({ name: 'Labour', kind: 'labour', itemKey: '' })).toBe(false);
+    expect(canAddToSchedule({ name: 'Oil', kind: 'fluid', itemKey: 'engine_oil' })).toBe(false);
+    expect(customKeyFor('Full service', new Set())).toBe('custom:full_service');
+    expect(customKeyFor('Full service', new Set(['custom:full_service']))).toBe('custom:full_service_2');
+  });
+
+  it("keeps AI's interval guess only for lines with no schedule item", () => {
+    const bike = { kind: 'bike', fuelType: 'petrol' } as const;
+    const result = invoiceFromForm(
+      readForm(invoiceForm(scheduleFor('bike', 'petrol')), {
+        documentMatches: true,
+        lines: [
+          { name: 'Full service', kind: 'part', itemKey: null, repeatsEveryKm: 3000, repeatsEveryMonths: 6 },
+          { name: 'Engine oil 10W-30', kind: 'fluid', itemKey: 'engine_oil', repeatsEveryKm: 2000 },
+        ],
+      }).values,
+      bike,
+    );
+    expect(result.ok && result.invoice.lines[0]).toMatchObject({ itemKey: '', suggestEveryKm: 3000, suggestEveryMonths: 6 });
+    expect(result.ok && result.invoice.lines[1]).toMatchObject({ itemKey: 'engine_oil', suggestEveryKm: null });
+  });
+});

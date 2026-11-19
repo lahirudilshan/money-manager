@@ -68,7 +68,7 @@ export function vehicleMaintenancePlan(vehicle: Vehicle, today = new Date()): Ma
         odometer: s.odometer,
         title: s.title,
         itemNames: lines.map((i) => i.name),
-        confirmed: linked.has(s.id) || lines.some((l) => l.itemKey !== null),
+        confirmed: s.coverageConfirmed || linked.has(s.id) || lines.some((l) => l.itemKey !== null),
       };
     }),
     readings: fuelEntryRepo

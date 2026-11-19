@@ -5,7 +5,7 @@
  * (a new kind of data leaves the phone, a new AI use) asks everyone to read
  * and agree again, instead of quietly assuming the old "yes" covers it.
  */
-export const TERMS_VERSION = 4;
+export const TERMS_VERSION = 7;
 
 export const TERMS_SETTING = 'terms_accepted';
 
@@ -47,6 +47,8 @@ export const TERMS: TermsSection[] = [
     points: [
       'Dayly has no account for you and no server holding your data.',
       'If you connect Google Drive, backups and photos go to your own Drive.',
+      'When you save a link, Dayly opens that page once to get its title and picture — the site sees the visit, as if you had opened it. TikTok and YouTube links also ask TikTok or YouTube for the video title.',
+      'Trip-plan places are looked up on OpenStreetMap, which also draws the map. Only place names and the map area are sent.',
     ],
   },
   {
@@ -59,6 +61,7 @@ export const TERMS: TermsSection[] = [
       'Money is sent as totals only — never account or card numbers, SMS text or notes.',
       'A garage invoice or fill-up photo is sent only when AI is on and you attach one, to fill in the form, with your vehicle type and its maintenance list.',
       'Matching the maintenance schedule to your model sends only the make, model, year and engine you typed, with the maintenance list.',
+      'A trip plan is made only when you ask, in the Trip planner. It sends the trip\'s place, dates, how many are going and how you like to travel, and the titles, captions, addresses and your notes of the links in the collections you add to it.',
       'Some questions are also searched on Google.',
       'It is free. Dayly never turns on billing.',
       'You can get your own free Gemini with your Google email.',

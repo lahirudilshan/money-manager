@@ -34,6 +34,8 @@ export type ResetAreaKey =
   | 'buddyloans'
   | 'trackers'
   | 'documents'
+  | 'links'
+  | 'trips'
   | 'rules'
   | 'messages';
 
@@ -56,6 +58,13 @@ export interface ResetArea {
 
 /** Every table the app creates, children before the rows they reference. */
 export const ALL_TABLES: readonly string[] = [...SNAPSHOT_TABLES, ...Object.keys(NOT_BACKED_UP)];
+
+/**
+ * Tables that hold no user data, only the app's own bookkeeping — neither
+ * setup nor a record, and never an area the user picks. "Erase everything"
+ * still empties them; `clearTables` keeps the sync log consistent otherwise.
+ */
+export const BOOKKEEPING_TABLES: readonly string[] = ['sync_deletions'];
 
 /** Money moving, and the per-month facts derived from it. */
 const MONEY_RECORDS = [
@@ -156,6 +165,20 @@ export const RESET_AREAS: readonly ResetArea[] = [
     alsoErases: 'Files already in your Google Drive are not touched.',
   },
   {
+    key: 'links',
+    label: 'Collections',
+    hint: 'Collections and the links in them',
+    icon: 'link-outline',
+    tables: ['link_boards', 'saved_links'],
+  },
+  {
+    key: 'trips',
+    label: 'Trips',
+    hint: 'Trips and their plans',
+    icon: 'airplane-outline',
+    tables: ['trips'],
+  },
+  {
     key: 'rules',
     label: 'Learned merchants',
     hint: 'Shops the app has learned to sort',
@@ -195,7 +218,7 @@ export const RECORD_TABLES: readonly string[] = [
 
 /** What the `records` mode keeps, in words, for the sheet. */
 export const RECORDS_KEEP =
-  'Accounts, categories & bills, income, houses, loans, buddy loans, vehicles, family members & medicines, tracked items, documents and settings';
+  'Accounts, categories & bills, income, houses, loans, buddy loans, vehicles, family members & medicines, tracked items, documents, collections, trips and settings';
 export const RECORDS_ERASE =
   'Transactions, transfers, balances, paid ticks, fuel & service records, health visits, reports & readings, refills and bank messages';
 

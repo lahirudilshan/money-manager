@@ -8,11 +8,14 @@ import { AiScanCard, type ReadOutcome } from '~/features/ai/components/AiScanCar
 import { aiFill, aiFillBlocked } from '~/features/ai/services/aiFill';
 import { describeFuelRead, FUEL_PHOTO_FORM } from '~/features/fuel/logic/fuelPhoto';
 import { FUEL_STATIONS } from '~/features/fuel/logic/fuelStations';
-import { withMaintenanceCheck } from '~/features/fuel/services/maintenanceReminders';
+import {
+  syncAllMaintenanceReminders,
+  withMaintenanceCheck,
+} from '~/features/fuel/services/maintenanceReminders';
 import { formatAmountInput, parseAmount } from '~/shared/lib/money';
-import { fuelEntryRepo } from '../../../src/db/repositories';
+import { fuelEntryRepo } from '~/db/repositories';
 import { useModalClose } from '~/shared/hooks/useModalClose';
-import { useAppStore } from '../../../src/store/useAppStore';
+import { useAppActions, useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
@@ -31,7 +34,9 @@ export default function FuelEntryScreen() {
   const { colors, space } = useTheme();
   const closeModal = useModalClose();
   const router = useRouter();
-  const state = useAppStore();
+  const vehicles = useAppSelector((s) => s.vehicles);
+  const currency = useAppSelector((s) => s.currency);
+  const { refreshMiniAppData } = useAppActions();
   const { vehicle: vehicleId, id: entryId } = useLocalSearchParams<{
     vehicle?: string;
     id?: string;
@@ -54,9 +59,8 @@ export default function FuelEntryScreen() {
   // being corrected belongs where it was logged, not wherever the list was.
   const vehicle = useMemo(
     () =>
-      state.vehicles.find((v) => v.id === (existing?.vehicleId ?? vehicleId)) ??
-      state.vehicles[0],
-    [state.vehicles, vehicleId, existing],
+      vehicles.find((v) => v.id === (existing?.vehicleId ?? vehicleId)) ?? vehicles[0],
+    [vehicles, vehicleId, existing],
   );
 
   const [odometer, setOdometer] = useState(() =>
@@ -108,7 +112,33 @@ export default function FuelEntryScreen() {
   }
 
   const odometerValue = Number.parseFloat(odometer.replace(/,/g, ''));
-  const litresValue = Number.parseFloat(litres);
+  // A decimal comma ("33,8") is how many keyboards type litres; parseFloat would read 33.
+  const litresValue = Number.parseFloat(litres.replace(',', '.'));
+
+  /*
+   * The readings either side of this fill, by date. An odometer only goes up,
+   * so a reading below an earlier fill (or above a later one) is a typo — and
+   * one wrong odometer corrupts the km/L of the tanks on both sides of it.
+   */
+  const neighbours = useMemo(() => {
+    if (!vehicle) return { before: null, after: null };
+    const others = fuelEntryRepo.byVehicle(vehicle.id).filter((f) => f.id !== existing?.id);
+    const before = others
+      .filter((f) => f.filledAt.getTime() <= filledAt.getTime())
+      .reduce<(typeof others)[number] | null>((best, f) => (!best || f.odometer > best.odometer ? f : best), null);
+    const after = others
+      .filter((f) => f.filledAt.getTime() > filledAt.getTime())
+      .reduce<(typeof others)[number] | null>((best, f) => (!best || f.odometer < best.odometer ? f : best), null);
+    return { before, after };
+  }, [vehicle, existing, filledAt]);
+  const shortDate = (d: Date) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const odometerWarning = !Number.isFinite(odometerValue)
+    ? null
+    : neighbours.before && odometerValue < neighbours.before.odometer
+      ? `Lower than ${neighbours.before.odometer.toLocaleString()} on ${shortDate(neighbours.before.filledAt)} — an odometer only goes up. Check the reading or the date.`
+      : neighbours.after && odometerValue > neighbours.after.odometer
+        ? `Higher than ${neighbours.after.odometer.toLocaleString()} logged later, on ${shortDate(neighbours.after.filledAt)}. Check the reading or the date.`
+        : null;
   const canSave =
     Boolean(vehicle) && Number.isFinite(odometerValue) && Number.isFinite(litresValue) && litresValue > 0;
 
@@ -140,7 +170,7 @@ export default function FuelEntryScreen() {
       }
     });
 
-    state.refresh();
+    refreshMiniAppData();
     router.back();
   }
 
@@ -159,7 +189,9 @@ export default function FuelEntryScreen() {
           style: 'destructive',
           onPress: () => {
             fuelEntryRepo.remove(existing.id);
-            state.refresh();
+            refreshMiniAppData();
+            // The odometer may have just gone back down — the reminders move with it.
+            void syncAllMaintenanceReminders(vehicles);
             router.back();
           },
         },
@@ -203,6 +235,8 @@ export default function FuelEntryScreen() {
         onChange={setImageUri}
         onRead={readPhoto}
         hasData={Boolean(odometer || litres || amount)}
+        viewTitle={vehicle ? `${vehicle.name} · fill-up` : 'Fill-up photo'}
+        viewDate={filledAt}
         deleteOnReplace={!editing}
       />
 
@@ -212,11 +246,19 @@ export default function FuelEntryScreen() {
         label={`Odometer (${unit})`}
         value={odometer}
         onChangeText={setOdometer}
-        placeholder="e.g. 47310"
         keyboardType="numeric"
         // The keyboard would cover the scan card; only jump to typing when AI is off.
         autoFocus={!editing && aiFillBlocked() !== null}
+        // Last reading, so the number to beat is in view while typing.
+        placeholder={
+          neighbours.before ? `Last: ${neighbours.before.odometer.toLocaleString()}` : 'e.g. 47310'
+        }
       />
+      {odometerWarning ? (
+        <Text variant="caption" color={colors.pending} style={{ fontWeight: '700', marginTop: -8 }}>
+          {odometerWarning}
+        </Text>
+      ) : null}
 
       <Field
         label="Litres"
@@ -230,7 +272,7 @@ export default function FuelEntryScreen() {
         label="What it cost"
         value={amount}
         onChangeText={setAmount}
-        currency={state.currency}
+        currency={currency}
         hero={false}
       />
 

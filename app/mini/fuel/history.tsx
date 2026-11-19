@@ -7,7 +7,7 @@ import { Screen } from '~/shared/components/Screen';
 import { tankWindows, type FuelFill } from '~/features/fuel/logic/fuel';
 import { formatMoney } from '~/shared/lib/money';
 import { fuelEntryRepo } from '../../../src/db/repositories';
-import { useAppStore } from '../../../src/store/useAppStore';
+import { useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
@@ -31,19 +31,19 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 export default function FuelHistoryScreen() {
   const { colors, space } = useTheme();
   const router = useRouter();
-  const state = useAppStore();
+  const vehicles = useAppSelector((s) => s.vehicles);
   const { vehicle: vehicleId } = useLocalSearchParams<{ vehicle?: string }>();
 
   const vehicle = useMemo(
-    () => state.vehicles.find((v) => v.id === vehicleId) ?? state.vehicles[0],
-    [state.vehicles, vehicleId],
+    () => vehicles.find((v) => v.id === vehicleId) ?? vehicles[0],
+    [vehicles, vehicleId],
   );
 
   // Read straight from the repository, like the rest of the mini-app — fill-ups
-  // are not in the global store. `state.vehicles` re-runs this after a write.
+  // are not in the global store. `vehicles` re-runs this after a write.
   const fills = useMemo(
     () => (vehicle ? fuelEntryRepo.byVehicle(vehicle.id) : []),
-    [vehicle, state.vehicles],
+    [vehicle, vehicles],
   );
 
   /** Measured efficiency per closing fill, so a row can show its own figure. */
@@ -132,6 +132,10 @@ export default function FuelHistoryScreen() {
                         {new Date(row.filledAt).toLocaleDateString(undefined, {
                           day: 'numeric',
                           month: 'short',
+                          // Backdated fills can be last year's; say so.
+                          ...(new Date(row.filledAt).getFullYear() !== new Date().getFullYear()
+                            ? { year: 'numeric' as const }
+                            : {}),
                         })}
                         {' · '}
                         {row.odometer.toLocaleString()} {unit}

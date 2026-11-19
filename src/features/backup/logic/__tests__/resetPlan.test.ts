@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { SNAPSHOT_TABLES } from '~/features/backup/logic/backup';
 import {
   ALL_TABLES,
+  BOOKKEEPING_TABLES,
   RECORD_TABLES,
   RESET_AREAS,
   rowsToClear,
@@ -68,9 +69,12 @@ describe('erase records, keep setup', () => {
       // A vehicle's own schedule — setup, like the vehicle itself.
       'maintenance_overrides',
       'buddy_loans', 'buddy_repayments', 'tracked_items', 'doc_folders', 'doc_files',
+      'link_boards', 'saved_links', 'trips',
     ]);
     const records = new Set(RECORD_TABLES);
-    expect(ALL_TABLES.filter((t) => !setup.has(t) && !records.has(t))).toEqual([]);
+    expect(
+      ALL_TABLES.filter((t) => !setup.has(t) && !records.has(t) && !BOOKKEEPING_TABLES.includes(t)),
+    ).toEqual([]);
   });
 });
 
@@ -82,7 +86,11 @@ describe('erase chosen areas', () => {
 
   it('every table can be reached through some area', () => {
     const reachable = new Set(RESET_AREAS.flatMap((a) => a.tables));
-    expect(ALL_TABLES.filter((t) => t !== 'settings' && !reachable.has(t))).toEqual([]);
+    expect(
+      ALL_TABLES.filter(
+        (t) => t !== 'settings' && !reachable.has(t) && !BOOKKEEPING_TABLES.includes(t),
+      ),
+    ).toEqual([]);
   });
 
   it('names only tables that exist', () => {

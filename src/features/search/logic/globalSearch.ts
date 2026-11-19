@@ -22,6 +22,8 @@ export type SearchScope =
   | 'income'
   | 'sms'
   | 'documents'
+  | 'links'
+  | 'trips'
   | 'vehicles'
   | 'buddyloans'
   | 'trackers'
@@ -47,11 +49,35 @@ export const SCOPES: ScopeInfo[] = [
   { id: 'income', label: 'Income', icon: 'trending-up-outline', color: '#16A34A' },
   { id: 'sms', label: 'SMS', icon: 'chatbox-ellipses-outline', color: '#475569' },
   { id: 'documents', label: 'Documents', icon: 'folder-open-outline', color: '#CA8A04', addOn: 'documents' },
+  { id: 'links', label: 'Collections', icon: 'albums-outline', color: '#0284C7', addOn: 'links' },
+  { id: 'trips', label: 'Trips', icon: 'airplane-outline', color: '#4F46E5', addOn: 'trips' },
   { id: 'vehicles', label: 'Vehicles', icon: 'car-sport-outline', color: '#0E9F6E', addOn: 'fuel' },
   { id: 'buddyloans', label: 'Buddy loans', icon: 'people-outline', color: '#0E7C86', addOn: 'buddyloans' },
   { id: 'trackers', label: 'Trackers', icon: 'repeat-outline', color: '#7C3AED', addOn: 'trackers' },
   { id: 'health', label: 'Health', icon: 'heart-outline', color: '#D6336C', addOn: 'health' },
 ];
+
+/**
+ * A page's search context: the scopes a page opens Search with, as the
+ * `only` route param ("links,trips"). Unknown or unavailable ids are dropped;
+ * none left means no context — search everything.
+ */
+export function parseOnly(raw: string | null | undefined, available: readonly ScopeInfo[]): ScopeInfo[] {
+  if (!raw) return [];
+  const wanted = new Set(raw.split(',').map((s) => s.trim()));
+  return available.filter((s) => wanted.has(s.id));
+}
+
+/** What to type, for the empty state of a page's search. */
+export const SCOPE_HINTS: Partial<Record<SearchScope, string>> = {
+  links: 'Type a title, place, dish, creator, tag like food, or a platform like tiktok.',
+  trips: 'Type a trip, a place in its plan, or who is going.',
+  documents: 'Type a title, tag, folder or file name.',
+  vehicles: 'Type a vehicle, number plate, fuel station or service.',
+  health: 'Type a person, medicine, doctor, test or report.',
+  buddyloans: 'Type a friend or what the loan was for.',
+  trackers: 'Type a tracker or a note.',
+};
 
 /** The scopes that exist for this user: the core ones plus each enabled add-on's. */
 export function availableScopes(enabled: ReadonlySet<MiniAppId>): ScopeInfo[] {
@@ -65,8 +91,16 @@ export interface SearchItem {
   title: string;
   /** One line under the title: where it lives, the date, who it is for. */
   subtitle?: string;
-  /** Text that should match but isn't shown: notes, tags, bank, raw SMS. */
+  /** Text that should match but isn't shown: notes, bank, raw SMS. */
   details?: (string | null | undefined)[];
+  /** Search tags (Documents, Collections): a tag hit outranks the details. */
+  tags?: readonly string[];
+  /**
+   * The tags a typed word implies in this item's add-on — "restaurant" →
+   * ["food"] for a saved link. Lets a tag the item was given automatically
+   * match a word the user never wrote.
+   */
+  tagTopics?: (term: string) => string[];
   /** Shown as the row's figure. */
   amountMinor?: number | null;
   /** Money in shows green with "+"; out shows ink. Absent = a plain figure. */
@@ -115,8 +149,8 @@ function recencyBoost(date: Date | null | undefined, now: number): number {
 /**
  * Score one item, or null when some word doesn't match.
  *
- * Per word: exact title word 10, title prefix 7, kind/subtitle prefix 3,
- * hidden-details prefix 1. On top: the whole query equal to the title (+25),
+ * Per word: exact title word 10, title prefix 7, exact tag 6, tag prefix 4,
+ * kind/subtitle prefix 3, a tag the word implies 3, hidden-details prefix 1. On top: the whole query equal to the title (+25),
  * the title starting with it (+12), the phrase appearing in the title (+6),
  * every word landing in the title (+5), and a little for recency. Shorter
  * titles win ties: "Fuel" before "Fuel for the generator".
@@ -126,6 +160,7 @@ interface Tokens {
   titleWords: string[];
   shownWords: string[];
   hiddenWords: string[];
+  tagWords: string[];
 }
 
 /**
@@ -143,6 +178,7 @@ function tokensOf(item: SearchItem): Tokens {
       titleWords: words(item.title),
       shownWords: words([item.kind, item.subtitle].filter(Boolean).join(' ')),
       hiddenWords: words((item.details ?? []).filter((d): d is string => !!d).join(' ')),
+      tagWords: (item.tags ?? []).flatMap((t) => [t.toLowerCase(), ...words(t)]),
     };
     tokenCache.set(item, tokens);
   }
@@ -150,7 +186,7 @@ function tokensOf(item: SearchItem): Tokens {
 }
 
 function scoreItem(item: SearchItem, terms: string[], phrase: string, now: number): number | null {
-  const { title, titleWords, shownWords, hiddenWords } = tokensOf(item);
+  const { title, titleWords, shownWords, hiddenWords, tagWords } = tokensOf(item);
 
   let score = 0;
   let allInTitle = true;
@@ -159,7 +195,10 @@ function scoreItem(item: SearchItem, terms: string[], phrase: string, now: numbe
     else if (titleWords.some((w) => w.startsWith(term))) score += 7;
     else {
       allInTitle = false;
-      if (shownWords.some((w) => w.startsWith(term))) score += 3;
+      if (tagWords.includes(term)) score += 6;
+      else if (tagWords.some((w) => w.startsWith(term))) score += 4;
+      else if (shownWords.some((w) => w.startsWith(term))) score += 3;
+      else if (item.tagTopics && tagWords.length > 0 && item.tagTopics(term).some((t) => tagWords.includes(t))) score += 3;
       else if (hiddenWords.some((w) => w.startsWith(term))) score += 1;
       else return null;
     }

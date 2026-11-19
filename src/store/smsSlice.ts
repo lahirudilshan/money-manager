@@ -29,6 +29,7 @@ import {
   transferAmountKey,
 } from '~/features/sms/logic/merchantRules';
 import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
+import { FOREIGN_SKIP_REASON } from '~/features/sms/logic/accountMasks';
 import { matchTransferToAccount } from '~/features/budget/logic/autoTransfer';
 import { periodKey } from '~/features/budget/logic/planning';
 import {
@@ -671,7 +672,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
           raw: entry.row.raw,
           fingerprint: fingerprintMessage(entry.row.raw),
           outcome: 'skipped',
-          reason: 'Not one of your accounts',
+          reason: FOREIGN_SKIP_REASON,
           amountMinor: entry.sms.amountMinor,
           merchant: entry.sms.merchant,
           kind: entry.sms.kind,
@@ -1181,7 +1182,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
               raw: entry.raw,
               fingerprint: fingerprintMessage(entry.raw),
               outcome: 'skipped',
-              reason: 'Not one of your accounts',
+              reason: FOREIGN_SKIP_REASON,
               amountMinor: entry.sms.amountMinor,
               merchant: entry.sms.merchant,
               kind: entry.sms.kind,

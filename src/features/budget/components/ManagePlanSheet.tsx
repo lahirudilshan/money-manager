@@ -168,7 +168,10 @@ export function ManagePlanSheet({
       return;
     }
 
-    Alert.alert(`Delete “${name}”?`, 'Its logged history goes with it.', [
+    // `deleteSubcategory` ARCHIVES a line that has payments, so the history
+    // stays — this used to say it "goes with it", which scared people off
+    // tidying a plan they were afraid of losing money records from.
+    Alert.alert(`Delete “${name}”?`, 'It leaves your plan. Payments already recorded on it stay in your history.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',

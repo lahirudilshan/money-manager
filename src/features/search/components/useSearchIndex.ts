@@ -2,6 +2,8 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { transactionRepo } from '~/db/repositories/board';
 import { docFileRepo, docFolderRepo } from '~/db/repositories/documents';
+import { linkBoardRepo, savedLinkRepo } from '~/db/repositories/links';
+import { tripRepo } from '~/db/repositories/trips';
 import { fuelEntryRepo, vehicleServiceRepo } from '~/db/repositories/fuel';
 import {
   healthDocumentRepo,
@@ -21,11 +23,20 @@ import type {
   HealthMedicine,
   HealthReading,
   HealthVisit,
+  LinkBoard,
+  SavedLink,
+  Trip,
   RefillRow,
   Transaction,
   VehicleService,
 } from '~/db/schema';
 import { pathLabel } from '~/features/documents/logic/folders';
+import { platformInfo } from '~/features/links/logic/linkUrl';
+import { boardKind } from '~/features/links/logic/boards';
+import { linkTopicsOfWord } from '~/features/links/logic/linkTags';
+import { topicsOfWord as docTopicsOfWord } from '~/features/documents/logic/search';
+import { parseStoredPlan } from '~/features/trips/logic/tripPlan';
+import { formatTripDates } from '~/features/trips/logic/trips';
 import { useAppSelector, useAppStore } from '~/store/useAppStore';
 import { accountLabel, accountName } from '~/shared/data/banks';
 import { formatDateLabel } from '~/shared/lib/dates';
@@ -38,6 +49,9 @@ interface Loaded {
   transactions: Transaction[];
   files: DocFile[];
   folders: DocFolder[];
+  links: SavedLink[];
+  boards: LinkBoard[];
+  trips: Trip[];
   medicines: HealthMedicine[];
   visits: HealthVisit[];
   healthDocs: HealthDocument[];
@@ -53,6 +67,9 @@ const EMPTY: Loaded = {
   transactions: [],
   files: [],
   folders: [],
+  links: [],
+  boards: [],
+  trips: [],
   medicines: [],
   visits: [],
   healthDocs: [],
@@ -80,6 +97,17 @@ function humanize(value: string | null | undefined): string {
 }
 
 /** A failed read shows as no results for that source, never a crash. */
+/** Stored tags ("food ella") as a list; tolerates old comma-separated ones. */
+function splitTags(raw: string | null | undefined): string[] {
+  return (raw ?? '').split(/[\s,]+/).map((t) => t.trim().toLowerCase()).filter(Boolean);
+}
+
+/** "#food #ella" for a subtitle, or null. */
+function tagLine(raw: string | null | undefined, max = 3): string | null {
+  const tags = splitTags(raw).slice(0, max);
+  return tags.length > 0 ? tags.map((t) => `#${t}`).join(' ') : null;
+}
+
 function safe<T>(read: () => T[]): T[] {
   try {
     return read();
@@ -107,6 +135,9 @@ function readAll(): Loaded {
     transactions: safe(() => transactionRepo.all()),
     files: enabled.has('documents') ? safe(() => docFileRepo.all()) : [],
     folders: enabled.has('documents') ? safe(() => docFolderRepo.all()) : [],
+    links: enabled.has('links') ? safe(() => savedLinkRepo.all()) : [],
+    boards: enabled.has('links') ? safe(() => linkBoardRepo.all()) : [],
+    trips: enabled.has('trips') ? safe(() => tripRepo.all()) : [],
     medicines: people.flatMap((p) => safe(() => healthMedicineRepo.byPerson(p.id))),
     visits: people.flatMap((p) => safe(() => healthVisitRepo.byPerson(p.id))),
     healthDocs: people.flatMap((p) => safe(() => healthDocumentRepo.byPerson(p.id))),
@@ -293,13 +324,80 @@ export function useSearchIndex(): {
         key: `documents:${file.id}`,
         scope: 'documents',
         title: file.title,
-        subtitle: join(folder || 'Documents', file.tags?.split(',').map((t) => t.trim()).filter(Boolean).slice(0, 3).join(', ')),
-        details: [file.description, file.tags, file.fileName, folder],
+        subtitle: join(folder || 'Documents', tagLine(file.tags)),
+        details: [file.description, file.fileName, folder],
+        tags: splitTags(file.tags),
+        tagTopics: docTopicsOfWord,
         kind: file.pinned ? 'Pinned' : undefined,
         icon: file.mimeType?.startsWith('image/') ? 'image-outline' : 'document-text-outline',
         route: `/mini/documents/file?id=${file.id}`,
         date: asDate(file.createdAt),
       });
+    }
+
+    // Collections: each collection, and every link in one.
+    const boardName = new Map(loaded.boards.map((b) => [b.id, b.name]));
+    for (const board of loaded.boards) {
+      const kind = boardKind(board.kind);
+      const count = loaded.links.filter((l) => l.boardId === board.id).length;
+      out.push({
+        key: `links:board:${board.id}`,
+        scope: 'links',
+        title: board.name,
+        subtitle: join(kind.label, `${count} ${count === 1 ? 'link' : 'links'}`),
+        details: [board.note, kind.label],
+        kind: 'Collection',
+        icon: board.icon ?? kind.icon,
+        route: `/mini/links/board?id=${board.id}`,
+        date: asDate(board.updatedAt),
+      });
+    }
+    for (const link of loaded.links) {
+      const board = link.boardId ? boardName.get(link.boardId) : undefined;
+      const source = platformInfo(link.platform).label;
+      out.push({
+        key: `links:${link.id}`,
+        scope: 'links',
+        title: link.title,
+        subtitle: join(board ?? 'Unsorted', link.author ? `${source} · ${link.author}` : source, tagLine(link.tags, 2)),
+        details: [link.note, link.description, link.author, link.siteName, source, board, link.url],
+        tags: splitTags(link.tags),
+        tagTopics: linkTopicsOfWord,
+        kind: link.done ? 'Done' : undefined,
+        icon: platformInfo(link.platform).icon,
+        route: `/mini/links/board?id=${link.boardId && board ? link.boardId : 'unsorted'}`,
+        date: asDate(link.createdAt),
+      });
+    }
+
+    // Trips: each trip, and every place its plan names — "Nine Arches"
+    // finds the trip it is in.
+    for (const trip of loaded.trips) {
+      const plan = parseStoredPlan(trip.aiPlan);
+      out.push({
+        key: `trips:${trip.id}`,
+        scope: 'trips',
+        title: trip.name,
+        subtitle: join(trip.place, formatTripDates(trip.startsOn, trip.endsOn)),
+        details: [trip.note, trip.place, plan?.summary],
+        kind: plan ? 'Planned' : 'Trip',
+        icon: 'airplane-outline',
+        route: `/mini/trips/trip?id=${trip.id}`,
+        date: asDate(trip.updatedAt),
+      });
+      for (const place of plan ? [...plan.places, ...plan.nearby] : []) {
+        out.push({
+          key: `trips:${trip.id}:${place.name}`,
+          scope: 'trips',
+          title: place.name,
+          subtitle: join(place.area, trip.name),
+          details: [place.why, place.kind],
+          kind: 'Place',
+          icon: 'location-outline',
+          route: `/mini/trips/trip?id=${trip.id}`,
+          date: asDate(trip.updatedAt),
+        });
+      }
     }
 
     if (enabled.has('fuel')) {

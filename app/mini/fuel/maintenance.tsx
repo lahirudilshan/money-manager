@@ -15,8 +15,12 @@ import {
 } from '~/shared/components/ui';
 import { Screen } from '~/shared/components/Screen';
 import { Field, PillSelect } from '~/shared/components/forms';
+import { DatePickerField } from '~/shared/components/DatePickerField';
 import {
+  compactKm,
+  countdown,
   describeDue,
+  describeDueShort,
   describeRate,
   serviceMilestones,
   spanText,
@@ -74,7 +78,7 @@ export default function MaintenanceScreen() {
   const milestones = useMemo(
     () =>
       plan && vehicle
-        ? serviceMilestones(plan, vehicle.kind, 3, {
+        ? serviceMilestones(plan, vehicle.kind, 4, {
             lastCosts: lastItemCosts(vehicle),
             service: vehicle.serviceIntervalKm
               ? {
@@ -87,6 +91,8 @@ export default function MaintenanceScreen() {
         : [],
     [plan, vehicle],
   );
+  // "Due now" is already the Overdue / Due soon lists right above — not repeated.
+  const upcomingVisits = milestones.filter((m) => m.type !== 'now').slice(0, 3);
   const tailored = useMemo(
     () => (vehicle ? maintenanceOverrideRepo.byVehicle(vehicle.id).length : 0),
     [vehicle, vehicles],
@@ -111,6 +117,7 @@ export default function MaintenanceScreen() {
   const [showNa, setShowNa] = useState(false);
   const [condition, setCondition] = useState<VehicleCondition | null>(null);
   const [boughtAt, setBoughtAt] = useState('');
+  const [gotOn, setGotOn] = useState<Date>(() => vehicles.find((v) => v.id === vehicleId)?.createdAt ?? new Date());
 
   if (!vehicle || !plan) {
     return (
@@ -126,7 +133,8 @@ export default function MaintenanceScreen() {
     updateVehicle(vehicle.id, {
       condition,
       acquiredOdometer: Number.isFinite(odo) ? odo : condition === 'new' ? 0 : null,
-      acquiredAt: vehicle.acquiredAt ?? vehicle.createdAt,
+      // Asked, not assumed: the day it was added to Dayly is rarely the day it was got.
+      acquiredAt: gotOn,
     });
   }
 
@@ -198,6 +206,9 @@ export default function MaintenanceScreen() {
             onSelect={(key) => setCondition(key as VehicleCondition)}
           />
           {condition ? (
+            <DatePickerField label="Got it on" value={gotOn} onChange={setGotOn} />
+          ) : null}
+          {condition ? (
             <Field
               label={`Odometer when you got it (${unit}, optional)`}
               value={boughtAt}
@@ -210,85 +221,18 @@ export default function MaintenanceScreen() {
         </Surface>
       ) : null}
 
-      {/* The headline: how many things need doing, in the colours they carry below. */}
-      <Surface style={{ gap: space.md }}>
-        <Row justify="space-between">
-          <Count label="OVERDUE" value={plan.counts.overdue} color={colors.danger} />
-          <Count label="DUE SOON" value={plan.counts.soon} color={colors.pending} />
-          <Count label="ON TRACK" value={plan.counts.ok} color={colors.completed} />
-          <Count label="NO RECORD" value={plan.counts.unknown} color={colors.inkMuted} />
-        </Row>
-        <Divider />
-        <Text variant="caption" tone="muted">
-          {[
-            plan.currentOdometer != null
-              ? `Odometer ${Math.round(plan.currentOdometer).toLocaleString()} ${unit}`
-              : 'Log a fill-up to set the odometer',
-            plan.dailyDistance != null
-              ? `about ${Math.round(plan.dailyDistance)} ${unit} a day`
-              : null,
-            vehicle.condition ? (vehicle.condition === 'new' ? 'bought new' : 'bought used') : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </Text>
-      </Surface>
+      {/* The headline: one verdict, the split behind it, and the facts it rests on. */}
+      <SummaryCard
+        counts={plan.counts}
+        next={upcomingVisits[0] ?? null}
+        odometer={plan.currentOdometer}
+        perMonth={plan.dailyDistance != null ? plan.dailyDistance * 30.4 : null}
+        condition={vehicle.condition}
+        unit={unit}
+        vehicleName={vehicles.length > 1 ? vehicle.name : null}
+      />
 
-      {/* Tailored to the exact model, or an invitation to. */}
-      <Pressable
-        onPress={() => router.push(`/mini/fuel/model-schedule?vehicle=${vehicle.id}`)}
-        accessibilityRole="button"
-        style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}
-      >
-        <Surface>
-          <Row align="center" style={{ gap: space.md }}>
-            <Ionicons name="sparkles" size={18} color={colors.accent} />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text variant="bodyStrong">
-                {tailored > 0 ? `Matched to ${modelName ?? 'your model'}` : 'Match your exact model'}
-              </Text>
-              <Text variant="caption" tone="secondary">
-                {tailored > 0
-                  ? `${tailored} item${tailored === 1 ? '' : 's'} tailored · tap to look again or reset`
-                  : modelName
-                    ? `Use the ${modelName} manual's intervals and specs`
-                    : 'Add make, model and year to get your manual\'s intervals and specs'}
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
-          </Row>
-        </Surface>
-      </Pressable>
-
-      {milestones.length > 0 ? (
-        <View style={{ gap: space.sm }}>
-          <Label>NEXT SERVICES</Label>
-          <Text variant="caption" tone="secondary">
-            {plan.rate
-              ? `What to get done at each reading, and roughly when — you drive ${describeRate(plan.rate, unit)} (since ${plan.rate.since.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}).`
-              : 'What to get done at each reading. Log fill-ups for two weeks or more and Dayly estimates when you will get there.'}
-          </Text>
-          <Pressable onPress={() => router.push(`/mini/fuel/vehicle-edit?vehicle=${vehicle.id}`)} hitSlop={6}>
-            <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
-              {vehicle.serviceIntervalKm
-                ? `Serviced every ${Math.round(vehicle.serviceIntervalKm).toLocaleString()} ${unit}${vehicle.serviceIntervalMonths ? ` or ${vehicle.serviceIntervalMonths} months` : ''} · Change`
-                : 'Set how often this vehicle is serviced'}
-            </Text>
-          </Pressable>
-          {milestones.map((m) => (
-            <MilestoneCard
-              key={m.atOdometer ?? 'now'}
-              milestone={m}
-              unit={unit}
-              onOpen={(key) =>
-                router.push(`/mini/fuel/maintenance-item?vehicle=${vehicle.id}&key=${key}`)
-              }
-            />
-          ))}
-        </View>
-      ) : null}
-
-      {SECTIONS.map(({ status, label }) => {
+      {SECTIONS.filter((x) => x.status === 'overdue' || x.status === 'soon').map(({ status, label }) => {
         const rows = plan.items.filter((e) => e.status === status);
         if (rows.length === 0) return null;
         const collapsed = status === 'not_applicable' && !showNa;
@@ -334,6 +278,116 @@ export default function MaintenanceScreen() {
         );
       })}
 
+      {upcomingVisits.length > 0 ? (
+        <View style={{ gap: space.sm }}>
+          <Label>NEXT SERVICES</Label>
+          <Text variant="caption" tone="secondary">
+            {plan.rate
+              ? `What to get done at each reading, and roughly when — you drive ${describeRate(plan.rate, unit)} (since ${plan.rate.since.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}).`
+              : 'What to get done at each reading. Log fill-ups for two weeks or more and Dayly estimates when you will get there.'}
+          </Text>
+          <Pressable onPress={() => router.push(`/mini/fuel/vehicle-edit?vehicle=${vehicle.id}`)} hitSlop={6}>
+            <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
+              {vehicle.serviceIntervalKm
+                ? `Serviced every ${Math.round(vehicle.serviceIntervalKm).toLocaleString()} ${unit}${vehicle.serviceIntervalMonths ? ` or ${vehicle.serviceIntervalMonths} months` : ''} · Change`
+                : 'Set how often this vehicle is serviced'}
+            </Text>
+          </Pressable>
+          {upcomingVisits.map((m, index) => (
+            <MilestoneCard
+              key={`${m.type}-${index}`}
+              milestone={m}
+              unit={unit}
+              onOpen={(key) =>
+                router.push(`/mini/fuel/maintenance-item?vehicle=${vehicle.id}&key=${key}`)
+              }
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {SECTIONS.filter((x) => x.status !== 'overdue' && x.status !== 'soon').map(({ status, label }) => {
+        const rows = plan.items.filter((e) => e.status === status);
+        if (rows.length === 0) return null;
+        const collapsed = status === 'not_applicable' && !showNa;
+
+        return (
+          <View key={status} style={{ gap: space.sm }}>
+            <Row justify="space-between" align="center">
+              <Label>{label}</Label>
+              {status === 'not_applicable' ? (
+                <Pressable onPress={() => setShowNa((v) => !v)} hitSlop={10}>
+                  <Text variant="caption" tone="secondary">
+                    {showNa ? 'Hide' : `Show ${rows.length}`}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </Row>
+            {status === 'unknown' ? (
+              <Text variant="caption" tone="muted">
+                Nothing on record since you got it. Have these checked at your next service,
+                then mark them done so the schedule can count from there.
+              </Text>
+            ) : null}
+            {collapsed ? null : status === 'ok' ? (
+              <UpcomingGroups
+                rows={rows}
+                unit={unit}
+                odometer={plan.currentOdometer}
+                onOpen={(key) =>
+                  router.push(`/mini/fuel/maintenance-item?vehicle=${vehicle.id}&key=${key}`)
+                }
+              />
+            ) : (
+              <Surface padded={false}>
+                {rows.map((entry, index) => (
+                  <View key={entry.item.key}>
+                    {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
+                    <ItemRow
+                      entry={entry}
+                      unit={unit}
+                      color={tone(entry.status)}
+                      onPress={() =>
+                        router.push(
+                          `/mini/fuel/maintenance-item?vehicle=${vehicle.id}&key=${entry.item.key}`,
+                        )
+                      }
+                    />
+                  </View>
+                ))}
+              </Surface>
+            )}
+          </View>
+        );
+      })}
+
+      {/* Tailored to the exact model, or an invitation to. */}
+      <Pressable
+        onPress={() => router.push(`/mini/fuel/model-schedule?vehicle=${vehicle.id}`)}
+        accessibilityRole="button"
+        style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}
+      >
+        <Surface>
+          <Row align="center" style={{ gap: space.md }}>
+            <Ionicons name="sparkles" size={18} color={colors.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text variant="bodyStrong">
+                {tailored > 0 ? `Matched to ${modelName ?? 'your model'}` : 'Match your exact model'}
+              </Text>
+              <Text variant="caption" tone="secondary">
+                {tailored > 0
+                  ? `${tailored} item${tailored === 1 ? '' : 's'} tailored · tap to look again or reset`
+                  : modelName
+                    ? `Use the ${modelName} manual's intervals and specs`
+                    : 'Add make, model and year to get your manual\'s intervals and specs'}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
+          </Row>
+        </Surface>
+      </Pressable>
+
+
       <Text variant="caption" tone="muted">
         Intervals follow manufacturers&apos; severe-use schedules — heat, dust and stop-and-go
         traffic — which is normal driving here. Your owner&apos;s manual wins for your exact model.
@@ -345,29 +399,22 @@ export default function MaintenanceScreen() {
   );
 }
 
-function Count({ label, value, color }: { label: string; value: number; color: string }) {
-  return (
-    <View style={{ gap: 2, alignItems: 'center', flex: 1 }}>
-      <Text variant="figure" color={value > 0 ? color : undefined} tone={value > 0 ? undefined : 'muted'}>
-        {value}
-      </Text>
-      <Label>{label}</Label>
-    </View>
-  );
-}
-
 function ItemRow({
   entry,
   unit,
   color,
+  subtitle,
   onPress,
 }: {
   entry: MaintenanceItemStatus;
   unit: string;
   color: string;
+  /** Replaces the due line — a grouped row already has its reading in the header. */
+  subtitle?: string;
   onPress: () => void;
 }) {
   const { colors, space } = useTheme();
+  const left = countdown(entry, unit);
   return (
     <Pressable
       onPress={onPress}
@@ -402,14 +449,132 @@ function ItemRow({
           variant="caption"
           color={entry.status === 'overdue' || entry.status === 'soon' ? color : undefined}
           tone={entry.status === 'overdue' || entry.status === 'soon' ? undefined : 'muted'}
-          numberOfLines={1}
+          numberOfLines={2}
         >
-          {describeDue(entry, unit)}
+          {subtitle ?? describeDueShort(entry, unit)}
         </Text>
       </View>
+      {left ? (
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text variant="figure" color={left.caption === 'overdue' || entry.status === 'soon' ? color : undefined}>
+            {left.value}
+          </Text>
+          <Text variant="caption" tone="muted">
+            {left.caption}
+          </Text>
+        </View>
+      ) : null}
       <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
     </Pressable>
   );
+}
+
+/**
+ * One hue per upcoming km group: sky, mint, periwinkle, lime, cyan, in that
+ * order so neighbours never look alike. Bright pastels on dark, deeper tones
+ * on light. Amber and red stay reserved for "due soon" / "overdue".
+ */
+const UPCOMING_COLORS = {
+  dark: ['#5CB8FF', '#3DDBB4', '#8E9BFF', '#A8DC6E', '#4FD6EA'],
+  light: ['#1D7FE0', '#0C9C78', '#5160E0', '#4F8F1F', '#0789A8'],
+} as const;
+
+/**
+ * Upcoming items grouped by the reading they fall due at — "At 10,028 km" —
+ * so one garage visit's worth of work reads as one block. Each block has its
+ * own icon colour; time-only items (wipers, coolant by age) come last.
+ */
+function UpcomingGroups({
+  rows,
+  unit,
+  odometer,
+  onOpen,
+}: {
+  rows: MaintenanceItemStatus[];
+  unit: string;
+  odometer: number | null;
+  onOpen: (key: string) => void;
+}) {
+  const { colors, space, mode } = useTheme();
+  const palette = UPCOMING_COLORS[mode];
+  const groups = useMemo(() => {
+    const byKm = new Map<number, MaintenanceItemStatus[]>();
+    const dateOnly: MaintenanceItemStatus[] = [];
+    for (const entry of rows) {
+      if (entry.dueOdometer == null) dateOnly.push(entry);
+      else {
+        const km = Math.round(entry.dueOdometer);
+        byKm.set(km, [...(byKm.get(km) ?? []), entry]);
+      }
+    }
+    const soonest = (a: MaintenanceItemStatus, b: MaintenanceItemStatus) =>
+      (a.expectedDate?.getTime() ?? Infinity) - (b.expectedDate?.getTime() ?? Infinity);
+    const list: { key: string; title: string; hint: string | null; entries: MaintenanceItemStatus[] }[] = [
+      ...[...byKm.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([km, entries]) => ({
+          key: `km-${km}`,
+          title: `At ${km.toLocaleString()} ${unit}`,
+          hint: odometer != null && km > odometer ? `${compactKm(km - odometer)} ${unit} away` : null,
+          entries: entries.sort(soonest),
+        })),
+    ];
+    if (dateOnly.length) {
+      list.push({ key: 'date', title: 'By date only', hint: null, entries: dateOnly.sort(soonest) });
+    }
+    return list;
+  }, [rows, unit, odometer]);
+
+  return (
+    <View style={{ gap: space.md }}>
+      {groups.map((group, g) => {
+        const color = group.key === 'date' ? colors.inkSecondary : palette[g % palette.length];
+        return (
+          <View key={group.key} style={{ gap: space.xs }}>
+            <Row justify="space-between" align="center" style={{ paddingHorizontal: space.xs }}>
+              <Row align="center" style={{ gap: 6 }}>
+                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+                <Text variant="bodyStrong" color={color}>
+                  {group.title}
+                </Text>
+              </Row>
+              <Text variant="caption" tone="muted">
+                {[group.hint, `${group.entries.length} item${group.entries.length === 1 ? '' : 's'}`]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </Row>
+            <Surface padded={false}>
+              {group.entries.map((entry, index) => (
+                <View key={entry.item.key}>
+                  {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
+                  <ItemRow
+                    entry={entry}
+                    unit={unit}
+                    color={color}
+                    subtitle={group.key === 'date' ? undefined : groupedLine(entry)}
+                    onPress={() => onOpen(entry.item.key)}
+                  />
+                </View>
+              ))}
+            </Surface>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+/** The row line under a km header: only the date limit is left to say. */
+function groupedLine(entry: MaintenanceItemStatus): string {
+  if (!entry.dueDate) return 'Goes by distance only';
+  const far = entry.dueDate.getTime() - Date.now() > 330 * 86_400_000;
+  const date = entry.dueDate.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    ...(far ? { year: 'numeric' } : {}),
+  });
+  return `Or by ${date}, if that comes first`;
 }
 
 const VISIT_ICON: Record<ServiceKind, keyof typeof Ionicons.glyphMap> = {
@@ -715,5 +880,183 @@ function MilestoneCard({
         </>
       ) : null}
     </Surface>
+  );
+}
+
+/**
+ * The schedule at a glance.
+ *
+ * A sentence first ("All on track", "2 overdue") — that is the question the
+ * screen is opened to answer — then one bar for the split, a legend that
+ * never wraps, and the vehicle facts as tiles instead of a run-on line.
+ */
+function SummaryCard({
+  counts,
+  next,
+  odometer,
+  perMonth,
+  condition,
+  unit,
+  vehicleName,
+}: {
+  counts: Record<MaintenanceStatus, number>;
+  next: ServiceMilestone | null;
+  odometer: number | null;
+  perMonth: number | null;
+  condition: VehicleCondition | null;
+  unit: string;
+  vehicleName: string | null;
+}) {
+  const { colors, space, radius } = useTheme();
+  const tracked = counts.overdue + counts.soon + counts.ok + counts.unknown;
+
+  const verdict =
+    counts.overdue > 0
+      ? { icon: 'alert-circle' as const, color: colors.danger, text: `${counts.overdue} ${counts.overdue === 1 ? 'job' : 'jobs'} overdue` }
+      : counts.soon > 0
+        ? { icon: 'time' as const, color: colors.pending, text: `${counts.soon} due soon` }
+        : counts.unknown > 0
+          ? { icon: 'help-circle' as const, color: colors.inkSecondary, text: `${counts.unknown} not recorded yet` }
+          : { icon: 'checkmark-circle' as const, color: colors.completed, text: 'All on track' };
+
+  const nextLine = next
+    ? [
+        next.type === 'service' && next.atOdometer != null
+          ? `Next: ${Math.round(next.atOdometer).toLocaleString()} ${unit} service`
+          : next.byDate && next.expectedDate
+            ? `Next: by ${next.expectedDate.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+            : next.atOdometer != null
+              ? `Next: at ${Math.round(next.atOdometer).toLocaleString()} ${unit}`
+              : 'Next visit',
+        `${next.items.length} ${next.items.length === 1 ? 'job' : 'jobs'}`,
+        next.daysAway != null ? (next.daysAway <= 3 ? 'in a few days' : `in ~${spanText(next.daysAway)}`) : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : counts.unknown > 0
+      ? 'Mark what has been done so the schedule can count from it'
+      : null;
+
+  const segments: { key: MaintenanceStatus; color: string; label: string; short: string }[] = [
+    { key: 'overdue', color: colors.danger, label: 'Overdue', short: 'overdue' },
+    { key: 'soon', color: colors.pending, label: 'Due soon', short: 'soon' },
+    { key: 'ok', color: colors.completed, label: 'On track', short: 'on track' },
+    { key: 'unknown', color: colors.inkFaint, label: 'No record', short: 'no record' },
+  ];
+
+  return (
+    <Surface style={{ gap: space.md }}>
+      <Row align="center" style={{ gap: space.md }}>
+        <View
+          style={{
+            width: 44,
+            height: 44,
+            borderRadius: radius.md,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: `${verdict.color}1F`,
+          }}
+        >
+          <Ionicons name={verdict.icon} size={24} color={verdict.color} />
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="heading" color={verdict.color === colors.inkSecondary ? undefined : verdict.color}>
+            {verdict.text}
+          </Text>
+          {nextLine || vehicleName ? (
+            <Text variant="caption" tone="secondary" numberOfLines={2}>
+              {[vehicleName, nextLine].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
+        </View>
+      </Row>
+
+      {tracked > 0 ? (
+        <View style={{ gap: space.sm }}>
+          <View
+            accessibilityRole="progressbar"
+            accessibilityLabel={segments.map((g) => `${counts[g.key]} ${g.label}`).join(', ')}
+            style={{
+              flexDirection: 'row',
+              height: 8,
+              borderRadius: radius.pill,
+              overflow: 'hidden',
+              backgroundColor: colors.surfaceSunken,
+              gap: 2,
+            }}
+          >
+            {segments
+              .filter((g) => counts[g.key] > 0)
+              .map((g) => (
+                <View key={g.key} style={{ flex: counts[g.key], backgroundColor: g.color }} />
+              ))}
+          </View>
+          {/* All four, always — zeros included, evenly across one line. */}
+          <Row justify="space-between">
+            {segments.map((g) => (
+              <Row key={g.key} align="center" style={{ gap: 4, flexShrink: 1 }}>
+                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: g.color }} />
+                <Text
+                  variant="caption"
+                  tone={counts[g.key] > 0 ? 'secondary' : 'muted'}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  <Text variant="caption" style={{ fontWeight: '700' }} tone={counts[g.key] > 0 ? 'ink' : 'muted'}>
+                    {counts[g.key]}
+                  </Text>{' '}
+                  {g.short}
+                </Text>
+              </Row>
+            ))}
+          </Row>
+        </View>
+      ) : null}
+
+      <Divider />
+
+      <Row style={{ gap: space.sm }}>
+        <Fact
+          label="ODOMETER"
+          value={odometer != null ? `${Math.round(odometer).toLocaleString()} ${unit}` : 'Not logged'}
+        />
+        <Fact
+          label="A MONTH"
+          value={
+            perMonth != null
+              ? `~${(perMonth >= 1_000 ? Math.round(perMonth / 50) * 50 : Math.round(perMonth / 10) * 10).toLocaleString()} ${unit}`
+              : 'Not yet'
+          }
+        />
+        <Fact
+          label="BOUGHT"
+          value={condition === 'new' ? 'New' : condition === 'used' ? 'Used' : 'Not set'}
+        />
+      </Row>
+    </Surface>
+  );
+}
+
+function Fact({ label, value }: { label: string; value: string }) {
+  const { colors, space, radius } = useTheme();
+  return (
+    <View
+      style={{
+        flex: 1,
+        gap: 2,
+        paddingVertical: space.sm,
+        paddingHorizontal: space.md,
+        borderRadius: radius.md,
+        backgroundColor: colors.surfaceSunken,
+      }}
+    >
+      <Text variant="label" tone="muted" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+        {label}
+      </Text>
+      <Text variant="bodyStrong" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+        {value}
+      </Text>
+    </View>
   );
 }

@@ -8,7 +8,8 @@
  * be read in isolation.
  */
 
-import { expoDb } from '~/db/client';
+import { DELETION_LOGGED_TABLES, expoDb, forgetDeletions } from '~/db/client';
+import { TOMBSTONE_TTL_MS } from '~/features/sync/logic/merge';
 import { missingRows, onlyColumns } from './recoverRows';
 import {
   ALL_PARTS,
@@ -42,6 +43,19 @@ function tableExists(table: string): boolean {
  * device mid-migration, or one running an older build, should still be able to
  * export what it does have.
  */
+/**
+ * Column names, quoted for SQL.
+ *
+ * `maintenance_overrides` has a column called `group` — an SQL keyword — and
+ * an unquoted list made EVERY full restore fail with 'near "group": syntax
+ * error' once a vehicle had a maintenance override. The transaction rolled
+ * back, so nothing was lost, but no backup from such a phone could be
+ * restored, and sync could not apply the merge.
+ */
+function quoteColumns(columns: readonly string[]): string {
+  return columns.map((column) => `"${column.replace(/"/g, '""')}"`).join(', ');
+}
+
 export function exportSnapshot(
   appVersion: string,
   options: {
@@ -133,6 +147,7 @@ export function restoreSnapshot(
   const written: Record<string, number> = {};
   const skipped: string[] = [];
 
+  const startedAt = Date.now();
   try {
     expoDb.execSync('PRAGMA foreign_keys = OFF;');
     expoDb.execSync('BEGIN TRANSACTION;');
@@ -208,7 +223,7 @@ export function restoreSnapshot(
         const values = columns.map((column) => normalise(migrateValue(table, column, row[column])));
 
         expoDb.runSync(
-          `INSERT OR REPLACE INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`,
+          `INSERT OR REPLACE INTO ${table} (${quoteColumns(columns)}) VALUES (${placeholders})`,
           values,
         );
         count += 1;
@@ -217,6 +232,9 @@ export function restoreSnapshot(
       written[table] = count;
     }
 
+    // Clearing the tables above logged every row as deleted; a restore is
+    // about this phone only, so none of that may travel as tombstones.
+    forgetDeletions(startedAt);
     expoDb.execSync('COMMIT;');
     return { ok: true, written, skipped };
   } catch (error) {
@@ -272,6 +290,7 @@ export function applyMerged(
 ): RestoreResult {
   const written: Record<string, number> = {};
   const skipped: string[] = [];
+  const deletions: { table: string; id: string }[] = [];
 
   try {
     expoDb.execSync('BEGIN TRANSACTION;');
@@ -306,6 +325,16 @@ export function applyMerged(
 
       let count = 0;
       for (const row of rows) {
+        /*
+         * A tombstone that won the merge is a DELETE, not a row to store.
+         * Stored, it showed again: most repositories read without a
+         * `deleted_at` filter. Deleted after every insert (below), in reverse
+         * dependency order, so a child goes before its parent.
+         */
+        if (row.deleted_at != null && typeof row.id === 'string') {
+          deletions.push({ table, id: row.id });
+          continue;
+        }
         const columns = Object.keys(row).filter((column) => liveColumns.has(column));
         if (columns.length === 0) continue;
 
@@ -313,13 +342,17 @@ export function applyMerged(
         const values = columns.map((column) => normalise(migrateValue(table, column, row[column])));
 
         expoDb.runSync(
-          `INSERT OR REPLACE INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`,
+          `INSERT OR REPLACE INTO ${table} (${quoteColumns(columns)}) VALUES (${placeholders})`,
           values,
         );
         count += 1;
       }
 
       written[table] = count;
+    }
+
+    for (const { table, id } of deletions.reverse()) {
+      expoDb.runSync(`DELETE FROM ${table} WHERE id = ?`, [id]);
     }
 
     expoDb.execSync('COMMIT;');
@@ -351,6 +384,29 @@ export function exportForSync(): Record<string, Record<string, unknown>[]> {
     tables[table] = expoDb.getAllSync(`SELECT * FROM ${table}`) as Record<string, unknown>[];
   }
 
+  /*
+   * Deleted rows travel as TOMBSTONES — `{ id, deleted_at, updated_at }`.
+   *
+   * Without them a row deleted here was merely absent, lost to the Drive
+   * file's live copy, and came back on the next sync. A row that is live again
+   * (restored, re-created with the same id) wins over its old delete.
+   */
+  if (tableExists('sync_deletions')) {
+    expoDb.runSync('DELETE FROM sync_deletions WHERE deleted_at < ?', [
+      Date.now() - TOMBSTONE_TTL_MS,
+    ]);
+    const logged = expoDb.getAllSync(
+      'SELECT table_name, row_id, deleted_at FROM sync_deletions',
+    ) as { table_name: string; row_id: string; deleted_at: number }[];
+    for (const entry of logged) {
+      if (!(DELETION_LOGGED_TABLES as readonly string[]).includes(entry.table_name)) continue;
+      const rows = tables[entry.table_name];
+      if (!rows) continue;
+      if (rows.some((row) => row.id === entry.row_id)) continue;
+      rows.push({ id: entry.row_id, deleted_at: entry.deleted_at, updated_at: entry.deleted_at });
+    }
+  }
+
   return tables;
 }
 
@@ -375,7 +431,7 @@ export function insertMissingRows(table: string, rows: readonly Record<string, u
       const keys = Object.keys(row);
       if (keys.length === 0) continue;
       const result = expoDb.runSync(
-        `INSERT OR IGNORE INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`,
+        `INSERT OR IGNORE INTO ${table} (${quoteColumns(keys)}) VALUES (${keys.map(() => '?').join(', ')})`,
         keys.map((k) => row[k] as never),
       );
       added += result.changes;

@@ -1059,6 +1059,12 @@ export const vehicleServices = sqliteTable(
     note: text('note'),
     /** The garage invoice — photo or PDF, read by AI into the line items. */
     imageUri: text('image_uri'),
+    /**
+     * The user has said what this visit covered (it was saved from the visit
+     * sheet). Its marks and line mappings are then the whole truth — the title
+     * is never name-matched, even when nothing is left on it.
+     */
+    coverageConfirmed: integer('coverage_confirmed', { mode: 'boolean' }).notNull().default(false),
     ...timestamps,
   },
   (t) => [index('vehicle_services_vehicle_idx').on(t.vehicleId)],
@@ -2268,3 +2274,141 @@ export type DocFolder = typeof docFolders.$inferSelect;
 export type NewDocFolder = typeof docFolders.$inferInsert;
 export type DocFile = typeof docFiles.$inferSelect;
 export type NewDocFile = typeof docFiles.$inferInsert;
+
+/**
+ * Links add-on: a board is one named pile of links — a trip being planned, a
+ * wishlist, recipes to try. `kind` decides the extras (see
+ * features/links/logic/boards.ts): a trip has `place` and dates, a wishlist
+ * has prices.
+ */
+export const linkBoards = sqliteTable(
+  'link_boards',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    /** 'trip' | 'wishlist' | 'food' | 'watch' | 'ideas' | 'general'. */
+    kind: text('kind').notNull().default('general'),
+    /** A category-palette hex. */
+    color: text('color'),
+    icon: text('icon'),
+    /** Trips: where — "Ella", "Japan". */
+    place: text('place'),
+    /** Trips: YYYY-MM-DD, local days. */
+    startsOn: text('starts_on'),
+    endsOn: text('ends_on'),
+    note: text('note'),
+    pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * The user switched on the AI planner for THIS board. Off by default and
+     * per board: a planner reads every link on the board, so it is asked for
+     * board by board, never assumed.
+     */
+    aiOn: integer('ai_on', { mode: 'boolean' }).notNull().default(false),
+    /** The last plan, as JSON — see features/links/logic/tripPlan.ts. */
+    aiPlan: text('ai_plan'),
+    aiPlanAt: integer('ai_plan_at', { mode: 'timestamp_ms' }),
+    /** Which links the plan was made from, so the board can say "3 new links since". */
+    aiPlanBasis: text('ai_plan_basis'),
+    ...timestamps,
+  },
+  (t) => [index('link_boards_kind_idx').on(t.kind)],
+);
+
+/**
+ * One saved link. `board_id` is null for "Unsorted" — where a share lands
+ * when no board was picked. Not a foreign key, like doc_files.folder_id:
+ * deletes are tombstones, and sync may write a link before its board.
+ *
+ * The preview picture is NOT a column: it is cached on the phone at a path
+ * derived from the id (`linkThumbs.ts`), so nothing device-specific travels
+ * in sync, and a restored phone simply fetches it again from `image_url`.
+ */
+export const savedLinks = sqliteTable(
+  'saved_links',
+  {
+    id: text('id').primaryKey(),
+    boardId: text('board_id'),
+    url: text('url').notNull(),
+    title: text('title').notNull(),
+    description: text('description'),
+    /** 'instagram' | 'tiktok' | 'facebook' | 'youtube' | 'maps' | … — see linkUrl.ts. */
+    platform: text('platform').notNull().default('web'),
+    siteName: text('site_name'),
+    author: text('author'),
+    /** The page's own preview picture. CDN links can expire; the cache outlives them. */
+    imageUrl: text('image_url'),
+    /** The user's own words — "go early, gets crowded". */
+    note: text('note'),
+    /** Ticked off: been there, bought, tried, watched. */
+    done: integer('done', { mode: 'boolean' }).notNull().default(false),
+    /** Wishlists: what it costs, minor units, in `currency`. */
+    priceMinor: integer('price_minor'),
+    currency: text('currency'),
+    pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * Search tags, space-separated, lower case — worked out offline from the
+     * title, caption, hashtags and place (links/logic/linkTags.ts), editable on
+     * the save sheet. Null on links saved before tags existed: they are tagged
+     * on the next preview refresh, and search falls back to the text.
+     */
+    tags: text('tags'),
+    /** When the preview was last looked up; null = never tried. */
+    previewAt: integer('preview_at', { mode: 'timestamp_ms' }),
+    ...timestamps,
+  },
+  (t) => [index('saved_links_board_idx').on(t.boardId, t.createdAt)],
+);
+
+export type LinkBoard = typeof linkBoards.$inferSelect;
+export type NewLinkBoard = typeof linkBoards.$inferInsert;
+export type SavedLink = typeof savedLinks.$inferSelect;
+export type NewSavedLink = typeof savedLinks.$inferInsert;
+
+/**
+ * Trip planner add-on: one trip — where, when, who is going and how they like
+ * to travel — and the AI plan made for it.
+ *
+ * A trip OWNS no links. It points at Collections (`collection_ids`, comma
+ * separated link_boards ids) and reads their links when the plan is made, so
+ * a reel saved to "Ella ideas" after the trip was planned is still offered.
+ * Not foreign keys, like every add-on reference: sync may write a trip before
+ * the collection it names, and a deleted collection simply stops contributing.
+ */
+export const trips = sqliteTable(
+  'trips',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    /** "Ella", "Japan" — what the planner plans around. */
+    place: text('place'),
+    /** YYYY-MM-DD, local days. */
+    startsOn: text('starts_on'),
+    endsOn: text('ends_on'),
+    travellers: integer('travellers').notNull().default(1),
+    /** 'solo' | 'couple' | 'family' | 'friends' — who is going, beside how many. */
+    party: text('party'),
+    /** 'honeymoon' | 'anniversary' | 'birthday' | … — see OCCASIONS in tripPlan.ts. */
+    occasion: text('occasion'),
+    /** 'relaxed' | 'balanced' | 'packed'. */
+    pace: text('pace'),
+    /** 'budget' | 'mid' | 'comfort'. */
+    budget: text('budget'),
+    /** Space-separated interest keys — "nature food culture". */
+    interests: text('interests'),
+    collectionIds: text('collection_ids'),
+    note: text('note'),
+    pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
+    /** The last AI plan, as JSON — see features/trips/logic/tripPlan.ts. */
+    aiPlan: text('ai_plan'),
+    aiPlanAt: integer('ai_plan_at', { mode: 'timestamp_ms' }),
+    /** Which links the plan was made from, so the trip can say "3 new links since". */
+    aiPlanBasis: text('ai_plan_basis'),
+    /** JSON array of checklist items ticked off ("Book the Kandy–Ella train"). */
+    checklistDone: text('checklist_done'),
+    ...timestamps,
+  },
+  (t) => [index('trips_starts_idx').on(t.startsOn)],
+);
+
+export type Trip = typeof trips.$inferSelect;
+export type NewTrip = typeof trips.$inferInsert;

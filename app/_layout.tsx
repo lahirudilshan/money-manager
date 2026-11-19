@@ -3,7 +3,7 @@ import { hasAcceptedTerms } from '~/features/terms/components/termsStore';
 import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, ScrollView, View } from 'react-native';
+import { Alert, AppState, LogBox, ScrollView, View } from 'react-native';
 import Constants from 'expo-constants';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -162,6 +162,16 @@ registerAttachmentGate({
  * single-presentation behaviour as the inline "add bill" sheet. One constant so
  * every sheet route is configured identically.
  */
+/*
+ * expo-router builds its root URL with `Linking.createURL('/')`, naming no
+ * scheme, and app.json declares two (`dayly`, plus the legacy `moneymanager`
+ * older Shortcuts automations still open). expo-linking then warns on every
+ * launch that it picked `dayly` — which is the right answer. The legacy
+ * scheme cannot be dropped, and the call is inside expo-router, so this one
+ * known message is silenced rather than left to bury real warnings.
+ */
+LogBox.ignoreLogs(['Linking found multiple possible URI schemes']);
+
 const SHEET_ROUTE = { presentation: 'modal' } as const;
 
 /**
@@ -588,6 +598,9 @@ function RootNavigator() {
 
     const handle = (url: string | null) => {
       if (!url) return;
+      // The share sheet's links and files have their own routes; their
+      // `?text=` is a shared caption, not a bank message.
+      if (/^[a-z][a-z0-9+.-]*:\/\/\/?save-(link|file)\b/i.test(url)) return;
       const text = extractSmsFromUrl(url);
       if (!text) {
         // The URL reached the app but carried no usable `text=` — a Shortcut
@@ -733,6 +746,9 @@ function RootNavigator() {
             options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }}
           />
           <Stack.Screen name="sms/index" />
+          {/* Share-sheet intake: a link, or photos and files. See plugins/withLinkShareExtension.js. */}
+          <Stack.Screen name="save-link" />
+          <Stack.Screen name="save-file" />
           <Stack.Screen name="sms/new" options={SHEET_ROUTE} />
           <Stack.Screen name="sms/[id]" options={SHEET_ROUTE} />
           <Stack.Screen name="settings/sms-automation" options={SHEET_ROUTE} />
@@ -797,6 +813,13 @@ function RootNavigator() {
           <Stack.Screen name="mini/documents/index" />
           <Stack.Screen name="mini/documents/file" options={SHEET_ROUTE} />
           <Stack.Screen name="mini/documents/folder" options={SHEET_ROUTE} />
+          <Stack.Screen name="mini/links/index" />
+          <Stack.Screen name="mini/links/board" />
+          <Stack.Screen name="mini/links/link" options={SHEET_ROUTE} />
+          <Stack.Screen name="mini/links/board-edit" options={SHEET_ROUTE} />
+          <Stack.Screen name="mini/trips/index" />
+          <Stack.Screen name="mini/trips/trip" />
+          <Stack.Screen name="mini/trips/edit" options={SHEET_ROUTE} />
           <Stack.Screen name="mini/trackers/index" />
           <Stack.Screen name="mini/trackers/detail" />
           <Stack.Screen name="mini/trackers/item" options={SHEET_ROUTE} />
@@ -820,6 +843,7 @@ function RootNavigator() {
           <Stack.Screen name="mini/health/analysis" />
           <Stack.Screen name="mini/health/labs" />
           <Stack.Screen name="mini/health/lab-test" />
+          <Stack.Screen name="mini/health/compare" />
         </Stack>
         </>
         )}

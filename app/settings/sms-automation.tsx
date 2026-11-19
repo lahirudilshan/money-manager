@@ -329,8 +329,9 @@ export default function SmsAutomationGuide() {
             onValueChange={(next) => {
               setHideForeign(next);
               settingsRepo.set(SETTINGS_KEYS.hideForeignAccounts, next ? 'true' : 'false');
-              // Applies to the backlog too, not just future messages.
-              if (next) recheckQueue();
+              // Applies to the backlog both ways: on, it hides queued
+              // other-account alerts; off, it brings back what it hid.
+              recheckQueue();
             }}
           />
         </Row>

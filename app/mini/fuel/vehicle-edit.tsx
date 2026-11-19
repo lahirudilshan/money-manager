@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useState } from 'react';
-import { View } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { BottomSheet, Button, GradientButton, Label, Row, Text } from '~/shared/components/ui';
 import { Field, PillSelect } from '~/shared/components/forms';
 import { DatePickerField } from '~/shared/components/DatePickerField';
@@ -13,6 +13,9 @@ import {
   type VehicleTransmission,
 } from '~/db/schema';
 import { aiFillBlocked } from '~/features/ai/services/aiFill';
+import { ImageUploader } from '~/shared/components/ImageUploader';
+import { fuelEntryRepo, maintenanceMarkRepo, vehicleServiceRepo } from '~/db/repositories';
+import { KIND_ICON, kindColor } from '~/features/fuel/components/vehicleVisual';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { useAppActions, useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
@@ -52,6 +55,32 @@ export default function VehicleEditSheet() {
   const [gotAt, setGotAt] = useState(
     vehicle?.acquiredOdometer != null ? String(Math.round(vehicle.acquiredOdometer)) : '',
   );
+  const [imageUri, setImageUri] = useState<string | null>(vehicle?.imageUri ?? null);
+
+  /*
+   * The earliest dated reading on record — a fill-up, a visit, something
+   * marked done. "Got it on" cannot be after it, and the odometer then cannot
+   * be above the readings since; both mistakes skew every estimate, so they
+   * are pointed out here (a real phone had "got it" a month after its first
+   * oil change, because the date had been filled with the day it was added).
+   */
+  const records = useMemo(() => {
+    if (!vehicle) return { earliest: null as Date | null, lowest: null as number | null };
+    const dated = [
+      ...fuelEntryRepo.byVehicle(vehicle.id).map((f) => ({ at: f.filledAt, odo: f.odometer as number | null })),
+      ...vehicleServiceRepo.byVehicle(vehicle.id).map((v) => ({ at: v.servicedAt, odo: v.odometer })),
+      ...maintenanceMarkRepo
+        .byVehicle(vehicle.id)
+        .filter((m) => m.action === 'done')
+        .map((m) => ({ at: m.doneAt, odo: m.odometer })),
+    ];
+    const earliest = dated.reduce<Date | null>((min, r) => (!min || r.at < min ? r.at : min), null);
+    const odos = dated.map((r) => r.odo).filter((o): o is number => o != null);
+    return { earliest, lowest: odos.length ? Math.min(...odos) : null };
+  }, [vehicle]);
+  const gotOdo = Number.parseFloat(gotAt.replace(/,/g, ''));
+  const dateTooLate = records.earliest != null && gotOn.getTime() > records.earliest.getTime() + 86_400_000;
+  const odoTooHigh = records.lowest != null && Number.isFinite(gotOdo) && gotOdo > records.lowest;
 
   if (!vehicle) {
     return (
@@ -72,6 +101,9 @@ export default function VehicleEditSheet() {
       registration: registration.trim() || null,
       kind,
       fuelType,
+      // The icon and accent follow the type; a changed type kept the old car icon.
+      ...(kind !== vehicle.kind ? { icon: KIND_ICON[kind], color: kindColor(kind) } : {}),
+      imageUri,
       make: make.trim() || null,
       model: model.trim() || null,
       year: Number.isFinite(y) && y > 1950 && y <= new Date().getFullYear() + 1 ? y : null,
@@ -96,8 +128,8 @@ export default function VehicleEditSheet() {
       onClose={closeModal}
       title="Edit vehicle"
       eyebrow={vehicle.name}
-      icon="car-sport"
-      iconColor={vehicle.color}
+      icon={(KIND_ICON[kind].replace('-outline', '') as never) ?? 'car-sport'}
+      iconColor={kind !== vehicle.kind ? kindColor(kind) : vehicle.color}
       scroll
       footer={
         <GradientButton
@@ -137,6 +169,7 @@ export default function VehicleEditSheet() {
           selectedKey={fuelType}
           onSelect={(key) => setFuelType(key as FuelType)}
         />
+        <ImageUploader label="Photo" value={imageUri} onChange={setImageUri} deleteOnReplace={false} />
       </View>
 
       <View style={{ gap: space.md }}>
@@ -243,6 +276,15 @@ export default function VehicleEditSheet() {
           onSelect={(key) => setCondition(key as VehicleCondition)}
         />
         <DatePickerField label="Got it on" value={gotOn} onChange={setGotOn} />
+        {dateTooLate && records.earliest ? (
+          <Pressable onPress={() => setGotOn(records.earliest!)} hitSlop={6}>
+            <Text variant="caption" color={colors.pending} style={{ fontWeight: '700' }}>
+              You have records from{' '}
+              {records.earliest.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })},
+              before this date. Tap to use that date, or pick the real purchase date.
+            </Text>
+          </Pressable>
+        ) : null}
         <Field
           label={`Odometer then (${unit})`}
           value={gotAt}
@@ -250,6 +292,12 @@ export default function VehicleEditSheet() {
           placeholder={condition === 'new' ? 'e.g. 28' : 'e.g. 64000'}
           keyboardType="numeric"
         />
+        {odoTooHigh ? (
+          <Text variant="caption" color={colors.pending} style={{ fontWeight: '700' }}>
+            That is higher than a reading you logged later ({Math.round(records.lowest!).toLocaleString()} {unit}).
+            An odometer only goes up — check the number.
+          </Text>
+        ) : null}
         <Text variant="caption" tone="secondary">
           The schedule counts from here, and so does &quot;how far you drive a month&quot; — the basis of every
           &quot;due in about 8 weeks&quot;. The date is on your purchase papers or first service record.

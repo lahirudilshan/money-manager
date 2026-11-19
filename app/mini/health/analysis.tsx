@@ -16,22 +16,25 @@ import { isOutOfRange, readOverall } from '~/features/health/logic/labReports';
 import { canonicalKey } from '~/features/health/logic/healthMetrics';
 import { AiDisclaimer, BulletList, GlossaryText } from '~/features/health/components/LabUi';
 import { ResultRow } from '~/features/health/components/ResultRow';
-import { ON_FILL, categoryLook } from '~/features/health/components/healthCategory';
+import { categoryLook } from '~/features/health/components/healthCategory';
+import { SinceLastCard } from '~/features/health/components/SinceLastCard';
+import { compareWithEarlier } from '~/features/health/logic/reportCompare';
 
 /**
  * One batch of reports, explained.
  *
  * Ordered by what a worried person wants to know, in that order:
  *
- *   1. Overall, am I okay?          — verdict, headline, a count bar, body areas
- *   2. What is off?                 — out-of-range results as one list
- *   3. What does it mean for me?    — good news and things to watch, together
- *   4. What should I do / ask?      — doctor questions and tips, expandable
- *   5. Everything else              — normal results, one collapsible card per category
+ *   1. Overall, am I okay?          — a count bar and one plain sentence
+ *   2. Better or worse than before? — against the last earlier check-up
+ *   3. What is off?                 — out-of-range results, one line each
+ *   4. What does it mean for me?    — good news and things to watch, together
+ *   5. What should I do / ask?      — doctor questions and tips, expandable
+ *   6. Everything else              — normal results, one collapsible card per category
  *
- * Every result keeps its range bar and its one-line reason in the list; the
- * longer explanations are a tap away on each row, so nothing the report says
- * is dropped — it is just not all shouting at once.
+ * Every row is an overview first (name, value, verdict, trend); the range
+ * guide and the explanation are one tap away, so nothing the report says is
+ * dropped — it is just not all shouting at once.
  */
 export default function AnalysisScreen() {
   const { colors, radius, space } = useTheme();
@@ -47,6 +50,18 @@ export default function AnalysisScreen() {
   const results = useMemo(
     () => (analysis ? healthLabRepo.resultsByAnalysis(analysis.id) : []),
     [analysis],
+  );
+  // Every earlier result for this person, to say "better than June".
+  const comparison = useMemo(
+    () =>
+      analysis
+        ? compareWithEarlier(results, healthLabRepo.resultsByPerson(analysis.personId))
+        : null,
+    [analysis, results],
+  );
+  const comparisonById = useMemo(
+    () => new Map((comparison?.items ?? []).map((i) => [i.current.id, i])),
+    [comparison],
   );
   // Opened as soon as the numbers were saved: the plain words are still coming.
   const explaining = useIsExplaining(analysis?.id);
@@ -110,7 +125,7 @@ export default function AnalysisScreen() {
   /*
    * The report's everyday name: one kind of test → "Full blood count"; two →
    * "Liver test and Kidney test"; more → "Health check-up". The names printed
-   * on the paper sit underneath so it can be matched to the file.
+   * on the paper are listed under ORIGINAL REPORTS at the bottom.
    */
   const categories = [...new Set(results.map((r) => r.category))];
   const mainCategory =
@@ -126,12 +141,6 @@ export default function AnalysisScreen() {
         : categories.length === 2
           ? `${categoryLook(categories[0]).reportName} and ${categoryLook(categories[1]).reportName.toLowerCase()}`
           : 'Health check-up';
-  const printedNames =
-    documents.length === 0
-      ? null
-      : documents.length <= 2
-        ? documents.map((d) => d.title).join(', ')
-        : `${documents.slice(0, 2).map((d) => d.title).join(', ')} and ${documents.length - 2} more`;
   const headline =
     analysis.headline && !/^(your )?(reports?|results?) (have|has) been (read|analy[sz]ed)\.?$/i.test(analysis.headline.trim())
       ? analysis.headline
@@ -163,85 +172,99 @@ export default function AnalysisScreen() {
         />
       }
     >
-      {/* 1. Which report, in everyday words, with its printed name beside. */}
+      {/* 1. Which report, and overall: am I okay? */}
       <Surface>
-        <View style={{ gap: space.md }}>
-          <Row gap={space.md} style={{ alignItems: 'flex-start' }}>
+        <View style={{ gap: space.lg }}>
+          <Row gap={space.md} style={{ alignItems: 'center' }}>
             <View
               style={{
-                width: 48,
-                height: 48,
+                width: 44,
+                height: 44,
                 borderRadius: radius.md,
                 alignItems: 'center',
                 justifyContent: 'center',
-                backgroundColor: mainLook.color,
+                backgroundColor: colors.accentSoft,
               }}
             >
-              <Ionicons name={mainLook.icon} size={24} color={ON_FILL} />
+              <Ionicons name={mainLook.icon} size={22} color={colors.accent} />
             </View>
             <View style={{ flex: 1, gap: 2 }}>
-              <Text variant="title">{friendlyName}</Text>
-              {printedNames ? (
-                <Text variant="small" tone="secondary" numberOfLines={2}>
-                  {`On the report: ${printedNames}`}
-                </Text>
-              ) : null}
+              <Text variant="heading">{friendlyName}</Text>
               <Text variant="caption" tone="secondary">
                 {`${formatDate(analysis.reportDate)} · ${results.length} ${results.length === 1 ? 'test' : 'tests'}`}
               </Text>
             </View>
           </Row>
 
-          {/* What it found, said once, plainly. */}
-          <Row
-            gap={space.sm}
-            style={{
-              alignItems: 'flex-start',
-              padding: space.md,
-              borderRadius: radius.md,
-              backgroundColor: flagged.length === 0 ? colors.completedSoft : colors.pendingSoft,
-            }}
-          >
-            <Ionicons
-              name={flagged.length === 0 ? 'checkmark-circle' : 'alert-circle'}
-              size={20}
-              color={flagged.length === 0 ? colors.completed : colors.pending}
-            />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text variant="bodyStrong">
-                {flagged.length === 0
-                  ? 'All results are normal'
-                  : `${flagged.length} ${flagged.length === 1 ? 'result needs' : 'results need'} a look · ${normal.length} normal`}
+          {/* The score: one number and one bar, before any words. */}
+          <View style={{ gap: space.sm }}>
+            <Row style={{ alignItems: 'flex-end', gap: space.sm }}>
+              <Text variant="display" style={{ fontVariant: ['tabular-nums'] }}>
+                {`${normal.length}/${results.length}`}
               </Text>
-              {explaining ? (
-                <Row style={{ gap: space.sm, alignItems: 'center' }}>
-                  <ActivityIndicator size="small" color={colors.accent} />
-                  <Text variant="small" tone="secondary" style={{ flex: 1 }}>
-                    Writing what they mean in simple words…
+              <Text variant="body" tone="secondary" style={{ paddingBottom: 5, flex: 1 }}>
+                normal
+              </Text>
+            </Row>
+            <View style={{ flexDirection: 'row', height: 10, gap: 3, borderRadius: radius.pill, overflow: 'hidden' }}>
+              {normal.length > 0 ? <View style={{ flex: normal.length, backgroundColor: colors.completed }} /> : null}
+              {flagged.length > 0 ? <View style={{ flex: flagged.length, backgroundColor: colors.pending }} /> : null}
+            </View>
+            <Row gap={space.lg}>
+              <Row gap={4}>
+                <Ionicons name="checkmark-circle" size={14} color={colors.completed} />
+                <Text variant="caption" tone="secondary" style={{ fontWeight: '700' }}>
+                  {`${normal.length} normal`}
+                </Text>
+              </Row>
+              {flagged.length > 0 ? (
+                <Row gap={4}>
+                  <Ionicons name="alert-circle" size={14} color={colors.pending} />
+                  <Text variant="caption" tone="secondary" style={{ fontWeight: '700' }}>
+                    {`${flagged.length} ${flagged.length === 1 ? 'needs' : 'need'} a look`}
                   </Text>
                 </Row>
-              ) : headline ? (
-                <Text variant="small" tone="secondary">
-                  {headline}
-                </Text>
               ) : null}
-            </View>
-          </Row>
-          {analysis.summary && !explaining ? <ExpandableText text={analysis.summary} lines={3} /> : null}
-          <AiDisclaimer compact />
+            </Row>
+          </View>
+
+          {/* What it found, said once, plainly. */}
+          {explaining ? (
+            <Row style={{ gap: space.sm, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text variant="small" tone="secondary" style={{ flex: 1 }}>
+                Writing what they mean in simple words…
+              </Text>
+            </Row>
+          ) : headline ? (
+            <GlossaryText variant="body">{headline}</GlossaryText>
+          ) : null}
+          {analysis.summary && !explaining ? <ExpandableText text={analysis.summary} lines={2} /> : null}
         </View>
       </Surface>
+
+      {/* 2. Better or worse than last time */}
+      {comparison && results.length > 0 ? (
+        <SinceLastCard
+          comparison={comparison}
+          onOpenTest={openHistory}
+          onSideBySide={() => router.push(`/mini/health/compare?person=${analysis.personId}`)}
+        />
+      ) : null}
 
       {/* 2. What is off */}
       {flagged.length > 0 ? (
         <View style={{ gap: space.sm }}>
           <Label>{`NEEDS A LOOK · ${flagged.length}`}</Label>
-          <Text variant="small" tone="secondary" style={{ paddingHorizontal: space.xs }}>
-            Each one shows what low, normal and high mean. Yours is marked.
-          </Text>
           <ResultList>
             {flagged.map((r) => (
-              <ResultRow key={r.id} result={r} initiallyOpen onHistory={() => openHistory(r)} />
+              <ResultRow
+                key={r.id}
+                result={r}
+                initiallyOpen={flagged.length === 1}
+                comparison={comparisonById.get(r.id)}
+                onHistory={() => openHistory(r)}
+              />
             ))}
           </ResultList>
         </View>
@@ -292,12 +315,12 @@ export default function AnalysisScreen() {
             {overall.tips.length > 0 ? (
               <Disclosure
                 icon="leaf-outline"
-                tint={colors.completed}
+                tint={colors.accent}
                 title="Simple things that often help"
                 count={overall.tips.length}
                 divider={overall.questionsForDoctor.length > 0}
               >
-                <BulletList items={overall.tips} icon="leaf-outline" color={colors.completed} />
+                <BulletList items={overall.tips} icon="leaf-outline" color={colors.accent} />
               </Disclosure>
             ) : null}
           </Surface>
@@ -318,16 +341,21 @@ export default function AnalysisScreen() {
               <Surface key={category} padded={false} style={{ overflow: 'hidden' }}>
                 <Disclosure
                   icon={look.icon}
-                  tint={look.color}
+                  tint={colors.accent}
                   title={look.title}
-                  subtitle={`All ${rows.length} normal · tap a test to see what low and high mean`}
+                  subtitle={categorySubtitle(rows.map((r) => comparisonById.get(r.id)?.trend))}
                   count={rows.length}
                   initiallyOpen={openNormalByDefault}
                   flush
                 >
                   {rows.map((r) => (
                     <View key={r.id} style={{ borderTopWidth: 1, borderTopColor: colors.hairline }}>
-                      <ResultRow result={r} initiallyOpen={false} onHistory={() => openHistory(r)} />
+                      <ResultRow
+                        result={r}
+                        initiallyOpen={false}
+                        comparison={comparisonById.get(r.id)}
+                        onHistory={() => openHistory(r)}
+                      />
                     </View>
                   ))}
                 </Disclosure>
@@ -386,6 +414,7 @@ export default function AnalysisScreen() {
         </View>
       ) : null}
 
+      <AiDisclaimer compact />
       <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>
         {`Read by AI on ${formatDate(analysis.analysedAt)}`}
       </Text>
@@ -512,6 +541,15 @@ function Disclosure({
 }
 
 
+
+/** "All 6 normal · 1 better than last time" */
+function categorySubtitle(trends: (string | undefined)[]): string {
+  const better = trends.filter((t) => t === 'better').length;
+  const worse = trends.filter((t) => t === 'worse').length;
+  const moved = [better ? `${better} better` : null, worse ? `${worse} worse` : null].filter(Boolean);
+  const base = `All ${trends.length} normal`;
+  return moved.length > 0 ? `${base} · ${moved.join(', ')} than last time` : base;
+}
 
 function groupBy<T>(items: readonly T[], key: (item: T) => string): [string, T[]][] {
   const map = new Map<string, T[]>();

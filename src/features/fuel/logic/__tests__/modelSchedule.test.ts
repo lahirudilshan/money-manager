@@ -246,3 +246,51 @@ describe('regular services (a vehicle serviced every N km)', () => {
     expect(first.byDate).toBe(true);
   });
 });
+
+describe('bug fixes from the vehicle audit', () => {
+  const d = (s: string) => new Date(s);
+  const today = d('2026-11-13T12:00:00Z');
+
+  it('says the TIME limit leads when it comes before the distance', async () => {
+    const { headline } = await import('../maintenance');
+    const plan = maintenancePlan({
+      vehicle: { kind: 'car', fuelType: 'petrol', condition: 'new', acquiredOdometer: 28, createdAt: d('2026-06-01T00:00:00Z'), acquiredAt: d('2026-06-01T00:00:00Z') },
+      marks: [{ itemKey: 'engine_oil', action: 'done', doneAt: d('2026-07-06T00:00:00Z'), odometer: 1_499 }],
+      services: [],
+      readings: [
+        { at: d('2026-07-06T00:00:00Z'), odometer: 1_499 },
+        { at: d('2026-11-08T00:00:00Z'), odometer: 4_173 },
+      ],
+      today,
+    });
+    const oil = plan.items.find((i) => i.item.key === 'engine_oil')!;
+    // 2,326 km at ~21 a day is ~108 days; the 6-month limit (6 Jan) is ~54.
+    const h = headline(oil, 'km', today);
+    expect(h.title).toMatch(/weeks|months/);
+    expect(h.detail).toMatch(/^By /);
+  });
+
+  it('knows the odometer from the purchase reading before any fill-up', () => {
+    const plan = maintenancePlan({
+      vehicle: { kind: 'car', fuelType: 'petrol', condition: 'used', acquiredOdometer: 64_000, createdAt: today, acquiredAt: today },
+      marks: [],
+      services: [],
+      readings: [],
+      today,
+    });
+    expect(plan.currentOdometer).toBe(64_000);
+  });
+
+  it('never name-matches a visit the user confirmed, even when it is empty', async () => {
+    const { maintenanceHistory } = await import('../serviceVisit');
+    const [visit] = maintenanceHistory({
+      kind: 'car',
+      fuelType: 'petrol',
+      services: [
+        { id: 's', servicedAt: today, odometer: 48_000, title: '48,000 km service · engine oil', kind: 'service', costMinor: null, coverageConfirmed: true, lines: [] },
+      ],
+      marks: [],
+    });
+    expect(visit.type === 'visit' && visit.covered).toEqual([]);
+  });
+});

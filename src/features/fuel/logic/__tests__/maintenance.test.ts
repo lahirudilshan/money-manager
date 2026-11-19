@@ -205,3 +205,38 @@ describe('newlyDue', () => {
     expect(newlyDue(after, after)).toEqual([]);
   });
 });
+
+describe('short row text', () => {
+  it('writes distances the way people say them', async () => {
+    const { compactKm } = await import('../maintenance');
+    expect(compactKm(850)).toBe('850');
+    expect(compactKm(5_855)).toBe('5.9k');
+    expect(compactKm(10_028)).toBe('10k');
+    expect(compactKm(12_500)).toBe('12.5k');
+    expect(compactKm(160_028)).toBe('160k');
+  });
+
+  it('names the reading as the odometer, and stays short', async () => {
+    const { describeDueShort } = await import('../maintenance');
+    const plan = maintenancePlan({
+      vehicle: car(),
+      marks: [],
+      services: [{ servicedAt: daysAgo(30), odometer: 1_000, title: 'Oil change', itemNames: [] }],
+      readings: [{ at: today, odometer: 2_500 }],
+      today,
+    });
+    const oil = find(plan, 'engine_oil');
+    expect(describeDueShort(oil, 'km', today)).toMatch(/^Due at 6,000 km or by /);
+    const { countdown } = await import('../maintenance');
+    expect(countdown(oil, 'km', today)).toEqual({ value: '3.5k km', caption: 'to go' });
+    const overdue = maintenancePlan({
+      vehicle: car(),
+      marks: [],
+      services: [{ servicedAt: daysAgo(30), odometer: 1_000, title: 'Oil change', itemNames: [] }],
+      readings: [{ at: today, odometer: 6_200 }],
+      today,
+    });
+    expect(describeDueShort(find(overdue, 'engine_oil'), 'km', today)).toMatch(/^Was due at 6,000 km/);
+    expect(countdown(find(overdue, 'engine_oil'), 'km', today)).toEqual({ value: '200 km', caption: 'overdue' });
+  });
+});

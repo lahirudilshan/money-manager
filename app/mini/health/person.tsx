@@ -1,5 +1,4 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ON_FILL } from '~/features/health/components/healthCategory';
 import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -475,7 +474,7 @@ export default function HealthPersonForm() {
                 })}
               >
                 {selected ? (
-                  <Ionicons name="checkmark" size={20} color={ON_FILL} />
+                  <Ionicons name="checkmark" size={20} color="#FFFFFF" />
                 ) : null}
               </Pressable>
             );
@@ -531,7 +530,7 @@ export default function HealthPersonForm() {
                 >
                   <Text
                     variant="body"
-                    color={selected ? ON_FILL : colors.inkSecondary}
+                    color={selected ? '#FFFFFF' : colors.inkSecondary}
                     style={{ fontWeight: '700' }}
                   >
                     {group}

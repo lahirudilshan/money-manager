@@ -138,12 +138,28 @@ export const houseRepo = {
     db.update(houses).set({ isPrimary: true, updatedAt: now() }).where(eq(houses.id, id)).run();
   },
   /**
-   * Remove a house. Payments that referenced it keep their history — the
-   * `house_id` foreign keys are `set null`, so the money is never deleted along
-   * with the label, which would silently change a month's totals.
+   * Remove a house. Payments that referenced it keep their history, unhoused —
+   * the money is never deleted along with the label, which would silently
+   * change a month's totals.
+   *
+   * The references are cleared HERE, not by the database. schema.ts declares
+   * `house_id … onDelete: 'set null'`, but the real columns were added with
+   * `ALTER TABLE … ADD COLUMN … REFERENCES houses(id)` and no ON DELETE rule,
+   * which SQLite treats as NO ACTION — so deleting any house a payment used
+   * failed with "FOREIGN KEY constraint failed". SQLite cannot change a
+   * column's FK action without rebuilding the table.
    */
   remove(id: string): void {
-    db.delete(houses).where(eq(houses.id, id)).run();
+    db.transaction((tx) => {
+      const at = now();
+      tx.update(subcategories).set({ houseId: null, updatedAt: at }).where(eq(subcategories.houseId, id)).run();
+      tx.update(transactions).set({ houseId: null, updatedAt: at }).where(eq(transactions.houseId, id)).run();
+      tx.update(subcategoryStates)
+        .set({ houseId: null, updatedAt: at })
+        .where(eq(subcategoryStates.houseId, id))
+        .run();
+      tx.delete(houses).where(eq(houses.id, id)).run();
+    });
   },
   reorder(orderedIds: readonly string[]): void {
     orderedIds.forEach((id, index) => {

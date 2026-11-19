@@ -766,6 +766,14 @@ export function extractStatementBill(text: string): StatementBill | null {
   const unitsOnly = reading ? null : text.match(/\b(\d+)\s*Units?\b/i);
 
   const readingDate = text.match(/\bReading\s+Date\s*[:.]?\s*(\d{4}-\d{2}-\d{2})/i);
+  /*
+   * NWSDB states a billing PERIOD instead — "Period : 14-10-2026 to
+   * 12-11-2026" — and the bill belongs to the day it closes, when the meter
+   * was read.
+   */
+  const periodEnd = readingDate
+    ? null
+    : text.match(/\bPeriod\s*[:.]?\s*\d{1,2}-\d{1,2}-\d{4}\s+to\s+(\d{1,2})-(\d{1,2})-(\d{4})\b/i);
   const account = text.match(/\bA\/C\s*(?:No)?\s*[:.]?\s*(\d{6,})/i);
 
   return {
@@ -775,7 +783,11 @@ export function extractStatementBill(text: string): StatementBill | null {
     units: reading ? Number(reading[3]) : unitsOnly ? Number(unitsOnly[1]) : null,
     readingCurrent: reading ? Number(reading[1]) : null,
     readingPrevious: reading ? Number(reading[2]) : null,
-    readingDate: readingDate ? readingDate[1] : null,
+    readingDate: readingDate
+      ? readingDate[1]
+      : periodEnd
+        ? `${periodEnd[3]}-${periodEnd[2].padStart(2, '0')}-${periodEnd[1].padStart(2, '0')}`
+        : null,
     accountNumber: account ? account[1] : null,
   };
 }
@@ -946,9 +958,18 @@ function extractDate(text: string): string | null {
     }
   }
 
-  // "22.07.26" / "24/07/2026" — DD, MM, YY(YY), dots or slashes, DD first.
-  const numeric = text.match(/\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/);
-  if (numeric) {
+  /*
+   * "22.07.26" / "24/07/2026" — DD, MM, YY(YY), dots or slashes, DD first.
+   *
+   * The FIRST PLAUSIBLE one, not the first match: NWSDB's account number
+   * "10/50/716/088/11" reads as day 10, month 50, year 716, which put a water
+   * bill in the year 716. Month and day must be real, and the year two or
+   * four digits.
+   */
+  for (const numeric of text.matchAll(/\b(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?![\d/.-]*\d)/g)) {
+    const day = Number(numeric[1]);
+    const month = Number(numeric[2]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
     return `${fullYear(numeric[3])}-${numeric[2].padStart(2, '0')}-${numeric[1].padStart(2, '0')}`;
   }
 
@@ -1540,6 +1561,13 @@ function classifyKind(text: string, direction: SmsDirection, amountMinor: number
   if (direction === 'debit' && looksLikeBankCharge(text, amountMinor)) {
     return 'bank_charge';
   }
+  /*
+   * Money IN at a machine is a cash DEPOSIT, never a withdrawal: "LKR 15,000.00
+   * Credited … Transaction ATM Cash Deposit" was typed `atm`, so the review
+   * screen called it "ATM cash" and smart detect proposed the cash-out line
+   * for money that arrived. Reversals of ATM charges are claimed above.
+   */
+  if (direction === 'credit' && /\bATM\b|\bcash\s+deposit\b/i.test(text)) return 'other';
   if (/\bATM\b|withdrawal/i.test(text)) return 'atm';
 
   /*

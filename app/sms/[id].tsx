@@ -27,7 +27,13 @@ import {
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { draftDate } from '~/features/sms/logic/smsCategoryHints';
 import { parseEnabled } from '~/shared/lib/miniApps';
-import { defaultDirection, offersLoanAction } from '~/features/buddyloans/logic/fromDraft';
+import {
+  defaultDirection,
+  offersLoanAction,
+  repayableLoans,
+  settlesDirection,
+  suggestedRepayment,
+} from '~/features/buddyloans/logic/fromDraft';
 import { LoanFields, useLoanDraft } from '~/features/buddyloans/components/LoanFields';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { to12Hour } from '~/shared/lib/dates';
@@ -198,12 +204,37 @@ export default function SmsDraftModal() {
    * the date, and that it moved by transfer. Only the person is unknowable from
    * the text — a CEFTS alert names the channel, never the payee.
    */
+  /*
+   * An open loan this exact amount pays back — the friend who covered dinner.
+   * When there is one the loan form opens already pointed at it, in the
+   * "paying back" direction, rather than defaulting to a NEW loan the other
+   * way (which left the real debt open and invented a second one).
+   */
+  const buddyLoans = useAppStore((s) => s.buddyLoans);
+  const buddyRepayments = useAppStore((s) => s.buddyRepayments);
+  const repaySuggestion = draft
+    ? suggestedRepayment(draft.parsed.kind, draft.amountMinor, buddyLoans, buddyRepayments)
+    : null;
+  const loanSeeds = (d: typeof draft) => {
+    const hit = d
+      ? suggestedRepayment(d.parsed.kind, d.amountMinor, buddyLoans, buddyRepayments)
+      : null;
+    return {
+      amountMinor: d?.amountMinor,
+      direction: hit ? hit.direction : d ? defaultDirection(d.parsed.kind) : ('lent' as const),
+      personName: hit?.personName ?? '',
+      lentOn: d?.parsed.date ? new Date(d.parsed.date) : new Date(),
+      note: d?.parsed.raw ?? '',
+    };
+  };
+  const initialLoanSeeds = loanSeeds(draft);
   const loanDraft = useLoanDraft({
-    seedAmountMinor: draft?.amountMinor,
-    seedDirection: draft ? defaultDirection(draft.parsed.kind) : 'lent',
+    seedAmountMinor: initialLoanSeeds.amountMinor,
+    seedDirection: initialLoanSeeds.direction,
+    seedPersonName: initialLoanSeeds.personName,
     seedMethod: 'transfer',
-    seedLentOn: draft?.parsed.date ? new Date(draft.parsed.date) : undefined,
-    seedNote: draft?.parsed.raw ?? null,
+    seedLentOn: initialLoanSeeds.lentOn,
+    seedNote: initialLoanSeeds.note,
   });
 
   const [houseChoice, setHouseChoice] = useState<string | null>(null);
@@ -231,6 +262,17 @@ export default function SmsDraftModal() {
     setDate(draftDate(draft?.parsed.date));
     setNameText(draft?.parsed.merchant ?? '');
     setLoanOpen(false);
+    // The loan form is per-message too: without this the next draft opened
+    // with the previous one's person, amount and date.
+    const seeds = loanSeeds(draft);
+    loanDraft.setAmount(
+      seeds.amountMinor != null ? formatAmountInput(String(toMajor(seeds.amountMinor))) : '',
+    );
+    loanDraft.setDirection(seeds.direction);
+    loanDraft.setPersonName(seeds.personName);
+    loanDraft.setLentOn(seeds.lentOn);
+    loanDraft.setNote(seeds.note);
+    loanDraft.setShowErrors(false);
     setHouseChoice(null);
     setSplitting(false);
     setSplitParts([]);
@@ -303,6 +345,35 @@ export default function SmsDraftModal() {
    * a new figure is the moment feedback becomes useful.
    */
   const amountError = amountText === initialAmountText ? null : validateAmount(amountText);
+
+  /*
+   * "I took it" on money LEAVING (or "I gave it" on money arriving) is not a
+   * new loan — the money moved the opposite way to the loan, so it is paying
+   * one back. It used to save as a fresh loan in the other direction, leaving
+   * the original debt open.
+   */
+  const isRepayment = loanDraft.direction === settlesDirection(parsed.kind);
+  const repayOpen = isRepayment
+    ? repayableLoans(parsed.kind, buddyLoans, buddyRepayments, loanDraft.personName)
+    : [];
+  const repayOwed = repayOpen.reduce((sum, loan) => sum + loan.remainingMinor, 0);
+  const repayError = !isRepayment
+    ? null
+    : loanDraft.personName.trim() === ''
+      ? 'Who are you settling with?'
+      : repayOpen.length === 0
+        ? loanDraft.direction === 'borrowed'
+          ? `No open loan from ${loanDraft.personName.trim()} to pay back`
+          : `${loanDraft.personName.trim()} has no open loan to pay back`
+        : amountMinor > repayOwed
+          ? `Only ${formatMoney(repayOwed)} is open with ${repayOpen[0].personName}`
+          : null;
+  const loanCanSave = isRepayment ? repayError === null : loanDraft.canSave;
+  const repayPrompt = repaySuggestion
+    ? repaySuggestion.direction === 'borrowed'
+      ? `Paying back ${repaySuggestion.personName}`
+      : `${repaySuggestion.personName} paying you back`
+    : '';
   /**
    * Whether the parts currently add up. Drives both the Save button and the
    * editor's own running remainder — one source, so the button can never
@@ -485,11 +556,26 @@ export default function SmsDraftModal() {
    * thing that gates saving.
    */
   const saveAsLoan = () => {
-    if (!loanDraft.canSave) {
+    if (!loanCanSave) {
       loanDraft.setShowErrors(true);
       return;
     }
-    state.logDraftAsBuddyLoan(draft.id, loanDraft.toPatch());
+    if (isRepayment) {
+      const ok = state.logDraftAsBuddyRepayment(draft.id, {
+        personName: loanDraft.personName,
+        amountMinor,
+        paidOn: loanDraft.lentOn,
+        note: loanDraft.note.trim() || null,
+      });
+      if (!ok) {
+        loanDraft.setShowErrors(true);
+        return;
+      }
+      closeModal();
+      return;
+    }
+    // The figure on screen wins — the user may have corrected the bank's.
+    state.logDraftAsBuddyLoan(draft.id, { ...loanDraft.toPatch(), amountMinor });
     closeModal();
   };
 
@@ -917,9 +1003,11 @@ export default function SmsDraftModal() {
             onPress={() => setLoanOpen(true)}
             accessibilityRole="button"
             accessibilityLabel={
-              isCredit
-                ? 'Is someone paying you back? Record it as a loan.'
-                : 'Did you lend this to someone? Record it as a loan.'
+              repaySuggestion
+                ? `${repayPrompt}? Record it as a loan repayment.`
+                : isCredit
+                  ? 'Is someone paying you back? Record it as a loan.'
+                  : 'Did you lend this to someone? Record it as a loan.'
             }
             style={({ pressed }) => ({
               flexDirection: 'row',
@@ -937,16 +1025,22 @@ export default function SmsDraftModal() {
             <Ionicons name="help-circle-outline" size={17} color={colors.accent} />
             <View style={{ flex: 1 }}>
               <Text variant="small" style={{ fontWeight: '600' }}>
-                {isCredit ? 'Is someone paying you back?' : 'Did you lend this to someone?'}
+                {repaySuggestion
+                  ? `${repayPrompt}?`
+                  : isCredit
+                    ? 'Is someone paying you back?'
+                    : 'Did you lend this to someone?'}
               </Text>
               <Text variant="caption" tone="muted">
-                {isCredit
-                  ? 'Money coming back is not income'
-                  : 'Money coming back is not spending'}
+                {repaySuggestion
+                  ? `Matches the ${formatMoney(repaySuggestion.owedMinor)} open in Buddy loans`
+                  : isCredit
+                    ? 'Money coming back is not income'
+                    : 'Money coming back is not spending'}
               </Text>
             </View>
             <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-              Yes, it&apos;s a loan
+              {repaySuggestion ? 'Yes, record it' : 'Yes, it\u2019s a loan'}
             </Text>
           </Pressable>
         ) : null}
@@ -970,17 +1064,17 @@ export default function SmsDraftModal() {
         <BottomSheet
           visible
           onClose={() => setLoanOpen(false)}
-          title="Record as a loan"
+          title={isRepayment ? 'Record as a repayment' : 'Record as a loan'}
           eyebrow={formatMoney(amountMinor)}
           icon="people-outline"
           iconColor={colors.accent}
           scroll
           footer={
             <GradientButton
-              label="Save loan"
+              label={isRepayment ? 'Save repayment' : 'Save loan'}
               icon="checkmark"
               onPress={saveAsLoan}
-              disabled={!loanDraft.canSave}
+              disabled={!loanCanSave}
             />
           }
         >
@@ -996,7 +1090,44 @@ export default function SmsDraftModal() {
           <LoanFields
             draft={loanDraft}
             hideAmount
-            intro="This is money coming back, so it is not logged as spending."
+            intro={
+              isRepayment
+                ? isCredit
+                  ? 'Money coming back on a loan you gave is not income.'
+                  : 'Paying back a loan you took is settling a debt, not new spending.'
+                : 'This is money coming back, so it is not logged as spending.'
+            }
+            repayMode={isRepayment}
+            notice={
+              isRepayment ? (
+                <View
+                  style={{
+                    padding: space.md,
+                    borderRadius: radius.md,
+                    backgroundColor: repayError ? colors.dangerSoft : colors.completedSoft,
+                    gap: 2,
+                  }}
+                >
+                  <Text
+                    variant="small"
+                    color={repayError ? colors.danger : colors.completed}
+                    style={{ fontWeight: '700' }}
+                  >
+                    {repayError ??
+                      (loanDraft.direction === 'borrowed'
+                        ? `Pays back ${repayOpen[0].personName}`
+                        : `${repayOpen[0].personName} paying you back`)}
+                  </Text>
+                  {!repayError ? (
+                    <Text variant="caption" tone="secondary">
+                      {amountMinor === repayOwed
+                        ? `Settles the ${formatMoney(repayOwed)} that was open in full.`
+                        : `${formatMoney(repayOwed - amountMinor)} stays open after this.`}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null
+            }
           />
         </BottomSheet>
       ) : null}

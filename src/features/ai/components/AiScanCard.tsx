@@ -14,7 +14,7 @@ import { Label, Row, Surface, Text } from '~/shared/components/ui';
 import { ImageUploader, useAttachmentPicking } from '~/shared/components/ImageUploader';
 import { resolveImageUri } from '~/shared/lib/imageCache';
 import { isPdfAttachment } from '~/shared/lib/imageRef';
-import { openAttachment } from '~/shared/lib/attachmentPicker';
+import { useDocumentViewer } from '~/shared/components/DocumentViewer';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { aiFillBlocked } from '~/features/ai/services/aiFill';
 
@@ -38,7 +38,13 @@ export function AiScanCard({
   onRead,
   hasData,
   deleteOnReplace = true,
+  viewTitle = 'Photo',
+  viewDate,
 }: {
+  /** Heading on the full-screen view of the photo. */
+  viewTitle?: string;
+  /** The date shown under it — the visit's, for a bill. */
+  viewDate?: Date;
   label: string;
   /** "Scan the bill" */
   title: string;
@@ -62,7 +68,13 @@ export function AiScanCard({
     const mine = (token.current += 1);
     setReading(true);
     setOutcome(null);
-    const result = await onRead(uri);
+    let result: ReadOutcome;
+    try {
+      result = await onRead(uri);
+    } catch (error) {
+      // A dropped connection must end in a message, not an endless "Reading…".
+      result = { ok: false, error: error instanceof Error ? error.message : 'The photo could not be read.' };
+    }
     if (mine !== token.current) return;
     setReading(false);
     setOutcome(result);
@@ -83,6 +95,9 @@ export function AiScanCard({
   function attached(uri: string | null) {
     onChange(uri);
     setOutcome(null);
+    // A new or removed photo makes any read in flight stale.
+    token.current += 1;
+    setReading(false);
     if (uri) readMaybe(uri, hasData);
   }
 
@@ -115,6 +130,8 @@ export function AiScanCard({
             onReadAgain={() => readMaybe(value, hasData)}
             onChange={attached}
             deleteOnReplace={deleteOnReplace}
+            viewTitle={viewTitle}
+            viewDate={viewDate}
           />
         ) : (
           <ImageUploader
@@ -144,7 +161,11 @@ function Captured({
   onReadAgain,
   onChange,
   deleteOnReplace,
+  viewTitle,
+  viewDate,
 }: {
+  viewTitle: string;
+  viewDate?: Date;
   value: string;
   reading: boolean;
   outcome: ReadOutcome | null;
@@ -154,6 +175,8 @@ function Captured({
   deleteOnReplace: boolean;
 }) {
   const { colors, space, radius } = useTheme();
+  // Full screen in the app (pinch to zoom; a PDF in its reader) — not the share sheet.
+  const { open: openViewer, viewer } = useDocumentViewer();
   const { busy, pick, pickPdf, remove, driveSheet } = useAttachmentPicking({
     value,
     onChange,
@@ -193,8 +216,11 @@ function Captured({
   return (
     <View style={{ gap: space.md }}>
       {driveSheet}
+      {viewer}
       <Pressable
-        onPress={() => resolved && void openAttachment(resolved)}
+        onPress={() =>
+          openViewer({ id: value, title: viewTitle, imageUri: value, documentDate: viewDate ?? new Date() })
+        }
         disabled={!resolved || reading}
         accessibilityRole="imagebutton"
         accessibilityLabel={isPdf ? 'Open the attached PDF' : 'View the photo full size'}

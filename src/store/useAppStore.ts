@@ -12,6 +12,8 @@ import {
   nextSiblingSortOrder,
 } from '~/features/budget/logic/sortOrder';
 import { isFullyRepaid } from '~/features/buddyloans/logic/buddyLoans';
+import { FOREIGN_SKIP_REASON, isForeignAccountMessage } from '~/features/sms/logic/accountMasks';
+import { allocateRepayment, repayableLoans } from '~/features/buddyloans/logic/fromDraft';
 import { buddyLoanRepo, buddyRepaymentRepo } from '~/db/repositories/buddyLoans';
 import { refillRepo, startUnstartedItems, trackedItemRepo } from '~/db/repositories/trackers';
 import { parseSyncFile, runSync, type SyncResult } from '~/features/sync/logic/syncDrive';
@@ -787,6 +789,17 @@ export interface AppState {
     draftId: string,
     input: Omit<NewBuddyLoan, 'id'>,
   ) => BuddyLoan | null;
+  /**
+   * Record a detected transfer as paying BACK an open loan with `personName`
+   * — money out against what the user borrowed, money in against what they
+   * lent. Spread over that person's open loans oldest first (see
+   * `allocateRepayment`). Writes no transaction and resolves the draft.
+   * Returns false, writing nothing, when the person is owed less than this.
+   */
+  logDraftAsBuddyRepayment: (
+    draftId: string,
+    input: { personName: string; amountMinor: number; paidOn: Date; note?: string | null },
+  ) => boolean;
 
   /** Add a property whose bills are tracked separately. See core/houses.ts. */
   addHouse: (input: Omit<NewHouse, 'id'>) => House;
@@ -798,6 +811,62 @@ export interface AppState {
    * become unattributed, so deleting a label never changes a month's total.
    */
   deleteHouse: (id: string) => void;
+}
+
+/**
+ * Bring back messages skipped as "not one of your accounts" that no longer are.
+ *
+ * The skip was final: a payment hidden because ••5891 was not yet added stayed
+ * hidden after the account WAS added, or after "Ignore other people's
+ * accounts" was switched off — on the real device, eight of the user's own
+ * card payments (fuel, groceries, dinner) were lost this way. Run whenever
+ * the answer can change: an account added or edited, or the toggle changed.
+ */
+export function requeueSkippedForeign(get: () => AppState): number {
+  const hideForeign = settingsRepo.get(SETTINGS_KEYS.hideForeignAccounts) === 'true';
+  const owned = get().cards.map((card) => ({
+    id: card.id,
+    accountNumber: card.accountNumber,
+    last4: card.last4,
+    foreignAccountNumber: card.foreignAccountNumber,
+    foreignLast4: card.foreignLast4,
+  }));
+
+  let requeued = 0;
+  /*
+   * IGNORED rows too: "not a transaction" was the parser's verdict at the
+   * time, and a parser fix should recover what it used to miss — NWSDB's
+   * water bill sat ignored until the classifier learned it. A row the current
+   * parser still rejects is left exactly as it is.
+   */
+  const candidates = [
+    ...smsLogRepo.recent(5000, 'skipped').filter((row) => row.reason === FOREIGN_SKIP_REASON),
+    ...smsLogRepo.recent(5000, 'ignored'),
+  ];
+  for (const row of candidates) {
+    const parsed = parseSms(row.raw);
+    if (!parsed) continue;
+    if (hideForeign && isForeignAccountMessage({ accounts: owned, fragment: parsed.account })) {
+      continue;
+    }
+    const result = get().ingestSmsText(row.raw);
+    if (result === null) continue;
+    smsLogRepo.record({
+      raw: row.raw,
+      fingerprint: fingerprintMessage(row.raw),
+      outcome: 'queued',
+      reason:
+        row.outcome === 'ignored'
+          ? 'Brought back — now recognised as a transaction'
+          : 'Brought back — the account is yours now',
+      amountMinor: parsed.amountMinor,
+      merchant: parsed.merchant,
+      kind: parsed.kind,
+      occurredOn: parsed.date,
+    });
+    requeued += 1;
+  }
+  return requeued;
 }
 
 /**
@@ -1197,6 +1266,14 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
 
     get().drainSmsInbox();
+
+    // Messages an earlier build or setting wrongly set aside — see
+    // `requeueSkippedForeign`. Cheap: only skipped/ignored log rows are read.
+    try {
+      requeueSkippedForeign(get);
+    } catch (error) {
+      console.warn('Skipped-message requeue failed:', error);
+    }
 
     /*
      * Retire queued rows the CURRENT rules would never have queued.
@@ -1637,6 +1714,33 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     return created;
   },
 
+  logDraftAsBuddyRepayment(draftId, input) {
+    const draft = get().smsDrafts.find((d) => d.id === draftId);
+    if (!draft) return false;
+
+    // Read from the repositories, not the store: the store can be a refresh
+    // behind, and a stale balance would over-apply this payment.
+    const open = repayableLoans(
+      draft.parsed.kind,
+      buddyLoanRepo.all(),
+      buddyRepaymentRepo.all(),
+      input.personName,
+    );
+    const parts = allocateRepayment(input.amountMinor, open);
+    if (!parts) return false;
+
+    for (const part of parts) {
+      get().addBuddyRepayment({
+        loanId: part.loanId,
+        amountMinor: part.amountMinor,
+        paidOn: input.paidOn,
+        note: input.note ?? null,
+      });
+    }
+    get().dismissDraft(draftId);
+    return true;
+  },
+
   updateBuddyLoan(id, patch) {
     buddyLoanRepo.update(id, patch);
     get().refreshMiniAppData();
@@ -1772,12 +1876,16 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   updateVehicle(id, patch) {
     vehicleRepo.update(id, patch);
     get().refreshMiniAppData();
+    // Kind, fuel, "got it on", the service interval — all move the due dates.
+    void syncAllMaintenanceReminders(get().vehicles);
   },
 
   /** Cascades to the vehicle's fill-ups and services — see the schema. */
   deleteVehicle(id) {
     vehicleRepo.remove(id);
     get().refreshMiniAppData();
+    // Its scheduled reminders would otherwise still fire for a car that is gone.
+    void syncAllMaintenanceReminders(get().vehicles);
   },
 
   addMaintenanceMark(input) {
@@ -2753,6 +2861,11 @@ export const useAppStore = create<AppState>((set, get, api) => ({
    * re-check can never break saving an account.
    */
   recheckQueueAfterAccountChange() {
+    try {
+      requeueSkippedForeign(get);
+    } catch (error) {
+      console.warn('Skipped-message requeue failed:', error);
+    }
     try {
       get().pruneSmsQueue();
     } catch (error) {

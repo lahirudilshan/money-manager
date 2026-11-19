@@ -60,6 +60,10 @@ export const SNAPSHOT_VERSION = 1;
  * in review, not a default.
  */
 export const NOT_BACKED_UP: Readonly<Record<string, string>> = {
+  sync_deletions:
+    'Bookkeeping for Drive sync — which rows this phone deleted, so the delete ' +
+    'travels. It describes this device\'s history, not the user\'s data; a ' +
+    'restore clears it on purpose.',
   sms_log:
     'Full text of every bank message ever seen — kept on the phone only. It is a ' +
     'diagnostic history, not data the user entered, and must not travel to Drive.',
@@ -152,6 +156,17 @@ export const SNAPSHOT_TABLES = [
    */
   'doc_folders',
   'doc_files',
+  /*
+   * The Links add-on. Boards before links — a link names its board — though
+   * neither is a foreign key (see `savedLinks` in schema.ts).
+   */
+  'link_boards',
+  'saved_links',
+  /*
+   * The Trip planner — after link_boards, whose ids a trip names (not a
+   * foreign key, so the order is tidiness, not a constraint).
+   */
+  'trips',
   /*
    * The Smart Detect queue — messages waiting for review.
    *
@@ -643,6 +658,8 @@ export type BackupPartKey =
   | 'buddyloans'
   | 'trackers'
   | 'documents'
+  | 'links'
+  | 'trips'
   | 'sms';
 
 export const BACKUP_PARTS: readonly BackupPart[] = [
@@ -752,6 +769,27 @@ export const BACKUP_PARTS: readonly BackupPart[] = [
     label: 'Documents',
     hint: 'Your folders, files, descriptions and tags',
     tables: ['doc_folders', 'doc_files'],
+  },
+  /*
+   * Saved links — boards and the links on them. Not history: a trip being
+   * planned is something you keep, so a setup restore brings it back. Preview
+   * pictures are not in the backup; they are fetched again from each page.
+   */
+  {
+    key: 'links',
+    label: 'Collections',
+    hint: 'Your collections, links, notes and prices',
+    tables: ['link_boards', 'saved_links'],
+  },
+  /*
+   * Trips — where, when and how, and the AI plan. Not history: a planned
+   * trip is something you keep.
+   */
+  {
+    key: 'trips',
+    label: 'Trips',
+    hint: 'Your trips, their plans and checklists',
+    tables: ['trips'],
   },
   {
     key: 'sms',
@@ -873,6 +911,9 @@ const TABLE_LABELS: Record<string, string> = {
   refills: 'Refills',
   doc_folders: 'Folders',
   doc_files: 'Documents',
+  link_boards: 'Collections',
+  saved_links: 'Saved links',
+  trips: 'Trips',
 };
 
 function tableLabel(table: string): string {
@@ -936,6 +977,12 @@ export function describeParts(snapshot: Snapshot, parts: readonly BackupPartKey[
   }
   if (has('documents') && count('doc_files') > 0) {
     pieces.push(plural(count('doc_files'), 'document'));
+  }
+  if (has('links') && count('saved_links') > 0) {
+    pieces.push(plural(count('saved_links'), 'saved link'));
+  }
+  if (has('trips') && count('trips') > 0) {
+    pieces.push(plural(count('trips'), 'trip'));
   }
   if (has('history') && count('transactions') > 0) {
     pieces.push(plural(count('transactions'), 'transaction'));

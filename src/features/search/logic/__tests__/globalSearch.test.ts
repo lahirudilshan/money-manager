@@ -88,3 +88,12 @@ describe('history', () => {
     expect(parseHistory(undefined)).toEqual([]);
   });
 });
+
+describe('a page opening Search', () => {
+  it('keeps only the page scopes the user has, in chip order', async () => {
+    const { parseOnly, SCOPES } = await import('../globalSearch');
+    expect(parseOnly('trips,links', SCOPES).map((s) => s.id)).toEqual(['links', 'trips']);
+    expect(parseOnly('links,nope', SCOPES.filter((s) => s.id !== 'links')).map((s) => s.id)).toEqual([]);
+    expect(parseOnly(undefined, SCOPES)).toEqual([]);
+  });
+});

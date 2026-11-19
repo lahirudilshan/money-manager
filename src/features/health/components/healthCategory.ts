@@ -33,19 +33,10 @@ export function categoryLook(category: string): CategoryLook {
   return LOOKS[category] ?? { short: category || 'Other', reportName: 'Lab test', title: category || 'Other tests', icon: 'ellipsis-horizontal-circle', color: '#475569' };
 }
 
-/**
- * The health screens' own kinds, each pinned to a design-system category
- * colour so no screen invents a hex: a reading is pink, a report or photo is
- * violet, blood is red, weight is teal. Used as a solid fill behind a white
- * icon, or as an icon tint — never as body text.
- */
-export const HEALTH_TINT = {
-  reading: '#DB2777',
-  report: '#7C3AED',
-  blood: '#DC2626',
-  weight: '#0D9488',
-  waist: '#7C3AED',
+/** The health home's "Add" tiles, each its own design-system category colour. */
+export const ADD_ACTION_COLOR = {
+  scan: '#4F46E5', // indigo
+  reading: '#E11D48', // rose
+  visit: '#0D9488', // teal
+  photo: '#D97706', // amber
 } as const;
-
-/** White type on a filled category colour — the same in both themes. */
-export const ON_FILL = '#FFFFFF';

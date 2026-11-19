@@ -26,6 +26,34 @@ export interface DraftLine {
   itemKey: string;
   brand: string;
   spec: string;
+  /**
+   * For a routine job that is NOT on the schedule ("Full service", "Tappet
+   * adjust"): the interval AI suggests, to prefill "Add to schedule". Not saved.
+   */
+  suggestEveryKm?: number | null;
+  suggestEveryMonths?: number | null;
+}
+
+/**
+ * A bill line worth offering as a new schedule item: a real job with a name,
+ * not on the schedule, and not labour or a sundry charge.
+ */
+export function canAddToSchedule(line: Pick<DraftLine, 'name' | 'kind' | 'itemKey'>): boolean {
+  return !line.itemKey && line.kind !== 'labour' && line.kind !== 'other' && line.name.trim().length > 1;
+}
+
+/** "Full service" → "custom:full_service", unique against the keys in use. */
+export function customKeyFor(title: string, taken: ReadonlySet<string>): string {
+  const base = `custom:${
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 40) || 'item'
+  }`;
+  let key = base;
+  for (let n = 2; taken.has(key); n += 1) key = `${base}_${n}`;
+  return key;
 }
 
 /** The best schedule item for a bill line, by its name — '' when none fits. */
@@ -164,6 +192,14 @@ export function invoiceForm(items: readonly MaintenanceItem[]) {
       ),
       brand: field.text('The maker if written: Mobil, Castrol, NGK, Denso, Toyota genuine…'),
       spec: field.text('The grade, size or type if written: 5W-30, DOT 4, 175/65 R15, NS60, iridium.'),
+      repeatsEveryKm: field.number(
+        'Only when itemKey is null AND the line is routine maintenance that recurs (a full service, tappet adjustment, carburettor tune): the usual interval in km for this vehicle. Null for one-off repairs, parts and charges.',
+        { min: 300, max: 200_000 },
+      ),
+      repeatsEveryMonths: field.number('Same, in months, if the job is also done by time. Otherwise null.', {
+        min: 1,
+        max: 120,
+      }),
     }),
   } as const;
 }
@@ -203,6 +239,8 @@ export function invoiceFromForm(
       itemKey,
       brand: line.brand ?? detected.brand,
       spec: line.spec ?? detected.spec,
+      suggestEveryKm: itemKey ? null : line.repeatsEveryKm != null ? Math.round(line.repeatsEveryKm) : null,
+      suggestEveryMonths: itemKey ? null : line.repeatsEveryMonths != null ? Math.round(line.repeatsEveryMonths) : null,
     });
   }
   if (lines.length === 0 && values.total == null) {
@@ -262,6 +300,8 @@ export function maintenanceHistory(input: {
     kind: ServiceKind;
     costMinor: number | null;
     imageUri?: string | null;
+    /** Saved from the visit sheet — see `vehicleServices.coverageConfirmed`. */
+    coverageConfirmed?: boolean;
     lines: readonly { name: string; itemKey: string | null }[];
   }[];
   marks: readonly {
@@ -283,7 +323,7 @@ export function maintenanceHistory(input: {
 
   for (const s of input.services) {
     const linked = input.marks.filter((m) => m.serviceId === s.id && m.action === 'done');
-    const confirmed = linked.length > 0 || s.lines.some((l) => l.itemKey !== null);
+    const confirmed = !!s.coverageConfirmed || linked.length > 0 || s.lines.some((l) => l.itemKey !== null);
     const covered = confirmed
       ? [...new Set([...linked.map((m) => m.itemKey), ...s.lines.map((l) => l.itemKey ?? '')])]
           .map((k) => byKey.get(k))

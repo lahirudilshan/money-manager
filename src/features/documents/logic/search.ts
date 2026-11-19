@@ -77,7 +77,7 @@ export function parseQuery(query: string): { words: string[]; kinds: Set<FileKin
 }
 
 /** The topics a query word stands for: "passports" → ["identity"]. */
-function topicsOfWord(word: string): string[] {
+export function topicsOfWord(word: string): string[] {
   const s = singular(word);
   return Object.entries(TOPICS)
     .filter(([, triggers]) => triggers.includes(s) || triggers.includes(word))

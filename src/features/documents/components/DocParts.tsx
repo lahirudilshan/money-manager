@@ -12,57 +12,7 @@ import { FileThumb } from './FileThumb';
 /** The default folder hue when none was picked: the add-on's own amber. */
 export const FOLDER_DEFAULT_COLOR = '#CA8A04';
 
-/** One tag. `onPress` filters by it; `onRemove` shows an ×; `suggested` shows a +. */
-export function TagChip({
-  tag,
-  onPress,
-  onRemove,
-  suggested = false,
-  selected = false,
-}: {
-  tag: string;
-  onPress?: () => void;
-  onRemove?: () => void;
-  suggested?: boolean;
-  selected?: boolean;
-}) {
-  const { colors, radius, space } = useTheme();
-  const background = selected ? colors.accent : suggested ? 'transparent' : colors.accentSoft;
-  const ink = selected ? colors.inkInverse : colors.accentInk;
-
-  return (
-    <Pressable
-      onPress={onPress ?? onRemove}
-      disabled={!onPress && !onRemove}
-      accessibilityRole="button"
-      accessibilityLabel={onRemove ? `Remove tag ${tag}` : suggested ? `Add tag ${tag}` : `Tag ${tag}`}
-      hitSlop={4}
-      style={({ pressed }) => ({
-        opacity: pressed ? 0.7 : 1,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-        paddingHorizontal: space.sm + 2,
-        paddingVertical: 5,
-        borderRadius: radius.pill,
-        backgroundColor: background,
-        borderWidth: 1,
-        borderColor: suggested ? colors.hairlineStrong : 'transparent',
-        borderStyle: suggested ? 'dashed' : 'solid',
-      })}
-    >
-      {suggested ? <Ionicons name="add" size={13} color={colors.inkSecondary} /> : null}
-      <Text
-        variant="caption"
-        color={suggested ? colors.inkSecondary : ink}
-        style={{ fontWeight: '700' }}
-      >
-        {`#${tag}`}
-      </Text>
-      {onRemove ? <Ionicons name="close" size={13} color={ink} /> : null}
-    </Pressable>
-  );
-}
+export { TagChip } from '~/shared/components/Tags';
 
 /** "12 Mar 2026" */
 export function shortDate(date: Date): string {

@@ -5,11 +5,12 @@ import { Image, Pressable, ScrollView, View } from 'react-native';
 import { Divider, Empty, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { Screen } from '~/shared/components/Screen';
 import { fuelStats, litresPer100, tankWindows, type FuelFill } from '~/features/fuel/logic/fuel';
-import { describeDue } from '~/features/fuel/logic/maintenance';
+import { countdown, describeDueShort } from '~/features/fuel/logic/maintenance';
 import { vehicleMaintenancePlan } from '~/features/fuel/services/maintenanceReminders';
 import { formatMoney } from '~/shared/lib/money';
 import { fuelEntryRepo } from '~/db/repositories';
-import { useAppStore } from '../../../src/store/useAppStore';
+import { useAppSelector } from '~/store/useAppStore';
+import { resolveImageUri } from '~/shared/lib/imageCache';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
@@ -22,9 +23,9 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 export default function FuelHome() {
   const { colors, space } = useTheme();
   const router = useRouter();
-  const state = useAppStore();
-
-  const vehicles = state.vehicles;
+  // Only the vehicle list: a bare store subscription re-rendered this screen on
+  // every write anywhere in the app.
+  const vehicles = useAppSelector((s) => s.vehicles);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const vehicle = vehicles.find((v) => v.id === selectedId) ?? vehicles[0];
 
@@ -46,12 +47,16 @@ export default function FuelHome() {
       filledAt: row.filledAt,
       totalMinor: row.totalMinor,
     }));
-  }, [vehicle, state.vehicles]);
+  }, [vehicle, vehicles]);
 
   const maintenance = useMemo(
     () => (vehicle ? vehicleMaintenancePlan(vehicle) : null),
-    [vehicle, state.vehicles],
+    [vehicle, vehicles],
   );
+
+  // The row's count is what's overdue — the one number worth opening this for.
+  const overdueCount = maintenance?.counts.overdue ?? 0;
+  const maintenanceLabel = maintenance ? (overdueCount > 0 ? `${overdueCount} overdue` : 'None overdue') : undefined;
 
   const stats = useMemo(() => fuelStats(fills), [fills]);
   const windows = useMemo(() => tankWindows(fills), [fills]);
@@ -148,8 +153,11 @@ export default function FuelHome() {
                   opacity: pressed ? 0.8 : 1,
                 })}
               >
-                {v.imageUri ? (
-                  <Image source={{ uri: v.imageUri }} style={{ width: 18, height: 18, borderRadius: 5 }} />
+                {resolveImageUri(v.imageUri) ? (
+                  <Image
+                    source={{ uri: resolveImageUri(v.imageUri)! }}
+                    style={{ width: 18, height: 18, borderRadius: 5 }}
+                  />
                 ) : (
                   <Ionicons name={(v.icon as never) ?? 'car-outline'} size={15} color={v.color} />
                 )}
@@ -296,7 +304,10 @@ export default function FuelHome() {
                     color={e.status === 'overdue' ? colors.danger : colors.pending}
                     numberOfLines={1}
                   >
-                    {describeDue(e, unit)}
+                    {(() => {
+                      const left = countdown(e, unit);
+                      return left ? `${left.value} ${left.caption}` : describeDueShort(e, unit);
+                    })()}
                   </Text>
                 </Row>
               ))}
@@ -353,7 +364,11 @@ export default function FuelHome() {
         {/* The odometer is a fact about the vehicle, not a cost, so it sits
             outside the card rather than competing with the figures in it. */}
         <Text variant="caption" tone="muted">
-          Odometer now {stats.latestOdometer?.toLocaleString() ?? '—'} {unit}
+          {/* Every reading counts — a service or a part marked done can be newer than the last fill. */}
+          Odometer now{' '}
+          {(maintenance?.currentOdometer ?? stats.latestOdometer) != null
+            ? `${Math.round(maintenance?.currentOdometer ?? stats.latestOdometer!).toLocaleString()} ${unit}`
+            : 'not logged yet'}
         </Text>
       </View>
 
@@ -456,8 +471,10 @@ export default function FuelHome() {
           <Divider style={{ marginHorizontal: space.lg }} />
           <ManageRow
             icon="construct-outline"
-            label="Maintenance & services"
-            count={maintenance ? maintenance.counts.overdue + maintenance.counts.soon : 0}
+            label="Maintenance"
+            count={overdueCount}
+            countLabel={maintenanceLabel}
+            countColor={overdueCount > 0 ? colors.danger : undefined}
             onPress={() => router.push(`/mini/fuel/maintenance?vehicle=${vehicle?.id}`)}
           />
           <Divider style={{ marginHorizontal: space.lg }} />
@@ -534,11 +551,15 @@ function ManageRow({
   icon,
   label,
   count,
+  countLabel,
+  countColor,
   onPress,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   count: number;
+  countLabel?: string;
+  countColor?: string;
   onPress: () => void;
 }) {
   const { colors, space } = useTheme();
@@ -560,8 +581,13 @@ function ManageRow({
       <Text variant="body" style={{ flex: 1 }}>
         {label}
       </Text>
-      <Text variant="caption" tone="muted">
-        {count}
+      <Text
+        variant="caption"
+        color={countColor}
+        tone={countColor ? undefined : 'muted'}
+        style={countColor ? { fontWeight: '700' } : undefined}
+      >
+        {countLabel ?? count}
       </Text>
       <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
     </Pressable>

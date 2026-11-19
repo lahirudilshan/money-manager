@@ -1,39 +1,39 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Alert, Image, Pressable, View } from 'react-native';
 import { Divider, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { describeModel } from '~/features/fuel/logic/modelSchedule';
 import { Screen } from '~/shared/components/Screen';
 import { Field, PillSelect } from '~/shared/components/forms';
 import { ImageUploader } from '~/shared/components/ImageUploader';
-import { fuelEntryRepo } from '../../../src/db/repositories';
+import { DatePickerField } from '~/shared/components/DatePickerField';
+import { fuelEntryRepo } from '~/db/repositories';
 import {
   FUEL_TYPE_LABEL,
   VEHICLE_KIND_LABEL,
   type FuelType,
   type VehicleCondition,
   type VehicleKind,
-} from '../../../src/db/schema';
-import { useAppStore } from '../../../src/store/useAppStore';
+} from '~/db/schema';
+import { useAppActions, useAppSelector } from '~/store/useAppStore';
+import { resolveImageUri } from '~/shared/lib/imageCache';
+import { KIND_ICON, kindColor, nameFrom } from '~/features/fuel/components/vehicleVisual';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-
-/** Icon per vehicle kind, so the switcher chips read at a glance. */
-const KIND_ICON: Record<VehicleKind, keyof typeof Ionicons.glyphMap> = {
-  car: 'car-sport-outline',
-  bike: 'bicycle-outline',
-  van: 'bus-outline',
-  three_wheeler: 'car-outline',
-  other: 'ellipsis-horizontal-outline',
-};
 
 /** Manage vehicles: the existing list, and a form to add one. */
 export default function VehiclesScreen() {
   const { colors, space } = useTheme();
   const router = useRouter();
-  const state = useAppStore();
+  const vehicles = useAppSelector((s) => s.vehicles);
+  const { addVehicle, deleteVehicle } = useAppActions();
+  // Counted once per change, not one query per row on every render.
+  const fillCounts = useMemo(
+    () => new Map(vehicles.map((v) => [v.id, fuelEntryRepo.byVehicle(v.id).length])),
+    [vehicles],
+  );
 
-  const [adding, setAdding] = useState(state.vehicles.length === 0);
+  const [adding, setAdding] = useState(vehicles.length === 0);
   const [name, setName] = useState('');
   const [registration, setRegistration] = useState('');
   const [kind, setKind] = useState<VehicleKind>('car');
@@ -45,23 +45,47 @@ export default function VehiclesScreen() {
   const [model, setModel] = useState('');
   const [year, setYear] = useState('');
   const [serviceKm, setServiceKm] = useState('');
+  /*
+   * When it was got, with the odometer on that day. Defaulted to today (so the
+   * odometer is simply "now"), but a car bought last year should say so: the
+   * schedule's time limits and every "km a month" estimate count from here.
+   */
+  const [gotOn, setGotOn] = useState(() => new Date());
+
+  // Name can be left empty when make and model say it.
+  const finalName = name.trim() || nameFrom(make, model);
+
+  function resetForm() {
+    setServiceKm('');
+    setName('');
+    setMake('');
+    setModel('');
+    setYear('');
+    setOdometerNow('');
+    setRegistration('');
+    setImageUri(null);
+    setGotOn(new Date());
+    setKind('car');
+    setFuelType('petrol');
+    setCondition('used');
+  }
 
   function handleSave() {
-    if (!name.trim()) return;
+    if (!finalName) return;
     const odo = Number.parseFloat(odometerNow.replace(/,/g, ''));
-    state.addVehicle({
-      name: name.trim(),
+    addVehicle({
+      name: finalName,
       registration: registration.trim() || null,
       kind,
       fuelType,
       icon: KIND_ICON[kind],
-      color: kind === 'bike' ? '#0F6FDE' : '#0E9F6E',
+      color: kindColor(kind),
       odometerUnit: 'km',
       imageUri,
       // The maintenance schedule's baseline — see `vehicles.condition`.
       condition,
       acquiredOdometer: Number.isFinite(odo) ? odo : condition === 'new' ? 0 : null,
-      acquiredAt: new Date(),
+      acquiredAt: gotOn,
       // The exact model, for matching the schedule to its owner's manual.
       make: make.trim() || null,
       model: model.trim() || null,
@@ -75,22 +99,19 @@ export default function VehiclesScreen() {
         return Number.isFinite(km) && km >= 500 ? km : null;
       })(),
     });
-    setServiceKm('');
-    setName('');
-    setMake('');
-    setModel('');
-    setYear('');
-    setOdometerNow('');
-    setRegistration('');
-    setImageUri(null);
+    resetForm();
     setAdding(false);
   }
 
   function confirmDelete(id: string, label: string) {
-    Alert.alert(`Delete ${label}?`, 'Its fill-ups and service records go with it.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => state.deleteVehicle(id) },
-    ]);
+    Alert.alert(
+      `Delete ${label}?`,
+      'Its fill-ups, service visits, maintenance records and reminders go with it. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => deleteVehicle(id) },
+      ],
+    );
   }
 
   return (
@@ -99,23 +120,23 @@ export default function VehiclesScreen() {
       onBack={() => router.back()}
       footer={
         adding ? (
-          <GradientButton label="Add vehicle" icon="checkmark" onPress={handleSave} disabled={!name.trim()} />
+          <GradientButton label="Add vehicle" icon="checkmark" onPress={handleSave} disabled={!finalName} />
         ) : (
           <GradientButton label="Add another vehicle" icon="add" onPress={() => setAdding(true)} />
         )
       }
     >
-      {state.vehicles.length > 0 ? (
+      {vehicles.length > 0 ? (
         <View style={{ gap: space.sm }}>
           <Label>YOUR VEHICLES</Label>
           <Surface padded={false}>
-            {state.vehicles.map((v, index) => (
+            {vehicles.map((v, index) => (
               <View key={v.id}>
                 {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
                 <Row gap={space.md} style={{ paddingHorizontal: space.lg, paddingVertical: space.md }}>
-                  {v.imageUri ? (
+                  {resolveImageUri(v.imageUri) ? (
                     <Image
-                      source={{ uri: v.imageUri }}
+                      source={{ uri: resolveImageUri(v.imageUri)! }}
                       style={{ width: 36, height: 36, borderRadius: 12 }}
                     />
                   ) : (
@@ -143,7 +164,7 @@ export default function VehiclesScreen() {
                       {[
                         describeModel(v) ?? v.registration,
                         FUEL_TYPE_LABEL[v.fuelType],
-                        `${fuelEntryRepo.byVehicle(v.id).length} fill-ups`,
+                        `${fillCounts.get(v.id) ?? 0} fill-up${fillCounts.get(v.id) === 1 ? '' : 's'}`,
                       ]
                         .filter(Boolean)
                         .join(' · ')}
@@ -169,8 +190,30 @@ export default function VehiclesScreen() {
 
       {adding ? (
         <View style={{ gap: space.lg }}>
-          <Label>NEW VEHICLE</Label>
-          <Field label="Name" value={name} onChangeText={setName} placeholder="e.g. Toyota Aqua" autoFocus />
+          <Row justify="space-between" align="center">
+            <Label>NEW VEHICLE</Label>
+            {vehicles.length > 0 ? (
+              <Pressable
+                onPress={() => {
+                  resetForm();
+                  setAdding(false);
+                }}
+                hitSlop={10}
+                accessibilityRole="button"
+              >
+                <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
+                  Cancel
+                </Text>
+              </Pressable>
+            ) : null}
+          </Row>
+          <Field
+            label="Name"
+            value={name}
+            onChangeText={setName}
+            placeholder={nameFrom(make, model) || 'e.g. Toyota Aqua'}
+            autoFocus
+          />
           <Row gap={space.sm}>
             <Field label="Make (optional)" value={make} onChangeText={setMake} placeholder="Toyota" style={{ flex: 1.2 }} />
             <Field label="Model" value={model} onChangeText={setModel} placeholder="Aqua" style={{ flex: 1.2 }} />
@@ -229,8 +272,13 @@ export default function VehiclesScreen() {
             selectedKey={serviceKm || null}
             onSelect={(key) => setServiceKm((current) => (current === key ? '' : key))}
           />
+          <DatePickerField label="Got it on" value={gotOn} onChange={setGotOn} />
           <Field
-            label="Odometer now (km, optional)"
+            label={
+              gotOn.toDateString() === new Date().toDateString()
+                ? 'Odometer now (km, optional)'
+                : 'Odometer on that day (km, optional)'
+            }
             value={odometerNow}
             onChangeText={setOdometerNow}
             placeholder={condition === 'new' ? 'e.g. 12' : 'e.g. 64000'}

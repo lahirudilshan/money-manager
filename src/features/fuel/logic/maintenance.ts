@@ -963,6 +963,8 @@ export interface MaintenanceItemStatus {
    * scheduled for.
    */
   expectedDate: Date | null;
+  /** When the DISTANCE limit is reached at the usual daily distance (null if unknown). */
+  kmDate: Date | null;
 }
 
 export interface MaintenancePlan {
@@ -1192,8 +1194,13 @@ export function maintenancePlan(input: {
     ...services.flatMap((s) => (s.odometer != null ? [{ at: s.servicedAt, odometer: s.odometer }] : [])),
     ...marks.flatMap((m) => (m.odometer != null ? [{ at: m.doneAt, odometer: m.odometer }] : [])),
   ];
-  const currentOdometer =
-    allReadings.length > 0 ? Math.max(...allReadings.map((r) => r.odometer)) : null;
+  // The reading it was got at counts too: a car added today at 64,000 km with
+  // no fill-up yet is at 64,000, not "unknown".
+  const odometers = [
+    ...allReadings.map((r) => r.odometer),
+    ...(vehicle.acquiredOdometer != null ? [vehicle.acquiredOdometer] : []),
+  ];
+  const currentOdometer = odometers.length > 0 ? Math.max(...odometers) : null;
   // Every reading off the dash: fill-ups, garage visits, things marked done,
   // and the odometer the vehicle was got at. Misdated ones are filtered out
   // inside (see `trustworthyReadings`).
@@ -1223,6 +1230,7 @@ export function maintenancePlan(input: {
       remainingKm: null,
       remainingDays: null,
       expectedDate: null,
+      kmDate: null,
     };
     if (notApplicable.has(item.key)) return { ...empty, status: 'not_applicable' };
 
@@ -1274,6 +1282,7 @@ export function maintenancePlan(input: {
       remainingKm,
       remainingDays,
       expectedDate: expected,
+      kmDate: byDistance,
     };
   });
 
@@ -1363,6 +1372,72 @@ export function describeDue(entry: MaintenanceItemStatus, unit: string): string 
   return parts.join(' · ');
 }
 
+/** 850 · 5.9k · 10k · 12.5k — a distance short enough for a list row. */
+export function compactKm(value: number): string {
+  const n = Math.round(Math.abs(value));
+  if (n < 1_000) return n.toLocaleString();
+  const k = n / 1_000;
+  const rounded = k >= 100 ? Math.round(k) : Math.round(k * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}k`;
+}
+
+/**
+ * The row subtitle: WHEN it is due, in readings and dates people use —
+ * "Due at 9,115 km or by 13 May". The countdown (how far / how long is left)
+ * sits beside it, from `countdown`; `describeDue` is the full sentence for
+ * VoiceOver.
+ */
+export function describeDueShort(entry: MaintenanceItemStatus, unit: string, today = new Date()): string {
+  if (entry.status === 'not_applicable') return "Doesn't apply to this vehicle";
+  if (entry.status === 'unknown') {
+    return entry.lastDone ? 'Add the odometer reading to track it' : 'No record yet — check it, then mark it done';
+  }
+  const date = (d: Date) =>
+    d.toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      ...(Math.abs(d.getTime() - today.getTime()) > 330 * DAY_MS ? { year: 'numeric' as const } : {}),
+    });
+  const reading = entry.dueOdometer != null ? `${Math.round(entry.dueOdometer).toLocaleString()} ${unit}` : null;
+  const overdue = entry.status === 'overdue';
+  if (reading && entry.dueDate) return `${overdue ? 'Was due' : 'Due'} at ${reading} or by ${date(entry.dueDate)}`;
+  if (reading) return `${overdue ? 'Was due' : 'Due'} at ${reading}`;
+  if (entry.dueDate) return `${overdue ? 'Was due' : 'Due'} by ${date(entry.dueDate)}`;
+  return '';
+}
+
+/**
+ * How far or how long is left, from whichever limit comes first —
+ * "4.9k km to go", "5 mo to go", "200 km overdue". Null when nothing can be said.
+ */
+export function countdown(
+  entry: MaintenanceItemStatus,
+  unit: string,
+  today = new Date(),
+): { value: string; caption: 'to go' | 'overdue' } | null {
+  if (entry.status === 'unknown' || entry.status === 'not_applicable') return null;
+  const short = (days: number) => {
+    const d = Math.max(0, Math.round(days));
+    if (d < 14) return `${d} ${d === 1 ? 'day' : 'days'}`;
+    if (d < 60) return `${Math.round(d / 7)} wk`;
+    if (d < 730) return `${Math.round(d / 30.4)} mo`;
+    return `${Math.round(d / 365)} yr`;
+  };
+  if (entry.remainingKm != null && entry.remainingKm <= 0) {
+    return { value: `${compactKm(entry.remainingKm)} ${unit}`, caption: 'overdue' };
+  }
+  if (entry.remainingDays != null && entry.remainingDays <= 0) {
+    return { value: short(-entry.remainingDays), caption: 'overdue' };
+  }
+  const dateFirst =
+    entry.dueDate != null &&
+    (entry.remainingKm == null || (entry.kmDate != null && entry.dueDate.getTime() < entry.kmDate.getTime()));
+  if (dateFirst && entry.remainingDays != null) return { value: short(entry.remainingDays), caption: 'to go' };
+  if (entry.remainingKm != null) return { value: `${compactKm(entry.remainingKm)} ${unit}`, caption: 'to go' };
+  if (entry.remainingDays != null) return { value: short(entry.remainingDays), caption: 'to go' };
+  return null;
+}
+
 /** "Every 5,000 km or 6 months, whichever comes first" — the interval, stated. */
 export function describeInterval(item: MaintenanceItem, unit: string): string {
   const parts: string[] = [];
@@ -1433,25 +1508,31 @@ export function headline(entry: MaintenanceItemStatus, unit: string, today = new
       return { title, detail: 'Get this done as soon as you can.' };
     }
     default: {
-      // Whichever limit comes first leads.
-      const daysByKm =
-        entry.expectedDate != null ? (entry.expectedDate.getTime() - today.getTime()) / DAY_MS : null;
+      // Whichever limit comes first leads — and the words say which one it is.
       const kmFirst =
-        remainingKm != null && (remainingDays == null || daysByKm == null || daysByKm <= remainingDays);
+        remainingKm != null &&
+        (entry.dueDate == null ||
+          (entry.kmDate != null ? entry.kmDate.getTime() <= entry.dueDate.getTime() : true));
       const verb = entry.status === 'soon' ? 'Due' : 'Next one';
       const title = kmFirst
         ? `${verb} in ${km(remainingKm!)}`
         : `${verb} in ${spanText(remainingDays ?? 0)}`;
+      const longDate = (d: Date) =>
+        d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
       let detail: string | null = null;
-      if (kmFirst && entry.expectedDate) {
-        detail = `About ${spanText(daysByKm ?? 0)} away at your usual driving${
+      if (kmFirst && entry.kmDate) {
+        const days = (entry.kmDate.getTime() - today.getTime()) / DAY_MS;
+        detail = `About ${spanText(days)} away at your usual driving${
           entry.dueOdometer != null ? ` · at ${km(entry.dueOdometer)}` : ''
         }`;
       } else if (kmFirst && entry.dueOdometer != null) {
-        detail = `When the odometer reaches ${km(entry.dueOdometer)}`;
+        detail = `When the odometer reaches ${km(entry.dueOdometer)}${
+          entry.dueDate ? `, or by ${longDate(entry.dueDate)} — whichever comes first` : ''
+        }`;
       } else if (entry.dueDate) {
-        detail = `By ${entry.dueDate.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${
-          remainingKm != null ? `, or in ${km(remainingKm)} if that comes first` : ''
+        // The time limit wins: it is due by the date even though the distance is not reached.
+        detail = `By ${longDate(entry.dueDate)}${
+          entry.dueOdometer != null ? ` — before you reach ${km(entry.dueOdometer)}. Time wears it too.` : ''
         }`;
       }
       return { title, detail };

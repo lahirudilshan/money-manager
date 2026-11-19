@@ -210,6 +210,13 @@ export default function AiSettingsSheet() {
             />
             <Divider />
             <Point
+              tile={<Glyph icon="map" color={colors.gradientStart} gradient={ai} />}
+              title="Trip planner"
+              body="In the Trip planner, AI turns a trip — and the places you saved in Collections — into a day-by-day plan, a map, places nearby, a checklist and a rough budget. Only when you tap Make the plan."
+              badge={enabled ? 'ON' : 'OFF'}
+              badgeColor={enabled ? colors.gradientStart : colors.inkSecondary}
+            />            <Divider />
+            <Point
               tile={<Glyph icon="chatbubble-ellipses" color={colors.gradientStart} gradient={ai} />}
               title="Ask AI"
               body={`The sparkle button on the dashboard and each section. AI answers from the parts of the app you allow below, and searches Google when needed. ${asked} asked today.`}
@@ -263,7 +270,7 @@ export default function AiSettingsSheet() {
             <Point
               tile={<Glyph icon="arrow-up" color={colors.accent} />}
               title="Sent to Google Gemini"
-              body="The report photos or PDFs you choose, and the person's name, age and known health conditions. A garage bill or fill-up photo you attach, or your vehicle's make, model and year, with its maintenance list. With a question: only the parts you allowed above."
+              body="The report photos or PDFs you choose, and the person's name, age and known health conditions. A garage bill or fill-up photo you attach, or your vehicle's make, model and year, with its maintenance list. For a trip plan: its place, dates and preferences, and the titles, captions, addresses and your notes of the links in its collections. With a question: only the parts you allowed above."
             />
             <Divider />
             <Point

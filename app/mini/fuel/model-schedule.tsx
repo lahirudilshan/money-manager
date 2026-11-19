@@ -66,6 +66,7 @@ export default function ModelScheduleSheet() {
     [vehicle, vehicles],
   );
   const blocked = aiFillBlocked();
+  const userSet = new Set(existing.filter((o) => o.source === 'user').map((o) => o.itemKey));
 
   if (!vehicle) {
     return (
@@ -104,7 +105,8 @@ export default function ModelScheduleSheet() {
       return;
     }
     setResult(answer);
-    setKept(new Set(answer.proposals.map((p) => p.key)));
+    // Items the user set by hand stay theirs unless they tick the AI's version.
+    setKept(new Set(answer.proposals.filter((p) => !userSet.has(p.key)).map((p) => p.key)));
   }
 
   function apply() {
@@ -333,6 +335,11 @@ export default function ModelScheduleSheet() {
                           <Text variant="small" tone="secondary">
                             {p.after}
                           </Text>
+                          {userSet.has(p.key) ? (
+                            <Text variant="caption" color={colors.pending} style={{ fontWeight: '700' }}>
+                              You set this by hand — ticking it replaces your setting.
+                            </Text>
+                          ) : null}
                         </View>
                       </Pressable>
                     </View>

@@ -129,6 +129,22 @@ export { expoDb, DATABASE_NAME };
 const SCHEMA_VERSION = 10;
 
 const DDL = [
+  /*
+   * Every row deleted from a synced table, so the delete can travel.
+   *
+   * Sync merges this phone's rows with the Drive file's, newest wins. A row
+   * deleted here is simply ABSENT, and absence loses to the file's live copy —
+   * so every delete (a loan, a payment, a bill) came back on the next sync.
+   * Filled by AFTER DELETE triggers (see `ensureDeletionLog`) rather than by
+   * each repository, so a cascaded child row is recorded too and no delete
+   * path can forget. `exportForSync` turns these into tombstones.
+   */
+  `CREATE TABLE IF NOT EXISTS sync_deletions (
+    table_name TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    PRIMARY KEY (table_name, row_id)
+  )`,
   `CREATE TABLE IF NOT EXISTS cards (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL DEFAULT 'bank',
@@ -401,6 +417,7 @@ CREATE TABLE IF NOT EXISTS category_states (
     next_due_date INTEGER,
     note TEXT,
     image_uri TEXT,
+    coverage_confirmed INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
@@ -883,6 +900,79 @@ CREATE TABLE IF NOT EXISTS category_states (
     deleted_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS doc_files_folder_idx ON doc_files(folder_id, created_at)`,
+  // Links add-on. board_id is a plain column, not a foreign key, for the same
+  // reason as doc_files.folder_id: tombstone deletes and out-of-order sync.
+  `CREATE TABLE IF NOT EXISTS link_boards (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'general',
+    color TEXT,
+    icon TEXT,
+    place TEXT,
+    starts_on TEXT,
+    ends_on TEXT,
+    note TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    ai_on INTEGER NOT NULL DEFAULT 0,
+    ai_plan TEXT,
+    ai_plan_at INTEGER,
+    ai_plan_basis TEXT,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
+    deleted_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS link_boards_kind_idx ON link_boards(kind)`,
+  `CREATE TABLE IF NOT EXISTS saved_links (
+    id TEXT PRIMARY KEY NOT NULL,
+    board_id TEXT,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    platform TEXT NOT NULL DEFAULT 'web',
+    site_name TEXT,
+    author TEXT,
+    image_url TEXT,
+    note TEXT,
+    done INTEGER NOT NULL DEFAULT 0,
+    price_minor INTEGER,
+    currency TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    tags TEXT,
+    preview_at INTEGER,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
+    deleted_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS saved_links_board_idx ON saved_links(board_id, created_at)`,
+  // Trip planner add-on. collection_ids names link_boards rows; not a foreign
+  // key, for the same tombstone/sync reasons as the links tables.
+  `CREATE TABLE IF NOT EXISTS trips (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    place TEXT,
+    starts_on TEXT,
+    ends_on TEXT,
+    travellers INTEGER NOT NULL DEFAULT 1,
+    party TEXT,
+    occasion TEXT,
+    pace TEXT,
+    budget TEXT,
+    interests TEXT,
+    collection_ids TEXT,
+    note TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    ai_plan TEXT,
+    ai_plan_at INTEGER,
+    ai_plan_basis TEXT,
+    checklist_done TEXT,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
+    deleted_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS trips_starts_idx ON trips(starts_on)`,
 ];
 
 /**
@@ -1311,6 +1401,25 @@ function ensureAdditiveColumns(): void {
     ensureColumn('health_documents', 'tags', 'tags TEXT');
   }
 
+  // Links add-on: the per-board AI planner — see `linkBoards.aiOn` in schema.ts.
+  const hasLinkBoards = expoDb.getFirstSync(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='link_boards'`,
+  );
+  const hasTrips = expoDb.getFirstSync(`SELECT name FROM sqlite_master WHERE type='table' AND name='trips'`);
+  if (hasTrips) {
+    ensureColumn('trips', 'party', 'party TEXT');
+    ensureColumn('trips', 'occasion', 'occasion TEXT');
+  }
+  // Collections: search tags on a saved link — see `savedLinks.tags` in schema.ts.
+  const hasSavedLinks = expoDb.getFirstSync(`SELECT name FROM sqlite_master WHERE type='table' AND name='saved_links'`);
+  if (hasSavedLinks) ensureColumn('saved_links', 'tags', 'tags TEXT');
+  if (hasLinkBoards) {
+    ensureColumn('link_boards', 'ai_on', 'ai_on INTEGER NOT NULL DEFAULT 0');
+    ensureColumn('link_boards', 'ai_plan', 'ai_plan TEXT');
+    ensureColumn('link_boards', 'ai_plan_at', 'ai_plan_at INTEGER');
+    ensureColumn('link_boards', 'ai_plan_basis', 'ai_plan_basis TEXT');
+  }
+
   const hasLoans = expoDb.getFirstSync(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='loans'`,
   );
@@ -1415,6 +1524,7 @@ function ensureAdditiveColumns(): void {
     // The invoice photo and the per-line schedule mapping — see schema.ts.
     ensureColumn('vehicle_services', 'image_uri', 'image_uri TEXT');
     ensureColumn('service_items', 'item_key', 'item_key TEXT');
+    ensureColumn('vehicle_services', 'coverage_confirmed', 'coverage_confirmed INTEGER NOT NULL DEFAULT 0');
   }
 
   const hasOverrides = expoDb.getFirstSync(
@@ -1529,6 +1639,9 @@ const SYNCED_TABLES = [
   'refills',
   'doc_folders',
   'doc_files',
+  'link_boards',
+  'saved_links',
+  'trips',
   'meter_readings',
   /*
    * `sms_inbox` is here for a different reason from the rest.
@@ -2272,9 +2385,51 @@ export function initialiseDatabase(): void {
   // created by an older build is folded in on the next launch.
   consolidateDebtCategories();
   backfillResolvedSmsLog();
+  // LAST: a table rebuilt by a migration above loses its triggers with the
+  // old table, so they are (re)attached only once every table is final.
+  ensureDeletionLog();
 
   expoDb.execSync(`PRAGMA user_version = ${SCHEMA_VERSION};`);
   initialised = true;
+}
+
+/**
+ * Tables whose deletes are recorded in `sync_deletions`.
+ *
+ * Every synced table except `sms_inbox`, which is in `SYNCED_TABLES` only for
+ * its tombstone column and never leaves the phone.
+ */
+export const DELETION_LOGGED_TABLES = SYNCED_TABLES.filter((t) => t !== 'sms_inbox');
+
+/** Epoch ms in SQL — `unixepoch('subsec')` needs a newer SQLite than some devices ship. */
+const SQL_NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+
+/** Attach the AFTER DELETE trigger to every logged table. Idempotent. */
+function ensureDeletionLog(): void {
+  for (const table of DELETION_LOGGED_TABLES) {
+    const exists = expoDb.getFirstSync(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name='${table}'`,
+    );
+    if (!exists) continue;
+    expoDb.execSync(
+      `CREATE TRIGGER IF NOT EXISTS sync_deleted_${table} AFTER DELETE ON ${table} ` +
+        `BEGIN INSERT OR REPLACE INTO sync_deletions (table_name, row_id, deleted_at) ` +
+        `VALUES ('${table}', OLD.id, ${SQL_NOW_MS}); END;`,
+    );
+  }
+}
+
+/**
+ * Forget recorded deletes — after a bulk wipe or restore.
+ *
+ * Those are local decisions about THIS phone's copy. Sending them as
+ * tombstones would empty the other device too, which neither a restore nor a
+ * "clear data" asked for.
+ */
+export function forgetDeletions(sinceMs: number): void {
+  // Only what the wipe itself recorded: a loan deleted by hand yesterday must
+  // still travel.
+  expoDb.runSync('DELETE FROM sync_deletions WHERE deleted_at >= ?', [sinceMs - 1000]);
 }
 
 /**
@@ -2297,6 +2452,7 @@ export function clearTables(tables: readonly string[]): void {
   const present = new Set(existing);
 
   expoDb.execSync('PRAGMA foreign_keys = ON;');
+  const startedAt = Date.now();
   expoDb.withTransactionSync(() => {
     for (const table of existing) {
       if (doomed.has(table) || table.startsWith('sqlite_')) continue;
@@ -2312,6 +2468,7 @@ export function clearTables(tables: readonly string[]): void {
     for (const table of tables) {
       if (present.has(table)) expoDb.execSync(`DELETE FROM ${table};`);
     }
+    forgetDeletions(startedAt);
   });
 }
 

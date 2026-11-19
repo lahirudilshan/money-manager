@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { HEALTH_TINT } from '~/features/health/components/healthCategory';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useDocumentViewer } from '~/shared/components/DocumentViewer';
 import React, { useMemo } from 'react';
@@ -217,7 +216,7 @@ export default function HealthCase() {
                 {index > 0 ? <Divider /> : null}
                 <LinkedRow
                   icon="pulse-outline"
-                  tint={HEALTH_TINT.reading}
+                  tint={colors.accent}
                   title={formatReading({
                     metric: reading.metric,
                     value: reading.value,
@@ -251,7 +250,7 @@ export default function HealthCase() {
                 {index > 0 ? <Divider /> : null}
                 <LinkedRow
                   icon="medical-outline"
-                  tint={colors.completed}
+                  tint={colors.accent}
                   title={`${medicine.name}${medicine.dosage ? ` · ${medicine.dosage}` : ''}`}
                   detail={medicine.instructions ?? 'No instructions noted'}
                   // A finished course still belongs to the visit that started
@@ -274,7 +273,7 @@ export default function HealthCase() {
                 {index > 0 ? <Divider /> : null}
                 <LinkedRow
                   icon="document-text-outline"
-                  tint={HEALTH_TINT.report}
+                  tint={colors.accent}
                   imageUri={document.imageUri}
                   title={document.title}
                   /*
@@ -323,7 +322,7 @@ export default function HealthCase() {
           <AddToVisit
             icon="pulse-outline"
             label="Reading"
-            tint={HEALTH_TINT.reading}
+            tint={colors.accent}
             onPress={() =>
               router.push(`/mini/health/reading?person=${visit.personId}&visit=${visit.id}`)
             }
@@ -331,7 +330,7 @@ export default function HealthCase() {
           <AddToVisit
             icon="medical-outline"
             label="Medicine"
-            tint={colors.completed}
+            tint={colors.accent}
             onPress={() =>
               router.push(`/mini/health/medicine?person=${visit.personId}&visit=${visit.id}`)
             }
@@ -339,7 +338,7 @@ export default function HealthCase() {
           <AddToVisit
             icon="camera-outline"
             label="Photo"
-            tint={HEALTH_TINT.report}
+            tint={colors.accent}
             onPress={() =>
               router.push(`/mini/health/document?person=${visit.personId}&visit=${visit.id}`)
             }

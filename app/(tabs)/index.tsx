@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { SmartDetectBadge } from '~/features/sms/components/SmartDetectBadge';
 import { SmsDraftCard } from '~/features/sms/components/SmsDraftCard';
+import { suggestedRepayment } from '~/features/buddyloans/logic/fromDraft';
 import { UpgradeSheet } from '~/features/onboarding/components/UpgradeSheet';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import {
@@ -657,11 +658,46 @@ export default function DashboardScreen() {
             pushed the whole board below the fold; the newest few are what the
             user acts on first, and the rest are one tap away.
           */}
-          {(showAllDrafts ? smsDrafts : smsDrafts.slice(0, DRAFT_PREVIEW)).map((draft) => (
+          {(showAllDrafts ? smsDrafts : smsDrafts.slice(0, DRAFT_PREVIEW)).map((draft) => {
+            /*
+             * No category found? Before calling it "Needs a category", check
+             * whether this exact amount settles an open buddy loan — the
+             * friend who covered dinner being paid back.
+             */
+            const repayment =
+              enabledAddOns.has('buddyloans') &&
+              !draft.subcategoryId &&
+              !draft.hint
+                ? suggestedRepayment(
+                    draft.parsed.kind,
+                    draft.amountMinor,
+                    state.buddyLoans,
+                    state.buddyRepayments,
+                  )
+                : null;
+            return (
             <SmsDraftCard
               key={draft.id}
               draft={draft}
               cards={state.cards}
+              repayment={repayment}
+              onRepay={() => {
+                if (!smartDetect) {
+                  setUpgradeOpen(true);
+                  return;
+                }
+                if (
+                  !repayment ||
+                  !state.logDraftAsBuddyRepayment(draft.id, {
+                    personName: repayment.personName,
+                    amountMinor: draft.amountMinor,
+                    paidOn: draft.parsed.date ? new Date(draft.parsed.date) : new Date(),
+                    note: draft.parsed.raw ?? null,
+                  })
+                ) {
+                  router.push(`/sms/${draft.id}`);
+                }
+              }}
               matchedBillName={
                 draft.subcategoryId
                   ? state.subcategories.find((s) => s.id === draft.subcategoryId)?.name
@@ -720,7 +756,8 @@ export default function DashboardScreen() {
                 )
               }
             />
-          ))}
+            );
+          })}
           {smsDrafts.length > DRAFT_PREVIEW ? (
             <Pressable
               onPress={() => setShowAllDrafts((value) => !value)}

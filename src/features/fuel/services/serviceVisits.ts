@@ -5,9 +5,17 @@
  * The pure rules are in logic/serviceVisit.ts.
  */
 
-import { maintenanceMarkRepo, serviceItemRepo, vehicleServiceRepo } from '~/db/repositories';
+import { expoDb } from '~/db/client';
+import {
+  maintenanceMarkRepo,
+  maintenanceOverrideRepo,
+  serviceItemRepo,
+  vehicleServiceRepo,
+} from '~/db/repositories';
+import type { MaintenanceAction, MaintenanceGroup } from '~/features/fuel/logic/maintenance';
 import type { ServiceKind, Vehicle, VehicleService } from '~/db/schema';
 import {
+  customKeyFor,
   detectPart,
   invoiceForm,
   invoiceFromForm,
@@ -93,7 +101,7 @@ export function loadVisit(vehicle: Vehicle, service: VehicleService): VisitDraft
   const lineKeys = new Set(lines.map((l) => l.itemKey));
   // An old visit with no lines: its title is all there is to match.
   const extraKeys =
-    marks.length > 0
+    marks.length > 0 || service.coverageConfirmed
       ? marks.map((m) => m.itemKey).filter((k) => !lineKeys.has(k))
       : lines.length === 0
         ? items
@@ -121,7 +129,9 @@ export function loadVisit(vehicle: Vehicle, service: VehicleService): VisitDraft
  * for the two to drift apart.
  */
 export function saveVisit(vehicle: Vehicle, draft: VisitDraft, existingId?: string): VehicleService {
-  return withMaintenanceCheck(vehicle, () => {
+  // One transaction: a failure part-way must not leave a visit with half its
+  // lines, or lines with no marks.
+  return withMaintenanceCheck(vehicle, () => inTransaction(() => {
     const row = {
       vehicleId: vehicle.id,
       servicedAt: draft.servicedAt,
@@ -131,6 +141,8 @@ export function saveVisit(vehicle: Vehicle, draft: VisitDraft, existingId?: stri
       costMinor: draft.costMinor,
       note: draft.note,
       imageUri: draft.imageUri,
+      // Saved from the sheet: what it covered is now the user's word.
+      coverageConfirmed: true,
     };
 
     let service: VehicleService;
@@ -183,19 +195,29 @@ export function saveVisit(vehicle: Vehicle, draft: VisitDraft, existingId?: stri
       });
     }
     return service;
+  }));
+}
+
+function inTransaction<T>(work: () => T): T {
+  let result!: T;
+  expoDb.withTransactionSync(() => {
+    result = work();
   });
+  return result;
 }
 
 /** Delete a visit and the schedule marks it made. */
 export function removeVisit(vehicle: Vehicle, serviceId: string): void {
-  withMaintenanceCheck(vehicle, () => {
-    maintenanceMarkRepo
-      .byVehicle(vehicle.id)
-      .filter((m) => m.serviceId === serviceId)
-      .forEach((m) => maintenanceMarkRepo.remove(m.id));
-    serviceItemRepo.byService(serviceId).forEach((item) => serviceItemRepo.remove(item.id));
-    vehicleServiceRepo.remove(serviceId);
-  });
+  withMaintenanceCheck(vehicle, () =>
+    inTransaction(() => {
+      maintenanceMarkRepo
+        .byVehicle(vehicle.id)
+        .filter((m) => m.serviceId === serviceId)
+        .forEach((m) => maintenanceMarkRepo.remove(m.id));
+      serviceItemRepo.byService(serviceId).forEach((item) => serviceItemRepo.remove(item.id));
+      vehicleServiceRepo.remove(serviceId);
+    }),
+  );
 }
 
 /**
@@ -228,7 +250,9 @@ export function lastItemCosts(vehicle: Vehicle): Map<string, number> {
  * confirmed and the name match does not quietly put it back.
  */
 export function removeItemFromVisit(vehicle: Vehicle, serviceId: string, itemKey: string): void {
-  withMaintenanceCheck(vehicle, () => {
+  withMaintenanceCheck(vehicle, () => inTransaction(() => {
+    // The visit stays "what the user said", even with nothing left on it.
+    vehicleServiceRepo.update(serviceId, { coverageConfirmed: true });
     maintenanceMarkRepo
       .byVehicle(vehicle.id)
       .filter((m) => m.serviceId === serviceId && m.itemKey === itemKey)
@@ -239,5 +263,36 @@ export function removeItemFromVisit(vehicle: Vehicle, serviceId: string, itemKey
       if (key === itemKey) serviceItemRepo.update(line.id, { itemKey: '' });
       else if (line.itemKey === null) serviceItemRepo.update(line.id, { itemKey: key });
     }
+  }));
+}
+
+/**
+ * Put a job from a bill on this vehicle's schedule — "Full service, every
+ * 3,000 km". Stored as a custom schedule item (`maintenance_overrides`, source
+ * 'user'); returns its key so the bill line can count as it.
+ */
+export function addCustomScheduleItem(
+  vehicle: Vehicle,
+  input: {
+    title: string;
+    everyKm: number | null;
+    everyMonths: number | null;
+    group?: MaintenanceGroup;
+    action?: MaintenanceAction;
+  },
+): string {
+  const taken = new Set(vehicleItems(vehicle).map((i) => i.key));
+  const key = customKeyFor(input.title, taken);
+  maintenanceOverrideRepo.put(vehicle.id, key, {
+    title: input.title.trim(),
+    group: input.group ?? 'engine',
+    action: input.action ?? 'service',
+    everyKm: input.everyKm,
+    everyMonths: input.everyMonths,
+    applies: true,
+    recommended: null,
+    detail: null,
+    source: 'user',
   });
+  return key;
 }

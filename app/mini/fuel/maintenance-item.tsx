@@ -86,6 +86,19 @@ export default function MaintenanceItemSheet() {
     plan?.currentOdometer != null ? String(Math.round(plan.currentOdometer)) : '',
   );
   const [doneOn, setDoneOn] = useState(() => new Date());
+  const [odometerTyped, setOdometerTyped] = useState(false);
+  /*
+   * Backdating a job: today's reading prefilled beside last March's date would
+   * record the oil change at the wrong odometer and push its next one out by
+   * months of driving. A past date clears the prefill (unless the user typed a
+   * reading); back to today restores it.
+   */
+  function changeDoneOn(date: Date) {
+    setDoneOn(date);
+    if (odometerTyped) return;
+    const isToday = date.toDateString() === new Date().toDateString();
+    setOdometer(isToday && plan?.currentOdometer != null ? String(Math.round(plan.currentOdometer)) : '');
+  }
   const [brand, setBrand] = useState(() => lastWithPart?.brand ?? '');
   const [spec, setSpec] = useState(() => lastWithPart?.spec ?? '');
   // Usually the same garage as last time — prefilled like the brand.
@@ -462,12 +475,17 @@ export default function MaintenanceItemSheet() {
       {notApplicable ? null : (
         <View style={{ gap: space.md }}>
           <Label>I HAD IT DONE</Label>
-          <DatePickerField label="When" value={doneOn} onChange={setDoneOn} />
+          <DatePickerField label="When" value={doneOn} onChange={changeDoneOn} />
           <Field
             label={`Odometer reading (${unit})`}
             value={odometer}
-            onChangeText={setOdometer}
-            placeholder="e.g. 48200"
+            onChangeText={(text) => {
+              setOdometer(text);
+              setOdometerTyped(true);
+            }}
+            placeholder={
+              doneOn.toDateString() === new Date().toDateString() ? 'e.g. 48200' : 'The reading on that day, if you know it'
+            }
             keyboardType="numeric"
           />
           {parts ? (

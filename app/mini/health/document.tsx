@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { HEALTH_TINT } from '~/features/health/components/healthCategory';
+import { takePendingHealthFile } from '~/shared/lib/pendingFile';
 import React, { useState } from 'react';
 import { Alert, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -39,7 +39,7 @@ export default function HealthDocumentForm() {
   const { colors, radius, space } = useTheme();
   const router = useRouter();
   const closeModal = useModalClose();
-  const params = useLocalSearchParams<{ person?: string; id?: string; visit?: string }>();
+  const params = useLocalSearchParams<{ person?: string; id?: string; visit?: string; shared?: string }>();
   const store = useAppStore();
 
   /** The visit this record is being attached to, when opened from one. */
@@ -51,8 +51,11 @@ export default function HealthDocumentForm() {
   /** The document being edited, when opened with `?id=`. */
   const existing = params.id ? healthDocumentRepo.byId(params.id) : undefined;
 
-  const [imageUri, setImageUri] = useState<string | null>(existing?.imageUri ?? null);
-  const [title, setTitle] = useState(existing?.title ?? '');
+  // `?shared=1`: a photo or PDF shared into Dayly, handed over in memory by the
+  // share chooser — never as a path in the URL (see shared/lib/pendingFile.ts).
+  const [shared] = useState(() => (params.shared === '1' && !existing ? takePendingHealthFile() : null));
+  const [imageUri, setImageUri] = useState<string | null>(existing?.imageUri ?? shared?.stored ?? null);
+  const [title, setTitle] = useState(existing?.title ?? shared?.title ?? '');
   const [kind, setKind] = useState<DocumentKind>(existing?.kind ?? 'prescription');
   const [documentDate, setDocumentDate] = useState(existing?.documentDate ?? new Date());
   const [summary, setSummary] = useState(existing?.summary ?? '');
@@ -99,7 +102,7 @@ export default function HealthDocumentForm() {
       onClose={closeModal}
       title={existing ? 'Edit document' : 'Add a document'}
       icon="camera-outline"
-      iconColor={HEALTH_TINT.report}
+      iconColor={colors.accent}
       footer={
         <GradientButton
           label={existing ? 'Save changes' : 'Save document'}

@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import { Screen } from '~/shared/components/Screen';
 import { Empty, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+import { shadeHex, washFor } from '~/shared/theme';
 import type { MetricRow } from '~/features/health/logic/healthMetrics';
 import { usePersonHealth } from '~/features/health/components/usePersonHealth';
 import { useAppStore } from '~/store/useAppStore';
@@ -22,10 +23,12 @@ import {
   LabStatusPill,
   labStatusStyle,
 } from '~/features/health/components/LabUi';
-import { ON_FILL, categoryLook } from '~/features/health/components/healthCategory';
+import { categoryLook } from '~/features/health/components/healthCategory';
 import { normalRangeText } from '~/features/health/logic/healthMetrics';
-import { plainName } from '~/features/health/logic/plainTests';
+import { plainName, tidyValue } from '~/features/health/logic/plainTests';
 import { AnalyseRunBanner } from '~/features/health/components/AnalyseRunBanner';
+import { monthYear, trendStyle } from '~/features/health/components/TrendChip';
+import { dayKey, latestTrend } from '~/features/health/logic/reportCompare';
 
 /**
  * Ask about saved results — "what is my sugar level?" — answered offline.
@@ -42,10 +45,12 @@ import { AnalyseRunBanner } from '~/features/health/components/AnalyseRunBanner'
 export default function LabsScreen() {
   const { colors, radius, space } = useTheme();
   const router = useRouter();
-  const params = useLocalSearchParams<{ person?: string; focus?: string; q?: string }>();
+  const params = useLocalSearchParams<{ person?: string; focus?: string; q?: string; area?: string }>();
   const people = useAppStore((s) => s.healthPeople);
   const person = people.find((p) => p.id === params.person) ?? people[0];
   const [query, setQuery] = useState(params.q ?? '');
+  /** Opened from one body area on the home card: show only that area. */
+  const [area, setArea] = useState<string | null>(params.area ?? null);
 
   /*
    * Home readings AND lab results, merged per measure (see healthMetrics.ts),
@@ -57,6 +62,10 @@ export default function LabsScreen() {
   const suggestions = useMemo(() => suggestedQuestions(groups), [groups]);
   const answers = useMemo(() => searchLabResults(query, rows), [query, rows]);
   const searching = query.trim().length > 0;
+  const checkups = useMemo(
+    () => new Set(rows.filter((r) => r.source === 'lab').map((r) => dayKey(r.measuredAt))).size,
+    [rows],
+  );
 
   const byCategory = useMemo(() => {
     const map = new Map<string, TestGroup<MetricRow>[]>();
@@ -80,9 +89,28 @@ export default function LabsScreen() {
       .sort(([a, la], [b, lb]) => offCount(lb) - offCount(la) || a.localeCompare(b));
   }, [groups]);
 
+  // A new link (home card → one body area) re-selects, even if this screen is already open.
+  useEffect(() => {
+    setArea(params.area ?? null);
+  }, [params.area]);
+
+  // Keep the selected body-area chip in view.
+  const chipScroll = useRef<ScrollView>(null);
+  const chipX = useRef(new Map<string, number>());
+  useEffect(() => {
+    const x = area ? chipX.current.get(area) : 0;
+    if (x !== undefined) chipScroll.current?.scrollTo({ x: Math.max(0, x - 8), animated: true });
+  }, [area]);
+
+  const title = !person
+    ? 'Test results'
+    : people.length === 1 || /^(me|myself|i)$/i.test(person.name.trim())
+      ? 'My test results'
+      : `${person.name.trim().split(' ')[0]}’s test results`;
+
   if (!person) {
     return (
-      <Screen title="My health numbers" onBack={() => router.back()}>
+      <Screen title={title} onBack={() => router.back()}>
         <Text variant="body" tone="secondary">
           Add a person in Health first.
         </Text>
@@ -95,85 +123,53 @@ export default function LabsScreen() {
       `/mini/health/lab-test?person=${person.id}&key=${encodeURIComponent(group.testKey)}`,
     );
 
+  const offTotal = groups.filter((g) => isOutOfRange(g.latest.status) && !goodHdl(g)).length;
+  // An area this person has no results in (or a mangled link) shows everything.
+  const activeArea = area && byCategory.some(([category]) => category === area) ? area : null;
+  const shownCategories = activeArea
+    ? byCategory.filter(([category]) => category === activeArea)
+    : byCategory;
+
   return (
     <Screen
-      title={
-        people.length === 1 || /^(me|myself|i)$/i.test(person.name.trim())
-          ? 'My health numbers'
-          : `${person.name.trim().split(' ')[0]}’s health numbers`
-      }
+      title={title}
       onBack={() => router.back()}
       footer={
         <GradientButton
-          label="Read new reports with AI"
-          icon="sparkles"
+          label="Scan a report"
+          icon="scan"
           onPress={() => router.push(`/mini/health/analyze?person=${person.id}`)}
         />
       }
     >
-      {/* The question box */}
-      <View style={{ gap: space.sm }}>
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: space.sm,
-            paddingHorizontal: space.lg,
-            borderRadius: radius.pill,
-            backgroundColor: colors.surface,
-            borderWidth: 1,
-            borderColor: searching ? colors.accent : colors.hairlineStrong,
-          }}
-        >
-          <Ionicons name="search" size={18} color={colors.inkSecondary} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            autoFocus={params.focus === '1'}
-            placeholder="What is my sugar level?"
-            placeholderTextColor={colors.inkFaint}
-            returnKeyType="search"
-            autoCorrect={false}
-            style={{ flex: 1, paddingVertical: space.md, fontSize: 15, color: colors.ink }}
-          />
-          {searching ? (
-            <Pressable onPress={() => setQuery('')} hitSlop={10} accessibilityLabel="Clear">
-              <Ionicons name="close-circle" size={18} color={colors.inkMuted} />
-            </Pressable>
-          ) : null}
-        </View>
-        <Row style={{ gap: 6, alignItems: 'center', paddingHorizontal: space.xs }}>
-          <Ionicons name="cloud-offline-outline" size={13} color={colors.inkMuted} />
-          <Text variant="caption" tone="muted">
-            Works offline — answers come from your saved reports.
-          </Text>
-        </Row>
-        {!searching && suggestions.length > 0 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: space.sm }}
-          >
-            {suggestions.map((s) => (
-              <Pressable
-                key={s}
-                onPress={() => setQuery(s)}
-                accessibilityRole="button"
-                style={({ pressed }) => ({
-                  paddingHorizontal: space.md,
-                  paddingVertical: space.sm,
-                  borderRadius: radius.pill,
-                  backgroundColor: pressed ? colors.accentSoft : colors.surface,
-                  borderWidth: 1,
-                  borderColor: colors.hairline,
-                })}
-              >
-                <Text variant="small" color={colors.accentInk} style={{ fontWeight: '600' }}>
-                  {s}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
+      {/* Search, answered offline from saved results. */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: space.sm,
+          paddingHorizontal: space.lg,
+          borderRadius: radius.pill,
+          backgroundColor: colors.surface,
+          borderWidth: 1,
+          borderColor: searching ? colors.accent : colors.hairline,
+        }}
+      >
+        <Ionicons name="search" size={18} color={colors.inkSecondary} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          autoFocus={params.focus === '1'}
+          placeholder={suggestions[0] ?? 'Search a test, like sugar'}
+          placeholderTextColor={colors.inkFaint}
+          returnKeyType="search"
+          autoCorrect={false}
+          style={{ flex: 1, paddingVertical: space.md, fontSize: 15, color: colors.ink }}
+        />
+        {searching ? (
+          <Pressable onPress={() => setQuery('')} hitSlop={10} accessibilityLabel="Clear">
+            <Ionicons name="close-circle" size={18} color={colors.inkMuted} />
+          </Pressable>
         ) : null}
       </View>
 
@@ -182,9 +178,9 @@ export default function LabsScreen() {
       {rows.length === 0 ? (
         <Empty
           icon="flask-outline"
-          title="No health numbers yet"
-          message="Scan a lab report and AI reads every result into here, or add a home reading. Then ask about any of them, any time, even offline."
-          actionLabel="Upload reports"
+          title="No test results yet"
+          message="Scan a lab report and AI reads every result into here, or add a home reading. Then look up any of them, any time, even offline."
+          actionLabel="Scan a report"
           onAction={() => router.push(`/mini/health/analyze?person=${person.id}`)}
         />
       ) : searching ? (
@@ -209,13 +205,191 @@ export default function LabsScreen() {
           </View>
         )
       ) : (
-        <View style={{ gap: space.lg }}>
-          {byCategory.map(([category, list]) => (
-            <CategoryCard key={category} category={category} list={list} onOpen={openTest} />
-          ))}
-        </View>
+        <>
+          {/* Body areas as filters. "All" stays pinned; the areas scroll beside it. */}
+          <Row gap={space.sm} style={{ marginRight: -space.lg }}>
+            <AreaChip
+              label="All"
+              count={groups.length}
+              off={offTotal}
+              selected={activeArea === null}
+              onPress={() => setArea(null)}
+            />
+            <View style={{ width: 1, alignSelf: 'stretch', marginVertical: 6, backgroundColor: colors.hairline }} />
+          <ScrollView
+            ref={chipScroll}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ gap: space.sm, paddingRight: space.lg }}
+          >
+            {byCategory.map(([category, list]) => (
+              <AreaChip
+                key={category}
+                onLayout={(x) => {
+                  chipX.current.set(category, x);
+                  if (category === area) chipScroll.current?.scrollTo({ x: Math.max(0, x - 8), animated: false });
+                }}
+                category={category}
+                label={categoryLook(category).short}
+                count={list.length}
+                off={list.filter((g) => isOutOfRange(g.latest.status) && !goodHdl(g)).length}
+                selected={activeArea === category}
+                onPress={() => setArea(category)}
+              />
+            ))}
+          </ScrollView>
+          </Row>
+
+          {/* The overview, only on "All". */}
+          {activeArea === null ? (
+            <Surface padded={false} style={{ overflow: 'hidden' }}>
+              <Row style={{ padding: space.lg, gap: space.sm }}>
+                <SummaryFigure value={groups.length - offTotal} label="Normal" icon="checkmark-circle" color={colors.completed} />
+                <SummaryFigure value={offTotal} label="To check" icon="alert-circle" color={colors.pending} />
+              </Row>
+              {checkups >= 2 ? (
+                <Pressable
+                  onPress={() => router.push(`/mini/health/compare?person=${person.id}`)}
+                  accessibilityRole="button"
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: space.sm,
+                    paddingHorizontal: space.lg,
+                    paddingVertical: space.md,
+                    borderTopWidth: 1,
+                    borderTopColor: colors.hairline,
+                    backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+                  })}
+                >
+                  <Ionicons name="git-compare-outline" size={18} color={colors.accent} />
+                  <Text variant="bodyStrong" tone="accent" style={{ flex: 1 }}>
+                    {`Compare ${checkups} check-ups`}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.accent} />
+                </Pressable>
+              ) : null}
+            </Surface>
+          ) : null}
+
+          <View style={{ gap: space.xl }}>
+            {shownCategories.map(([category, list]) => (
+              <AreaSection key={category} category={category} list={list} onOpen={openTest} />
+            ))}
+          </View>
+        </>
       )}
     </Screen>
+  );
+}
+
+/** One body-area filter: coloured icon, short name, a dot when something is off. */
+function AreaChip({
+  category,
+  onLayout,
+  label,
+  count,
+  off,
+  selected,
+  onPress,
+}: {
+  category?: string;
+  onLayout?: (x: number) => void;
+  label: string;
+  count: number;
+  off: number;
+  selected: boolean;
+  onPress: () => void;
+}) {
+  const { colors, mode, radius, space } = useTheme();
+  const look = category ? categoryLook(category) : null;
+  const hue = look ? (mode === 'dark' ? shadeHex(look.color, 0.25) : look.color) : colors.accent;
+  return (
+    <Pressable
+      onPress={onPress}
+      onLayout={(e) => onLayout?.(e.nativeEvent.layout.x)}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={`${label}, ${count} tests${off > 0 ? `, ${off} to check` : ''}`}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: space.md,
+        paddingVertical: space.sm,
+        borderRadius: radius.pill,
+        borderWidth: 1,
+        borderColor: selected ? hue : colors.hairline,
+        backgroundColor: selected
+          ? look
+            ? washFor(look.color, mode)
+            : colors.accentSoft
+          : pressed
+            ? colors.surfaceSunken
+            : colors.surface,
+      })}
+    >
+      {look ? <Ionicons name={look.icon} size={15} color={hue} /> : null}
+      <Text variant="small" style={{ fontWeight: '700' }}>
+        {label}
+      </Text>
+      {off > 0 ? (
+        <View
+          style={{
+            minWidth: 18,
+            height: 18,
+            paddingHorizontal: 5,
+            borderRadius: 9,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: colors.pendingSoft,
+          }}
+        >
+          <Text variant="caption" color={colors.pending} style={{ fontSize: 11, fontWeight: '800' }}>
+            {String(off)}
+          </Text>
+        </View>
+      ) : (
+        <Ionicons name="checkmark-circle" size={15} color={colors.completed} />
+      )}
+    </Pressable>
+  );
+}
+
+function SummaryFigure({
+  value,
+  label,
+  icon,
+  color,
+}: {
+  value: number;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  color: string;
+}) {
+  const { colors, radius, space } = useTheme();
+  return (
+    <View
+      style={{
+        flex: 1,
+        gap: 2,
+        alignItems: 'center',
+        paddingVertical: space.md,
+        borderRadius: radius.md,
+        backgroundColor: colors.surfaceSunken,
+      }}
+    >
+      <Text variant="figureLarge" style={{ fontVariant: ['tabular-nums'] }}>
+        {String(value)}
+      </Text>
+      <Row gap={4} style={{ alignItems: 'center' }}>
+        <Ionicons name={icon} size={13} color={color} />
+        <Text variant="caption" tone="secondary" style={{ fontWeight: '700' }}>
+          {label}
+        </Text>
+      </Row>
+    </View>
   );
 }
 
@@ -297,11 +471,19 @@ function goodHdl(group: TestGroup<MetricRow>): boolean {
 }
 
 /**
- * One body area as a card: its name big with an icon, how it is doing in
- * words ("2 need a look · 12 normal"), then each test as a plain row. An area
- * that is all normal starts folded — nothing there needs reading.
+ * One body area as a section going down the list:
+ *
+ *   ● Blood count                                   7 to check
+ *   ┌──────────────────────────────────────────────────────────┐
+ *   │ ↑  Allergy cells (eosinophils) %               8 %       │
+ *   │    Normal 1–6 · Better than Jun 2026                     │
+ *   │ ✓  Haemoglobin                              13.4 g/dL    │
+ *   └──────────────────────────────────────────────────────────┘
+ *
+ * Every test is the same simple row; the ones to check come first. The
+ * range bar, the meaning and the chart are on the test's own page.
  */
-function CategoryCard({
+function AreaSection({
   category,
   list,
   onOpen,
@@ -310,111 +492,149 @@ function CategoryCard({
   list: readonly TestGroup<MetricRow>[];
   onOpen: (group: TestGroup) => void;
 }) {
-  const { colors, radius, space } = useTheme();
+  const { colors, mode, radius, space } = useTheme();
   const look = categoryLook(category);
   const off = list.filter((g) => isOutOfRange(g.latest.status) && !goodHdl(g)).length;
-  const [open, setOpen] = useState(off > 0);
-  const summary =
-    off === 0
-      ? list.length === 1
-        ? 'Normal'
-        : `All ${list.length} normal`
-      : `${off} ${off === 1 ? 'needs' : 'need'} a look · ${list.length - off} normal`;
 
   return (
     <Surface padded={false} style={{ overflow: 'hidden' }}>
-      <Pressable
-        onPress={() => setOpen((v) => !v)}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${look.title}, ${summary}`}
-        style={({ pressed }) => ({
-          flexDirection: 'row',
+      {/* The area's own header strip, tinted in its colour, so each group stands apart. */}
+      <Row
+        gap={space.md}
+        style={{
           alignItems: 'center',
-          gap: space.md,
-          padding: space.lg,
-          backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
-        })}
+          paddingHorizontal: space.lg,
+          paddingVertical: space.md,
+          backgroundColor: washFor(look.color, mode),
+        }}
       >
         <View
           style={{
-            width: 44,
-            height: 44,
+            width: 36,
+            height: 36,
             borderRadius: radius.md,
             alignItems: 'center',
             justifyContent: 'center',
             backgroundColor: look.color,
           }}
         >
-          <Ionicons name={look.icon} size={22} color={ON_FILL} />
+          <Ionicons name={look.icon} size={18} color="#FFFFFF" />
         </View>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text variant="title" style={{ fontSize: 19 }}>
+        <View style={{ flex: 1, gap: 1 }}>
+          <Text variant="heading" numberOfLines={1}>
             {look.title}
           </Text>
-          <Row gap={4}>
-            <Ionicons
-              name={off === 0 ? 'checkmark-circle' : 'alert-circle'}
-              size={14}
-              color={off === 0 ? colors.completed : colors.pending}
-            />
-            <Text variant="small" tone="secondary" style={{ fontWeight: '700' }}>
-              {summary}
-            </Text>
-          </Row>
+          <Text variant="caption" tone="secondary">
+            {`${list.length} ${list.length === 1 ? 'test' : 'tests'}`}
+          </Text>
         </View>
-        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={18} color={colors.inkMuted} />
-      </Pressable>
-
-      {open
-        ? list.map((group) => {
-            const latest = group.latest;
-            const good = goodHdl(group);
-            const status = labStatusStyle(good ? 'normal' : latest.status, colors);
-            const normal = normalRangeText(latest);
-            return (
-              <Pressable
-                key={group.testKey}
-                onPress={() => onOpen(group)}
-                accessibilityRole="button"
-                accessibilityLabel={`${plainName(group.testKey, group.testName, group.latest.unit)}, ${formatLabValue(latest)}, ${status.label}`}
-                style={({ pressed }) => ({
-                  flexDirection: 'row',
-                  gap: space.md,
-                  alignItems: 'center',
-                  paddingHorizontal: space.lg,
-                  paddingVertical: space.md,
-                  borderTopWidth: 1,
-                  borderTopColor: colors.hairline,
-                  backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
-                })}
-              >
-                <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: status.fg }} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text variant="bodyStrong" numberOfLines={2}>
-                    {plainName(group.testKey, group.testName, group.latest.unit)}
-                  </Text>
-                  <Text variant="caption" tone="secondary" numberOfLines={1}>
-                    {normal ? `Normal: ${normal}` : `Checked ${shortDate(latest.measuredAt)}`}
-                  </Text>
-                </View>
-                <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                  <Text variant="figure" style={{ fontVariant: ['tabular-nums'] }}>
-                    {formatLabValue(latest)}
-                  </Text>
-                  {good ? (
-                    <Text variant="label" color={colors.completed}>
-                      GOOD
-                    </Text>
-                  ) : (
-                    <LabStatusPill status={latest.status} />
-                  )}
-                </View>
-                <Ionicons name="chevron-forward" size={16} color={colors.inkMuted} />
-              </Pressable>
-            );
-          })
-        : null}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingHorizontal: space.sm,
+            paddingVertical: 4,
+            borderRadius: radius.pill,
+            backgroundColor: colors.surface,
+          }}
+        >
+          <Ionicons
+            name={off > 0 ? 'alert-circle' : 'checkmark-circle'}
+            size={14}
+            color={off > 0 ? colors.pending : colors.completed}
+          />
+          <Text variant="caption" style={{ fontWeight: '700' }}>
+            {off > 0 ? `${off} to check` : 'All normal'}
+          </Text>
+        </View>
+      </Row>
+      {list.map((group) => (
+        <ResultLine key={group.testKey} group={group} first={false} onPress={() => onOpen(group)} />
+      ))}
     </Surface>
   );
+}
+
+/**
+ * One test, one calm row: a status icon, the everyday name with its normal
+ * range under it, and the value on the right. A change since the last
+ * check-up is added to the second line only when there is one.
+ */
+function ResultLine({
+  group,
+  first,
+  onPress,
+}: {
+  group: TestGroup<MetricRow>;
+  first: boolean;
+  onPress: () => void;
+}) {
+  const { colors, space } = useTheme();
+  const latest = group.latest;
+  const good = goodHdl(group);
+  const off = isOutOfRange(latest.status) && !good;
+  const status = labStatusStyle(good ? 'normal' : latest.status, colors);
+  const name = plainName(group.testKey, group.testName, latest.unit);
+  const normal = normalRangeText(latest);
+  const trend = latestTrend(group.history);
+  const moved = trend && (trend.trend === 'better' || trend.trend === 'worse') ? trend : null;
+  const trendLook = moved ? trendStyle(moved.trend, colors) : null;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${name}, ${formatLabValue(latest)}, ${status.label}`}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: space.md,
+        paddingHorizontal: space.lg,
+        paddingVertical: space.md,
+        borderTopWidth: first ? 0 : 1,
+        borderTopColor: colors.hairline,
+        backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+      })}
+    >
+      <Ionicons name={status.icon} size={20} color={status.fg} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text variant="body" style={{ fontWeight: off ? '700' : '500' }} numberOfLines={2}>
+          {name}
+        </Text>
+        <Text variant="caption" tone="secondary" numberOfLines={1}>
+          {off ? (
+            <Text variant="caption" style={{ fontWeight: '700' }}>{`${status.label} · `}</Text>
+          ) : null}
+          {normal ? `Normal ${normal}` : off ? '' : status.label}
+          {moved && trendLook ? (
+            <Text variant="caption" color={trendLook.fg} style={{ fontWeight: '700' }}>
+              {` · ${trendLook.word} than ${shortMonth(moved.previous!.measuredAt)}`}
+            </Text>
+          ) : null}
+        </Text>
+      </View>
+      <View style={{ alignItems: 'flex-end' }}>
+        <Text
+          variant="figure"
+          style={{ fontVariant: ['tabular-nums'] }}
+          numberOfLines={1}
+        >
+          {tidyValue(latest.valueText)}
+        </Text>
+        {latest.unit ? (
+          <Text variant="caption" tone="muted" numberOfLines={1}>
+            {latest.unit}
+          </Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+/** "Jun", or "Jun 2025" when it was another year. */
+function shortMonth(date: Date): string {
+  return date.getFullYear() === new Date().getFullYear()
+    ? date.toLocaleDateString(undefined, { month: 'short' })
+    : monthYear(date);
 }

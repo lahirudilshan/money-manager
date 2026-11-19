@@ -246,3 +246,6 @@ export function accountFragmentOf(parsed: { account: string; raw: string }): str
   const masked = parsed.raw.match(/\b\d{3,}[X*•x]{2,}\d{2,}\b/);
   return masked ? masked[0] : parsed.account;
 }
+
+/** The `sms_log` reason a hidden other-account message is recorded with. */
+export const FOREIGN_SKIP_REASON = 'Not one of your accounts';

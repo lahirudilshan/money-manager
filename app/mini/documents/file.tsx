@@ -1,7 +1,6 @@
-import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, Switch, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Pressable, Switch, View } from 'react-native';
 import { Field } from '~/shared/components/forms';
 import { BottomSheet, GradientButton, Label, Row, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
@@ -11,7 +10,7 @@ import { localRef } from '~/shared/lib/imageRef';
 import { deletePersistedImage, persistPickedFile } from '~/shared/lib/imageStorage';
 import { docFileRepo, docFolderRepo } from '~/db/repositories/documents';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { TagChip } from '~/features/documents/components/DocParts';
+import { TagEditor } from '~/shared/components/Tags';
 import { FileThumb } from '~/features/documents/components/FileThumb';
 import { FolderPicker } from '~/features/documents/components/FolderPicker';
 import { SourceChoices, useDocPicker, type PickedDoc } from '~/features/documents/components/useDocPicker';
@@ -32,7 +31,6 @@ import { generateTags, parseTags, serialiseTags, titleFromFileName } from '~/fea
  */
 export default function DocumentFileForm() {
   const { colors, radius, space } = useTheme();
-  const router = useRouter();
   const closeModal = useModalClose();
   const params = useLocalSearchParams<{
     id?: string;
@@ -66,7 +64,6 @@ export default function DocumentFileForm() {
   const [manualTags, setManualTags] = useState<string[] | null>(
     existing ? parseTags(existing.tags) : null,
   );
-  const [tagDraft, setTagDraft] = useState('');
   const [saving, setSaving] = useState(false);
 
   const fileName = picked?.name ?? existing?.fileName ?? null;
@@ -75,21 +72,9 @@ export default function DocumentFileForm() {
     [title, description, fileName],
   );
   const tags = manualTags ?? suggestions;
-  const extraSuggestions = suggestions.filter((t) => !tags.includes(t));
 
   const hasFile = picked !== null || Boolean(existing?.imageUri);
   const canSave = title.trim().length > 0 && hasFile && !saving;
-
-  function removeTag(tag: string) {
-    setManualTags(tags.filter((t) => t !== tag));
-  }
-
-  function addTags(raw: string) {
-    const added = parseTags(raw);
-    if (added.length === 0) return;
-    setManualTags([...tags, ...added.filter((t) => !tags.includes(t))]);
-    setTagDraft('');
-  }
 
   async function choose(source: Parameters<typeof picker.pick>[0]) {
     const next = await picker.pick(source);
@@ -133,7 +118,9 @@ export default function DocumentFileForm() {
 
       // Upload to Drive in the background, as every attachment does.
       if (picked) attachmentGate().afterAttach();
-      router.back();
+      // closeModal, not back(): a file shared in from Photos opens this sheet
+      // as the first screen, with nothing beneath it to go back to.
+      closeModal();
     } catch (error) {
       Alert.alert('Could not save', error instanceof Error ? error.message : 'The file could not be copied.');
       setSaving(false);
@@ -231,65 +218,7 @@ export default function DocumentFileForm() {
       />
 
       {/* Tags: generated live until edited by hand. */}
-      <View style={{ gap: space.sm }}>
-        <Row justify="space-between" align="center">
-          <Label>TAGS</Label>
-          {manualTags === null && tags.length > 0 ? (
-            <Row gap={4}>
-              <Ionicons name="sparkles-outline" size={12} color={colors.accent} />
-              <Text variant="caption" color={colors.accentInk} style={{ fontWeight: '700' }}>
-                Suggested from your text
-              </Text>
-            </Row>
-          ) : manualTags !== null ? (
-            <Pressable onPress={() => setManualTags(null)} hitSlop={8} accessibilityRole="button">
-              <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-                Reset to suggested
-              </Text>
-            </Pressable>
-          ) : null}
-        </Row>
-
-        <View
-          style={{
-            flexDirection: 'row',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: space.xs + 2,
-            padding: space.sm,
-            minHeight: 48,
-            borderRadius: radius.md,
-            borderWidth: 1,
-            borderColor: colors.hairlineStrong,
-            backgroundColor: colors.surface,
-          }}
-        >
-          {tags.map((tag) => (
-            <TagChip key={tag} tag={tag} onRemove={() => removeTag(tag)} />
-          ))}
-          <TextInput
-            value={tagDraft}
-            onChangeText={(text) => (/[,\s]$/.test(text) ? addTags(text) : setTagDraft(text))}
-            onSubmitEditing={() => addTags(tagDraft)}
-            placeholder={tags.length === 0 ? 'Add tags — type and press space' : 'Add tag'}
-            placeholderTextColor={colors.inkFaint}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="done"
-            blurOnSubmit={false}
-            accessibilityLabel="Add a tag"
-            style={{ flexGrow: 1, minWidth: 90, paddingVertical: 6, paddingHorizontal: 4, fontSize: 15, color: colors.ink }}
-          />
-        </View>
-
-        {extraSuggestions.length > 0 ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs + 2 }}>
-            {extraSuggestions.map((tag) => (
-              <TagChip key={tag} tag={tag} suggested onPress={() => setManualTags([...tags, tag])} />
-            ))}
-          </View>
-        ) : null}
-      </View>
+      <TagEditor suggestions={suggestions} manual={manualTags} onChange={setManualTags} />
 
       <FolderPicker folders={folders} value={folderId} onChange={setFolderId} />
 

@@ -17,7 +17,7 @@
 
 import type { Ionicons } from '@expo/vector-icons';
 
-export type MiniAppId = 'fuel' | 'health' | 'buddyloans' | 'trackers' | 'documents';
+export type MiniAppId = 'fuel' | 'health' | 'buddyloans' | 'trackers' | 'documents' | 'links' | 'trips';
 
 export interface MiniApp {
   id: MiniAppId;
@@ -76,6 +76,33 @@ export const MINI_APPS: MiniApp[] = [
      */
     color: '#CA8A04',
     route: '/mini/documents',
+  },
+  {
+    /*
+     * Shown as "Collections"; the id stays 'links' because it is what devices
+     * already have stored as switched on.
+     */
+    id: 'links',
+    name: 'Collections',
+    description:
+      'Keep reels, posts, places and pages in collections — ideas for a trip, a wishlist, recipes to try. Share a link from any app straight into Dayly.',
+    icon: 'albums-outline',
+    /*
+     * Sky: the open web. Distinct from Documents' gold beside it and from the
+     * brand blue, which is reserved for actions.
+     */
+    color: '#0284C7',
+    route: '/mini/links',
+  },
+  {
+    id: 'trips',
+    name: 'Trip planner',
+    description:
+      'Plan trips with AI: days, a free map with directions from home, a checklist and a budget — built from the places you saved in Collections, or from scratch.',
+    icon: 'airplane-outline',
+    // Indigo: the one hue no other add-on uses.
+    color: '#4F46E5',
+    route: '/mini/trips',
   },
   {
     id: 'health',

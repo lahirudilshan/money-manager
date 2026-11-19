@@ -1,26 +1,22 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { Image, Pressable, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Row, Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { relationLabel, type HealthPerson } from '~/db/schema';
 import { bodyReport, formatHeight, formatWaist } from '~/features/health/logic/bodyMeasures';
-import { HEALTH_TINT, ON_FILL } from './healthCategory';
 
 /**
- * Who this record is for, and the facts needed in a hurry:
+ * The facts needed in a hurry, for whoever is selected in the strip above:
  *
- *   (M)  Me                                   ✎
- *        31 years · Male
- *   ┌────────┬────────┬────────┬────────┐
- *   │ 💧 B+  │ ↕ 5′8″ │ ⚖ 68kg │ ◔ 22.8 │
- *   │ Blood  │ Height │ Weight │ Healthy│
- *   └────────┴────────┴────────┴────────┘
+ *    💧 B+   │  ↕ 5′8″  │  ⚖ 68 kg  │  ◔ 22.8
+ *    Blood   │  Height  │  Weight   │  BMI
+ *   (✓ A healthy weight for your height)          ✎ Edit
  *   ⚠ Allergic to: penicillin
  *
- * Four equal tiles instead of a dotted sentence, so each fact can be found
- * at a glance; BMI carries its verdict word and colour. A missing fact says
- * "Not set" — the prompt that gets the profile filled in.
+ * No name row: the people strip (or, for one person, the screen itself)
+ * already says whose record this is. A missing fact says "Not set".
  */
 export function PersonCard({
   person,
@@ -66,7 +62,7 @@ export function PersonCard({
     .join(' · ');
 
   const tiles: { key: string; icon: keyof typeof Ionicons.glyphMap; tint: string; value: string | null; label: string; labelColor?: string }[] = [
-    { key: 'blood', icon: 'water', tint: HEALTH_TINT.blood, value: person.bloodGroup ?? null, label: 'Blood' },
+    { key: 'blood', icon: 'water', tint: colors.accent, value: person.bloodGroup ?? null, label: 'Blood' },
     {
       key: 'height',
       icon: 'resize',
@@ -77,7 +73,7 @@ export function PersonCard({
     {
       key: 'weight',
       icon: 'barbell',
-      tint: HEALTH_TINT.weight,
+      tint: colors.accent,
       value: weight?.value != null ? `${trim(weight.value)} ${weight.unit ?? 'kg'}` : null,
       label: 'Weight',
     },
@@ -86,7 +82,7 @@ export function PersonCard({
       : {
           key: 'waist',
           icon: 'ellipse-outline',
-          tint: HEALTH_TINT.waist,
+          tint: colors.accent,
           value: person.waistCm ? formatWaist(person.waistCm, person.lengthUnit) : null,
           label: 'Waist',
         },
@@ -99,98 +95,34 @@ export function PersonCard({
       accessibilityLabel={`${person.name}'s profile`}
       style={({ pressed }) => ({ opacity: pressed ? 0.9 : 1 })}
     >
-      {/*
-        A plain card, ringed in the person's own colour — the same colour as
-        their avatar in the people strip, so switching person visibly changes
-        the card. The green wash it had was the same for everyone.
-      */}
-      <View
+      <LinearGradient
+        colors={[colors.surface, colors.surface]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
         style={{
-          backgroundColor: colors.surface,
           borderRadius: radius.lg,
-          padding: space.lg,
-          gap: space.lg,
+          padding: space.md,
+          gap: space.md,
           borderWidth: 1,
           borderColor: colors.hairline,
           ...shadow.card,
         }}
       >
-        <Row gap={space.md}>
-          <View
-            style={{
-              width: 58,
-              height: 58,
-              borderRadius: 29,
-              borderWidth: 2,
-              borderColor: person.color,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <View
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: person.color,
-                overflow: 'hidden',
-              }}
-            >
-              {person.imageUri ? (
-                <Image source={{ uri: person.imageUri }} style={{ width: 48, height: 48 }} />
-              ) : (
-                <Text variant="title" color={ON_FILL}>
-                  {person.name.trim().charAt(0).toUpperCase()}
-                </Text>
-              )}
-            </View>
-          </View>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text variant="title" numberOfLines={1}>
-              {person.name}
-            </Text>
-            <Text variant="small" tone="secondary" numberOfLines={1}>
-              {subtitle || 'Add age and other details'}
-            </Text>
-          </View>
-          <View
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 18,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: colors.surfaceSunken,
-            }}
-          >
-            <Ionicons name="create-outline" size={18} color={colors.inkSecondary} />
-          </View>
-        </Row>
-
         {/* One strip, hairlines between: four facts read left to right. */}
-        <View
-          style={{
-            flexDirection: 'row',
-            borderRadius: radius.md,
-            backgroundColor: colors.surfaceSunken,
-            paddingVertical: space.md,
-          }}
-        >
+        <View style={{ flexDirection: 'row', paddingTop: space.xs }}>
           {tiles.map((t, index) => (
             <View
               key={t.key}
               style={{
                 flex: 1,
                 alignItems: 'center',
-                gap: 4,
+                gap: 2,
                 paddingHorizontal: 2,
                 borderLeftWidth: index === 0 ? 0 : 1,
-                borderLeftColor: colors.hairlineStrong,
+                borderLeftColor: colors.hairline,
               }}
             >
-              <Ionicons name={t.icon} size={16} color={t.tint} />
+              <Ionicons name={t.icon} size={14} color={t.tint} />
               <Text
                 variant="figure"
                 color={t.value ? t.labelColor : undefined}
@@ -198,7 +130,7 @@ export function PersonCard({
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.7}
-                style={{ fontVariant: ['tabular-nums'], fontSize: t.value ? 17 : 12 }}
+                style={{ fontVariant: ['tabular-nums'], fontSize: t.value ? 16 : 12 }}
               >
                 {t.value ?? 'Not set'}
               </Text>
@@ -208,6 +140,41 @@ export function PersonCard({
             </View>
           ))}
         </View>
+
+        {/* The BMI verdict in words, and the way to edit, on one line. */}
+        <Row gap={space.sm} style={{ marginTop: -space.xs }}>
+          {bmi && bmiTone ? (
+            <Row
+              gap={space.sm}
+              style={{
+                paddingHorizontal: space.sm + 2,
+                paddingVertical: 4,
+                borderRadius: radius.pill,
+                backgroundColor: bmiTone.bg,
+              }}
+            >
+              <Ionicons
+                name={bmi.who === 'healthy' ? 'checkmark-circle' : 'alert-circle'}
+                size={13}
+                color={bmiTone.fg}
+              />
+              <Text variant="caption" numberOfLines={1} style={{ fontWeight: '700' }}>
+                {bmiTone.line}
+              </Text>
+            </Row>
+          ) : (
+            <Text variant="caption" tone="secondary" numberOfLines={1}>
+              {subtitle || 'Add age, height and blood group'}
+            </Text>
+          )}
+          <View style={{ flex: 1 }} />
+          <Row gap={4}>
+            <Ionicons name="pencil" size={13} color={colors.accent} />
+            <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
+              Edit
+            </Text>
+          </Row>
+        </Row>
 
         {person.allergies ? (
           <Row
@@ -228,7 +195,7 @@ export function PersonCard({
             </Text>
           </Row>
         ) : null}
-      </View>
+      </LinearGradient>
     </Pressable>
   );
 }

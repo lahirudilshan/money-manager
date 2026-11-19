@@ -17,10 +17,11 @@ import { DatePickerField } from '~/shared/components/DatePickerField';
 import { AiScanCard, type ReadOutcome } from '~/features/ai/components/AiScanCard';
 import { SERVICE_KIND_LABEL, type ServiceKind } from '~/db/schema';
 import { vehicleServiceRepo } from '~/db/repositories';
-import { vehicleItems } from '~/features/fuel/services/maintenanceReminders';
+import { vehicleItems, vehicleMaintenancePlan } from '~/features/fuel/services/maintenanceReminders';
 import { describePart, partFor } from '~/features/fuel/logic/maintenanceGuide';
 import {
   autoTitle,
+  canAddToSchedule,
   coveredKeys,
   detectPart,
   suggestItemKey,
@@ -28,13 +29,14 @@ import {
   type LineKind,
 } from '~/features/fuel/logic/serviceVisit';
 import {
+  addCustomScheduleItem,
   loadVisit,
   readInvoice,
   removeVisit,
   saveVisit,
 } from '~/features/fuel/services/serviceVisits';
 import { SuggestionChips } from '~/features/fuel/components/SuggestionChips';
-import { formatMoney, parseAmount } from '~/shared/lib/money';
+import { formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { useAppActions, useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
@@ -46,7 +48,16 @@ interface EditLine extends DraftLine {
   priceText: string;
   /** Came from the AI read and has not been touched — shown with a marker. */
   fromAi: boolean;
+  /**
+   * "Counts as" was chosen — by the user, or on a saved/AI-read line. Until
+   * then it follows the name as it is typed, so "Air filter" → "Air filter
+   * cabin" moves from the engine air filter to the A/C one instead of sticking.
+   */
+  keyPicked: boolean;
 }
+
+/** The "Other" chip at the end of the also-done list — never a schedule key. */
+const OTHER_KEY = '__other__';
 
 const KIND_OPTIONS: { key: LineKind; label: string }[] = [
   { key: 'part', label: 'Part' },
@@ -62,6 +73,7 @@ const toEdit = (line: DraftLine, fromAi = false): EditLine => ({
   qtyText: String(line.quantity),
   priceText: line.unitPriceMinor ? String(line.unitPriceMinor / 100) : '',
   fromAi,
+  keyPicked: line.name.trim().length > 0,
 });
 
 /**
@@ -89,7 +101,24 @@ export default function ServiceVisitSheet() {
     () => (vehicle && existing ? loadVisit(vehicle, existing) : null),
     [vehicle, existing],
   );
-  const schedule = useMemo(() => (vehicle ? vehicleItems(vehicle) : []), [vehicle]);
+  // Bumped when a bill line is added to the schedule, so the list includes it.
+  const [scheduleVersion, setScheduleVersion] = useState(0);
+  const schedule = useMemo(
+    () => (vehicle ? vehicleItems(vehicle) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [vehicle, scheduleVersion],
+  );
+  /** The bill line being added to the schedule, with its form. */
+  const [adding, setAdding] = useState<{
+    lineId: string;
+    title: string;
+    km: string;
+    months: string;
+    /** Where the form opened: under the bill line, or in the "Other" panel. */
+    from: 'line' | 'other';
+  } | null>(null);
+  const [showOther, setShowOther] = useState(false);
+  const [otherName, setOtherName] = useState('');
   const unit = vehicle?.odometerUnit ?? 'km';
 
   const [imageUri, setImageUri] = useState<string | null>(initial?.imageUri ?? null);
@@ -105,7 +134,14 @@ export default function ServiceVisitSheet() {
    */
   const [title, setTitle] = useState(initial?.title ?? '');
   const [titleTyped, setTitleTyped] = useState(Boolean(initial?.title));
-  const [cost, setCost] = useState(initial?.costMinor ? String(initial.costMinor / 100) : '');
+  const [cost, setCost] = useState(
+    initial?.costMinor ? formatAmountInput(String(initial.costMinor / 100)) : '',
+  );
+  /** The latest odometer Dayly knows, as a hint for a new visit's reading. */
+  const lastReading = useMemo(
+    () => (vehicle && !existing ? vehicleMaintenancePlan(vehicle).currentOdometer : null),
+    [vehicle, existing],
+  );
   const [note, setNote] = useState(initial?.note ?? '');
   const [lines, setLines] = useState<EditLine[]>(() => (initial?.lines ?? []).map((l) => toEdit(l)));
   const [extraKeys, setExtraKeys] = useState<string[]>(initial?.extraKeys ?? []);
@@ -122,12 +158,14 @@ export default function ServiceVisitSheet() {
 
   const titleOf = (key: string) => schedule.find((i) => i.key === key)?.title ?? null;
   const lineKeys = new Set(lines.map((l) => l.itemKey).filter(Boolean));
+  const otherLines = lines.filter((l) => l.name.trim() && !l.itemKey);
   const covered = coveredKeys(lines, extraKeys);
   const linesTotal = lines.reduce(
     (sum, l) => sum + (Number.parseFloat(l.qtyText) || 1) * (parseAmount(l.priceText) ?? 0),
     0,
   );
   const aiLines = lines.filter((l) => l.fromAi).length;
+  const paperwork = kind === 'insurance' || kind === 'licence';
   const odoNumber = Number.parseFloat(odometer.replace(/,/g, ''));
   const suggestedTitle = autoTitle(
     kind,
@@ -143,7 +181,7 @@ export default function ServiceVisitSheet() {
     setLines(inv.lines.map((l) => toEdit(l, true)));
     if (inv.date) setServicedAt(inv.date);
     if (inv.odometer != null) setOdometer(String(Math.round(inv.odometer)));
-    if (inv.totalMinor != null) setCost(String(inv.totalMinor / 100));
+    if (inv.totalMinor != null) setCost(formatAmountInput(String(inv.totalMinor / 100)));
     if (inv.garage && !note.trim()) setNote(inv.garage);
     return {
       ok: true,
@@ -151,6 +189,31 @@ export default function ServiceVisitSheet() {
         inv.odometer == null ? ' — no odometer on it, please add one' : ''
       }.`,
     };
+  }
+
+  function startAdding(line: EditLine, from: 'line' | 'other' = 'line') {
+    if (!vehicle) return;
+    setAdding({
+      from,
+      lineId: line.id,
+      title: line.name.trim(),
+      // AI's guess for this job, else how often the vehicle is serviced.
+      km: String(line.suggestEveryKm ?? (vehicle.serviceIntervalKm ? Math.round(vehicle.serviceIntervalKm) : '')),
+      months: line.suggestEveryMonths ? String(line.suggestEveryMonths) : '',
+    });
+  }
+
+  function confirmAdding() {
+    if (!vehicle || !adding) return;
+    const km = Number.parseFloat(adding.km.replace(/,/g, ''));
+    const months = Number.parseInt(adding.months, 10);
+    const everyKm = Number.isFinite(km) && km > 0 ? km : null;
+    const everyMonths = Number.isFinite(months) && months > 0 ? months : null;
+    if (!adding.title.trim() || (everyKm == null && everyMonths == null)) return;
+    const key = addCustomScheduleItem(vehicle, { title: adding.title, everyKm, everyMonths });
+    setScheduleVersion((v) => v + 1);
+    patchLine(adding.lineId, { itemKey: key, keyPicked: true });
+    setAdding(null);
   }
 
   function patchLine(lineId: string, patch: Partial<EditLine>) {
@@ -176,7 +239,7 @@ export default function ServiceVisitSheet() {
   function renameLine(line: EditLine, name: string) {
     if (!vehicle) return;
     // Until the user picks one, the mapping follows the name as it is typed.
-    const itemKey = line.itemKey || suggestItemKey(schedule, name);
+    const itemKey = line.keyPicked ? line.itemKey : suggestItemKey(schedule, name);
     const detected = itemKey ? detectPart(itemKey, vehicle.kind, vehicle.fuelType, name) : null;
     patchLine(line.id, {
       name,
@@ -205,7 +268,6 @@ export default function ServiceVisitSheet() {
         brand: l.brand,
         spec: l.spec,
       }));
-    const keys = coveredKeys(clean, extraKeys);
     saveVisit(
       vehicle,
       {
@@ -216,8 +278,9 @@ export default function ServiceVisitSheet() {
         costMinor: parseAmount(cost) ?? (clean.length > 0 && linesTotal > 0 ? Math.round(linesTotal) : null),
         note: note.trim() || null,
         imageUri,
-        lines: clean,
-        extraKeys: extraKeys.filter((k) => !clean.some((l) => l.itemKey === k)),
+        // Switched to insurance / licence: the hidden parts are not part of it.
+        lines: paperwork ? [] : clean,
+        extraKeys: paperwork ? [] : extraKeys.filter((k) => !clean.some((l) => l.itemKey === k)),
       },
       existing?.id,
     );
@@ -239,6 +302,77 @@ export default function ServiceVisitSheet() {
         },
       },
     ]);
+  }
+
+  /** "Track this on the schedule" — under a bill line, or in the Other panel. */
+  function addingForm(line: EditLine) {
+    if (!vehicle || !adding) return null;
+    return (
+                    <View
+                      style={{
+                        marginHorizontal: space.lg,
+                        marginBottom: space.md,
+                        padding: space.md,
+                        gap: space.md,
+                        borderRadius: radius.md,
+                        backgroundColor: colors.accentSoft,
+                      }}
+                    >
+                      <Text variant="small">
+                        Track this on {vehicle.name}&apos;s schedule. This visit counts as the first one, and
+                        Dayly reminds you when the next is due.
+                      </Text>
+                      <Field
+                        label="Name"
+                        value={adding.title}
+                        onChangeText={(text) => setAdding((a) => (a ? { ...a, title: text } : a))}
+                        placeholder="e.g. Full service"
+                      />
+                      <Row gap={space.sm}>
+                        <Field
+                          label={`Every (${unit})`}
+                          value={adding.km}
+                          onChangeText={(text) => setAdding((a) => (a ? { ...a, km: text } : a))}
+                          placeholder="e.g. 3000"
+                          keyboardType="numeric"
+                          style={{ flex: 1 }}
+                        />
+                        <Field
+                          label="Or months"
+                          value={adding.months}
+                          onChangeText={(text) => setAdding((a) => (a ? { ...a, months: text } : a))}
+                          placeholder="e.g. 6"
+                          keyboardType="numeric"
+                          style={{ flex: 1 }}
+                        />
+                      </Row>
+                      {line.suggestEveryKm ? (
+                        <Text variant="caption" tone="secondary">
+                          The interval is AI&apos;s suggestion — use what your garage or book says.
+                        </Text>
+                      ) : null}
+                      <Row justify="space-between">
+                        <Button label="Cancel" variant="ghost" onPress={() => setAdding(null)} />
+                        <Button
+                          label="Add to schedule"
+                          icon="add"
+                          variant="secondary"
+                          disabled={!adding.title.trim() || !(adding.km.trim() || adding.months.trim())}
+                          onPress={confirmAdding}
+                        />
+                      </Row>
+                    </View>
+    );
+  }
+
+  function addOther() {
+    const name = otherName.trim();
+    if (!name) return;
+    setLines((c) => [
+      ...c,
+      toEdit({ name, quantity: 1, unitPriceMinor: 0, kind: 'other', itemKey: '', brand: '', spec: '' }),
+    ]);
+    setOtherName('');
   }
 
   const hasContent = (titleTyped && title.trim()) || lines.length > 0 || extraKeys.length > 0 || Boolean(imageUri);
@@ -271,6 +405,8 @@ export default function ServiceVisitSheet() {
         onChange={setImageUri}
         onRead={readPhoto}
         hasData={lines.length > 0}
+        viewTitle={vehicle ? `${vehicle.name} · garage bill` : 'Garage bill'}
+        viewDate={servicedAt}
         deleteOnReplace={!existing}
       />
 
@@ -281,9 +417,15 @@ export default function ServiceVisitSheet() {
           label={`Odometer reading (${unit})`}
           value={odometer}
           onChangeText={setOdometer}
-          placeholder="e.g. 48200"
+          placeholder={lastReading != null ? `Last logged: ${Math.round(lastReading).toLocaleString()}` : 'e.g. 48200'}
           keyboardType="numeric"
         />
+        {covered.length > 0 && !Number.isFinite(odoNumber) ? (
+          <Text variant="caption" color={colors.pending} style={{ fontWeight: '700', marginTop: -8 }}>
+            Add the odometer reading — without it the schedule cannot count the next{' '}
+            {covered.length === 1 ? 'job' : 'jobs'} from this visit.
+          </Text>
+        ) : null}
         <PillSelect
           label="Kind"
           options={(Object.keys(SERVICE_KIND_LABEL) as ServiceKind[]).map((key) => ({
@@ -321,6 +463,9 @@ export default function ServiceVisitSheet() {
         )}
       </View>
 
+      {/* Insurance and the licence are paperwork: no parts, nothing on the schedule. */}
+      {paperwork ? null : (
+        <>
       {/* The bill. Each line says what it counts as on the schedule. */}
       <View style={{ gap: space.sm }}>
         <Row justify="space-between" align="center">
@@ -404,8 +549,33 @@ export default function ServiceVisitSheet() {
                           {part}
                         </Text>
                       ) : null}
+                      {canAddToSchedule(line) && adding?.lineId !== line.id && !paperwork ? (
+                        <Pressable
+                          onPress={() => startAdding(line)}
+                          hitSlop={6}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Add ${line.name} to the schedule`}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 3,
+                            paddingHorizontal: space.sm,
+                            paddingVertical: 3,
+                            borderRadius: radius.pill,
+                            borderWidth: 1,
+                            borderColor: colors.accent,
+                          }}
+                        >
+                          <Ionicons name="add" size={12} color={colors.accent} />
+                          <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+                            {line.suggestEveryKm ? `Add to schedule · every ${line.suggestEveryKm.toLocaleString()} ${unit}` : 'Add to schedule'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </Row>
                   </Pressable>
+
+                  {adding?.lineId === line.id && adding.from === 'line' ? addingForm(line) : null}
 
                   {open ? (
                     <View
@@ -454,10 +624,16 @@ export default function ServiceVisitSheet() {
                         ]}
                         selectedKey={line.itemKey}
                         onSelect={(key) =>
-                          patchLine(line.id, {
-                            itemKey: key,
-                            ...(key ? detectPart(key, vehicle.kind, vehicle.fuelType, line.name) : {}),
-                          })
+                          (() => {
+                            // Fill brand / grade from the line's name, but never over what was typed.
+                            const found = key ? detectPart(key, vehicle.kind, vehicle.fuelType, line.name) : null;
+                            patchLine(line.id, {
+                              itemKey: key,
+                              keyPicked: true,
+                              brand: line.brand || found?.brand || '',
+                              spec: line.spec || found?.spec || '',
+                            });
+                          })()
                         }
                       />
                       {parts ? (
@@ -522,7 +698,38 @@ export default function ServiceVisitSheet() {
           from the lines above.
         </Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-          {schedule.map((item) => {
+          {[...schedule, { key: OTHER_KEY, title: otherLines.length ? `Other · ${otherLines.length}` : 'Other' }].map((item) => {
+            if (item.key === OTHER_KEY) {
+              const on = otherLines.length > 0;
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => setShowOther((v) => !v)}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: showOther || on }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                    paddingVertical: 7,
+                    paddingHorizontal: space.md,
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: on || showOther ? colors.accent : colors.hairline,
+                    backgroundColor: on || showOther ? colors.accentSoft : colors.surface,
+                  }}
+                >
+                  <Ionicons name="add-circle-outline" size={14} color={on || showOther ? colors.accent : colors.inkMuted} />
+                  <Text
+                    variant="small"
+                    color={on || showOther ? colors.accent : colors.inkSecondary}
+                    style={{ fontWeight: on ? '700' : '500' }}
+                  >
+                    {item.title}
+                  </Text>
+                </Pressable>
+              );
+            }
             const fromLine = lineKeys.has(item.key);
             const on = fromLine || extraKeys.includes(item.key);
             return (
@@ -560,7 +767,80 @@ export default function ServiceVisitSheet() {
             );
           })}
         </View>
+
+        {/* Bill lines that match nothing on the schedule, and anything else done. */}
+        {showOther || otherLines.length > 0 ? (
+          <Surface padded={false}>
+            <View style={{ paddingHorizontal: space.lg, paddingTop: space.md, gap: 2 }}>
+              <Text variant="bodyStrong">Other work</Text>
+              <Text variant="caption" tone="secondary">
+                {otherLines.length
+                  ? 'On the bill but not on the schedule. Add one to the schedule to get reminded next time.'
+                  : 'Something done that is not on the list — a wash, a bulb, a repair.'}
+              </Text>
+            </View>
+            {otherLines.map((line) => {
+              const total = (Number.parseFloat(line.qtyText) || 1) * (parseAmount(line.priceText) ?? 0);
+              return (
+                <View key={line.id}>
+                  <Divider style={{ marginHorizontal: space.lg, marginTop: space.md }} />
+                  <Row align="center" style={{ gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.md }}>
+                    {line.fromAi ? <Ionicons name="sparkles" size={13} color={colors.accent} /> : null}
+                    <Text variant="body" numberOfLines={1} style={{ flex: 1 }}>
+                      {line.name}
+                    </Text>
+                    {total > 0 ? (
+                      <Text variant="small" tone="secondary">
+                        {formatMoney(Math.round(total))}
+                      </Text>
+                    ) : null}
+                    {adding?.lineId === line.id ? null : (
+                      <Pressable
+                        onPress={() => startAdding(line, 'other')}
+                        hitSlop={6}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Add ${line.name} to the schedule`}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 3,
+                          paddingHorizontal: space.sm,
+                          paddingVertical: 3,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: colors.accent,
+                        }}
+                      >
+                        <Ionicons name="add" size={12} color={colors.accent} />
+                        <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+                          Add to schedule
+                        </Text>
+                      </Pressable>
+                    )}
+                  </Row>
+                  {adding?.lineId === line.id && adding.from === 'other' ? (
+                    <View style={{ marginTop: space.md }}>{addingForm(line)}</View>
+                  ) : null}
+                </View>
+              );
+            })}
+            <Divider style={{ marginHorizontal: space.lg, marginTop: space.md }} />
+            <Row align="flex-end" style={{ gap: space.sm, padding: space.lg }}>
+              <Field
+                label="Something else done"
+                value={otherName}
+                onChangeText={setOtherName}
+                placeholder="e.g. Full service, body wash"
+                style={{ flex: 1 }}
+              />
+              <Button label="Add" icon="add" variant="secondary" onPress={addOther} disabled={!otherName.trim()} />
+            </Row>
+          </Surface>
+        ) : null}
       </View>
+
+        </>
+      )}
 
       <View style={{ gap: space.md }}>
         <Label>COST</Label>

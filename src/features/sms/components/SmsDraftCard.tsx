@@ -67,8 +67,19 @@ export function SmsDraftCard({
   onOpen,
   onConfirm,
   onDismiss,
+  repayment,
+  onRepay,
 }: {
   draft: SmsDraft;
+  /**
+   * An open buddy loan this transfer pays back EXACTLY — see
+   * `suggestedRepayment`. Offered only when no category was found, so a
+   * transfer to the friend who covered dinner reads "Pays back Nuwan" instead
+   * of "Needs a category".
+   */
+  repayment?: { personName: string; direction: 'lent' | 'borrowed' } | null;
+  /** Record the draft as that repayment. */
+  onRepay?: () => void;
   /** All accounts, used to name which one the SMS's digits point at. */
   cards: readonly Card[];
   /** Name of the currently-matched bill, or undefined when none is chosen. */
@@ -111,6 +122,8 @@ export function SmsDraftCard({
    */
   const hasBill = draft.subcategoryId !== '' || Boolean(matchedBillName);
   const isMatched = hasBill || Boolean(hint);
+  /** No category, but an open loan matches this amount exactly. */
+  const repays = !isMatched && repayment && onRepay ? repayment : null;
   // A learned rule fired on this exact merchant — the user has confirmed this
   // mapping before, so committing is genuinely a one-tap confirmation.
   const isExact = draft.confidence === 'exact';
@@ -328,6 +341,13 @@ export function SmsDraftCard({
           hintLabel={hintMeta?.label}
           isExact={isExact}
           needsBill={!hasBill}
+          repaysLabel={
+            repays
+              ? repays.direction === 'borrowed'
+                ? `paying back ${repays.personName}`
+                : `${repays.personName} paying you back`
+              : undefined
+          }
           figure={figure}
           figureColor={isCredit ? colors.completed : colors.ink}
         />
@@ -353,7 +373,7 @@ export function SmsDraftCard({
           bill makes this a correction.
         */}
         <CardAction
-          label={isMatched ? 'Wrong category' : 'Choose category'}
+          label={isMatched || repays ? 'Wrong category' : 'Choose category'}
           icon="swap-horizontal-outline"
           variant="secondary"
           onPress={onOpen}
@@ -371,12 +391,16 @@ export function SmsDraftCard({
         <CardAction
           label="Yes, log this"
           accessibilityLabel={
-            isMatched ? 'Yes, log this' : 'Choose a category first, using Wrong category'
+            repays
+              ? 'Yes, record this loan repayment'
+              : isMatched
+                ? 'Yes, log this'
+                : 'Choose a category first, using Wrong category'
           }
           icon="checkmark"
           variant="primary"
-          disabled={!isMatched}
-          onPress={onConfirm}
+          disabled={!isMatched && !repays}
+          onPress={repays ? onRepay! : onConfirm}
         />
       </View>
     </View>
@@ -397,10 +421,13 @@ function MatchChip({
   hintLabel,
   isExact,
   needsBill,
+  repaysLabel,
   figure,
   figureColor,
 }: {
   billName?: string;
+  /** Set when this transfer settles an open buddy loan, e.g. "paying back Nuwan". */
+  repaysLabel?: string;
   /** Category detected from the SMS text, shown when no bill matched. */
   hintLabel?: string;
   isExact: boolean;
@@ -434,7 +461,17 @@ function MatchChip({
    * suggestion behind the styling for "nothing here".
    */
   const { icon, fg, bg, prefix, label } = needsBill
-    ? hintLabel
+    ? repaysLabel && !hintLabel
+      ? {
+          // An open loan matches the amount exactly — a real suggestion,
+          // styled like any other guess to confirm.
+          icon: 'people' as const,
+          fg: colors.accent,
+          bg: colors.accentSoft,
+          prefix: 'Looks like',
+          label: repaysLabel,
+        }
+      : hintLabel
       ? {
           // A detected category with no bill behind it yet. Amber because it
           // is genuinely awaiting an action — the same "not finished" role the

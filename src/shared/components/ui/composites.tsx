@@ -708,7 +708,11 @@ export function AppHeader({
       ) : (
         <View style={{ width: 24 }} />
       )}
-      <Text variant="title">{title}</Text>
+      {/* Wraps rather than truncating or pushing the action off screen: a
+          collection or trip name is the user's own and can be long. */}
+      <Text variant="title" style={{ flex: 1, textAlign: 'center', marginHorizontal: space.sm }}>
+        {title}
+      </Text>
       {right ??
         (action ? (
           <Pressable

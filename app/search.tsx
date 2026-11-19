@@ -12,6 +12,8 @@ import {
   availableScopes,
   countByScope,
   groupHits,
+  parseOnly,
+  SCOPE_HINTS,
   searchAll,
   words,
   type ScopeInfo,
@@ -40,7 +42,15 @@ export default function SearchScreen() {
   const { colors, radius, space } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const params = useLocalSearchParams<{ q?: string; scope?: SearchScope }>();
+  /**
+   * `only` = the page Search was opened from ("links" from Collections): show
+   * just those kinds. Absent (the dashboard) = everything.
+   */
+  const params = useLocalSearchParams<{
+    q?: string;
+    scope?: SearchScope;
+    only?: string;
+  }>();
   const { items, enabled, files, folders, reload, loading } = useSearchIndex();
   const input = useRef<TextInput>(null);
   const history = useSearchHistory();
@@ -48,23 +58,37 @@ export default function SearchScreen() {
   const [query, setQuery] = useState(params.q ?? '');
   const [scope, setScope] = useState<SearchScope | null>(params.scope ?? null);
 
-  const scopes = useMemo(() => availableScopes(enabled), [enabled]);
+  const available = useMemo(() => availableScopes(enabled), [enabled]);
+  const [only, setOnly] = useState(params.only ?? null);
+  const pageScopes = useMemo(() => parseOnly(only, available), [only, available]);
+  const inPage = pageScopes.length > 0;
+  /** One kind from a page: no chips, the page's own title and hint. */
+  const single = pageScopes.length === 1 ? pageScopes[0] : undefined;
+  const scopes = inPage ? pageScopes : available;
+  const scopeIds = useMemo(() => new Set(scopes.map((s) => s.id)), [scopes]);
+  const pageItems = useMemo(
+    () => (inPage ? items.filter((i) => scopeIds.has(i.scope)) : items),
+    [inPage, items, scopeIds],
+  );
   const scopeById = useMemo(() => new Map(scopes.map((s) => [s.id, s])), [scopes]);
   const itemByKey = useMemo(() => new Map(items.map((item) => [item.key, item])), [items]);
   /** Recently opened results that still exist (a deleted row just drops off). */
   const recentItems = useMemo(
-    () => history.opened.map((key) => itemByKey.get(key)).filter((item): item is SearchItem => !!item),
-    [history.opened, itemByKey],
+    () =>
+      history.opened
+        .map((key) => itemByKey.get(key))
+        .filter((item): item is SearchItem => !!item && scopeIds.has(item.scope)),
+    [history.opened, itemByKey, scopeIds],
   );
   // Typing stays responsive: ranking runs at lower priority than the keystroke.
   const deferredQuery = useDeferredValue(query);
-  const allHits = useMemo(() => searchAll(items, deferredQuery), [items, deferredQuery]);
+  const allHits = useMemo(() => searchAll(pageItems, deferredQuery), [pageItems, deferredQuery]);
   const counts = useMemo(() => countByScope(allHits), [allHits]);
   const grouped = useMemo(() => groupHits(allHits, scopes), [allHits, scopes]);
-  const scoped = useMemo(
-    () => (scope ? allHits.filter((hit) => hit.item.scope === scope).slice(0, SCOPE_LIMIT) : []),
-    [allHits, scope],
-  );
+  const scoped = useMemo(() => {
+    const only1 = pageScopes.length === 1 ? pageScopes[0].id : scope;
+    return only1 ? allHits.filter((hit) => hit.item.scope === only1).slice(0, SCOPE_LIMIT) : [];
+  }, [allHits, scope, pageScopes]);
   const terms = useMemo(() => words(deferredQuery), [deferredQuery]);
 
   const preview = useDocPreview({
@@ -77,7 +101,14 @@ export default function SearchScreen() {
   });
 
   const searching = terms.length > 0;
-  const activeScope = scope ? scopeById.get(scope) : undefined;
+  const activeScope = single ?? (scope ? scopeById.get(scope) : undefined);
+  const effectiveScope = single?.id ?? scope;
+
+  /** Leave the page's context: search all of Dayly with what is typed. */
+  function searchEverything() {
+    setOnly(null);
+    setScope(null);
+  }
 
   function open(item: SearchItem) {
     Keyboard.dismiss();
@@ -115,10 +146,16 @@ export default function SearchScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
-      <AppHeader title="Search" onBack={() => router.back()} />
+      <AppHeader title={single ? `Search ${single.label}` : 'Search'} onBack={() => router.back()} />
 
       {/* Pinned: the box and the chips stay put while results scroll under them. */}
-      <View style={{ paddingTop: space.md, gap: space.md, backgroundColor: colors.canvas }}>
+      <View
+        style={{
+          paddingTop: space.md,
+          gap: space.md,
+          backgroundColor: colors.canvas,
+        }}
+      >
         <View style={{ paddingHorizontal: space.lg }}>
           <View
             style={{
@@ -138,14 +175,25 @@ export default function SearchScreen() {
               value={query}
               onChangeText={setQuery}
               autoFocus
-              placeholder={activeScope ? `Search ${activeScope.label.toLowerCase()}` : 'Search anything'}
+              placeholder={
+                activeScope
+                  ? `Search ${activeScope.label.toLowerCase()}`
+                  : inPage
+                    ? `Search ${pageScopes.map((p) => p.label.toLowerCase()).join(' and ')}`
+                    : 'Search anything'
+              }
               placeholderTextColor={colors.inkFaint}
               returnKeyType="search"
               onSubmitEditing={() => searching && history.addQuery(query)}
               autoCorrect={false}
               autoCapitalize="none"
-              accessibilityLabel="Search everything"
-              style={{ flex: 1, paddingVertical: space.md, fontSize: 15, color: colors.ink }}
+              accessibilityLabel={activeScope ? `Search ${activeScope.label}` : 'Search everything'}
+              style={{
+                flex: 1,
+                paddingVertical: space.md,
+                fontSize: 15,
+                color: colors.ink,
+              }}
             />
             {query ? (
               <Pressable onPress={() => setQuery('')} hitSlop={10} accessibilityLabel="Clear search">
@@ -155,44 +203,66 @@ export default function SearchScreen() {
           </View>
         </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ gap: space.sm, paddingHorizontal: space.lg, paddingBottom: space.md }}
-          style={{ flexGrow: 0 }}
-        >
-          <ScopeChip label="All" count={searching ? allHits.length : undefined} selected={!scope} onPress={() => pickScope(null)} />
-          {scopes.map((s) => (
+        {single ? null : (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{
+              gap: space.sm,
+              paddingHorizontal: space.lg,
+              paddingBottom: space.md,
+            }}
+            style={{ flexGrow: 0 }}
+          >
             <ScopeChip
-              key={s.id}
-              label={s.label}
-              icon={s.icon as IconName}
-              count={searching ? counts.get(s.id) ?? 0 : undefined}
-              selected={scope === s.id}
-              onPress={() => pickScope(scope === s.id ? null : s.id)}
+              label="All"
+              count={searching ? allHits.length : undefined}
+              selected={!scope}
+              onPress={() => pickScope(null)}
             />
-          ))}
-        </ScrollView>
+            {scopes.map((s) => (
+              <ScopeChip
+                key={s.id}
+                label={s.label}
+                icon={s.icon as IconName}
+                count={searching ? (counts.get(s.id) ?? 0) : undefined}
+                selected={scope === s.id}
+                onPress={() => pickScope(scope === s.id ? null : s.id)}
+              />
+            ))}
+          </ScrollView>
+        )}
         <View style={{ height: 1, backgroundColor: colors.hairline }} />
       </View>
 
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl + insets.bottom, gap: space.lg }}
+        contentContainerStyle={{
+          padding: space.lg,
+          paddingBottom: space.xxl + insets.bottom,
+          gap: space.lg,
+        }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
         {!searching ? (
           history.queries.length === 0 && recentItems.length === 0 ? (
-            <View style={{ alignItems: 'center', gap: space.sm, paddingVertical: space.xxxl }}>
+            <View
+              style={{
+                alignItems: 'center',
+                gap: space.sm,
+                paddingVertical: space.xxxl,
+              }}
+            >
               <Ionicons name="search-outline" size={32} color={colors.inkMuted} />
               <Text variant="bodyStrong">
                 {activeScope ? `Search ${activeScope.label.toLowerCase()}` : 'Search everything'}
               </Text>
               <Text variant="caption" tone="secondary" style={{ textAlign: 'center' }}>
-                Type a name, amount, note, tag, number plate or doctor. Your recent searches will show here.
+                {(single && SCOPE_HINTS[single.id]) ??
+                  'Type a name, amount, note, tag, number plate or doctor. Your recent searches will show here.'}
               </Text>
             </View>
           ) : (
@@ -262,30 +332,49 @@ export default function SearchScreen() {
             </>
           )
         ) : loading && allHits.length === 0 ? (
-          <View style={{ alignItems: 'center', gap: space.sm, paddingVertical: space.xxxl }}>
+          <View
+            style={{
+              alignItems: 'center',
+              gap: space.sm,
+              paddingVertical: space.xxxl,
+            }}
+          >
             <ActivityIndicator color={colors.inkMuted} />
             <Text variant="caption" tone="secondary">
               Looking through everything…
             </Text>
           </View>
-        ) : allHits.length === 0 || (scope && scoped.length === 0) ? (
-          <View style={{ alignItems: 'center', gap: space.sm, paddingVertical: space.xxxl }}>
+        ) : allHits.length === 0 || (effectiveScope && scoped.length === 0) ? (
+          <View
+            style={{
+              alignItems: 'center',
+              gap: space.sm,
+              paddingVertical: space.xxxl,
+            }}
+          >
             <Ionicons name="search-outline" size={32} color={colors.inkMuted} />
             <Text variant="bodyStrong">{`No results for “${query.trim()}”`}</Text>
             <Text variant="caption" tone="secondary" style={{ textAlign: 'center' }}>
-              {scope && allHits.length > 0
+              {scope && !single && allHits.length > 0
                 ? `Nothing in ${activeScope?.label ?? 'this kind'}, but ${allHits.length} elsewhere.`
                 : 'Try fewer words, or a different spelling.'}
             </Text>
-            {scope && allHits.length > 0 ? (
+            {scope && !single && allHits.length > 0 ? (
               <Pressable onPress={() => setScope(null)} hitSlop={8} accessibilityRole="button">
                 <Text variant="small" color={colors.accent} style={{ fontWeight: '700' }}>
                   Show all results
                 </Text>
               </Pressable>
             ) : null}
+            {inPage ? (
+              <Pressable onPress={searchEverything} hitSlop={8} accessibilityRole="button">
+                <Text variant="small" color={colors.accent} style={{ fontWeight: '700' }}>
+                  Search all of Dayly
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
-        ) : scope ? (
+        ) : effectiveScope ? (
           <View style={{ gap: space.sm }}>
             <Label>{`${scoped.length} ${scoped.length === 1 ? 'RESULT' : 'RESULTS'} IN ${activeScope?.label.toUpperCase() ?? ''}`}</Label>
             {renderRows(scoped)}
@@ -316,6 +405,30 @@ export default function SearchScreen() {
             ))}
           </>
         )}
+
+        {/* From a page, the way out to everything — results only, so it never crowds the empty state. */}
+        {inPage && searching && allHits.length > 0 ? (
+          <Pressable
+            onPress={searchEverything}
+            accessibilityRole="button"
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: space.sm,
+              paddingVertical: space.md,
+              borderRadius: radius.lg,
+              borderWidth: 1,
+              borderColor: colors.hairline,
+              backgroundColor: pressed ? colors.surfaceSunken : colors.surface,
+            })}
+          >
+            <Ionicons name="globe-outline" size={16} color={colors.accentInk} />
+            <Text variant="small" color={colors.accentInk} style={{ fontWeight: '700' }}>
+              {`Search all of Dayly for “${query.trim()}”`}
+            </Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
 
       {preview.element}
@@ -372,12 +485,22 @@ function ResultRow({
         backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
       })}
     >
-      <Glyph icon={(item.icon ?? scope?.icon ?? 'search-outline') as IconName} color={scope?.color ?? colors.accent} size={40} />
+      <Glyph
+        icon={(item.icon ?? scope?.icon ?? 'search-outline') as IconName}
+        color={scope?.color ?? colors.accent}
+        size={40}
+      />
       <View style={{ flex: 1, gap: 3 }}>
         <RNText numberOfLines={1} style={[type.bodyStrong, { color: colors.ink }]}>
           {highlight(item.title, terms).map((part, i) =>
             part.match ? (
-              <RNText key={i} style={{ color: colors.accentInk, backgroundColor: colors.accentSoft }}>
+              <RNText
+                key={i}
+                style={{
+                  color: colors.accentInk,
+                  backgroundColor: colors.accentSoft,
+                }}
+              >
                 {part.text}
               </RNText>
             ) : (
@@ -482,7 +605,11 @@ function ScopeChip({
             alignItems: 'center',
           }}
         >
-          <Text variant="caption" color={selected ? colors.inkInverse : colors.inkSecondary} style={{ fontSize: 11, fontWeight: '700' }}>
+          <Text
+            variant="caption"
+            color={selected ? colors.inkInverse : colors.inkSecondary}
+            style={{ fontSize: 11, fontWeight: '700' }}
+          >
             {count}
           </Text>
         </View>
