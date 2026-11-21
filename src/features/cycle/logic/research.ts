@@ -68,7 +68,7 @@ export const RESEARCH: readonly ResearchFact[] = [
 ];
 
 /** The short terms agreed to before the add-on opens. Versioned like the app's terms. */
-export const CYCLE_TERMS_VERSION = 1;
+export const CYCLE_TERMS_VERSION = 2;
 export const CYCLE_CONSENT_SETTING = 'cycle_consent';
 
 export const CYCLE_TERMS: readonly { icon: string; title: string; body: string }[] = [
@@ -95,7 +95,7 @@ export const CYCLE_TERMS: readonly { icon: string; title: string; body: string }
   {
     icon: 'lock-closed-outline',
     title: 'Private to this phone',
-    body: 'Everything stays on this phone and your own backups. AI is used only when you tap Ask AI, with the numbers only — never a name or notes.',
+    body: 'Everything stays on this phone and your own backups. AI is used only when you ask: Ask AI gets the numbers only, never a name or notes; importing past periods sends the screenshot or notes you pick, just to read the dates, and the screenshot is then deleted.',
   },
 ];
 

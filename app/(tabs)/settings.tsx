@@ -429,10 +429,12 @@ export default function SettingsScreen() {
             icon="grid-outline"
             color={colors.accent}
             title="Add-ons"
-            subtitle="Extra tools for the dashboard"
-            /* The count IS the state: "2 on" answers "did I enable that?"
-               without opening anything. */
-            valueLabel={`${enabled.size} on`}
+            subtitle={`${MINI_APPS.length} extra tools for the dashboard`}
+            /* The count IS the state: "5 of 8 on" answers both "did I enable
+               that?" and "how many are there?" without opening anything.
+               Counted against MINI_APPS so a stale id in settings (a retired
+               add-on) never inflates it. */
+            valueLabel={`${MINI_APPS.filter((a) => enabled.has(a.id)).length} of ${MINI_APPS.length} on`}
             onPress={() => setAddOnsOpen(true)}
           />
         </Section>
@@ -789,7 +791,7 @@ export default function SettingsScreen() {
             <Text variant="small" tone="muted" style={{ flex: 1 }}>
               {addOnQuery.trim()
                 ? `${visibleAddOns.length} of ${MINI_APPS.length} shown`
-                : `${enabled.size} of ${MINI_APPS.length} on — they appear under Your tools`}
+                : `${MINI_APPS.filter((a) => enabled.has(a.id)).length} of ${MINI_APPS.length} on — they appear under Your tools`}
             </Text>
           </Row>
 

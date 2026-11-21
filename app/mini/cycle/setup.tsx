@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, Switch, View } from 'react-native';
 import { BottomSheet, Button, GradientButton, Label, Segmented, Surface, Text } from '~/shared/components/ui';
 import { Field } from '~/shared/components/forms';
@@ -10,6 +10,8 @@ import { requestNotificationPermission } from '~/shared/lib/notifications';
 import { readableOn, washFor } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { CYCLE_COLOR } from '~/features/cycle/components/CycleParts';
+import { PastPeriodsEditor } from '~/features/cycle/components/PastPeriodsEditor';
+import { cleanPastPeriods, summariseHistory, type PastPeriod } from '~/features/cycle/logic/history';
 import { toIso, type Goal } from '~/features/cycle/logic/cycle';
 import { GOALS, type Relation } from '~/features/cycle/logic/wording';
 import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
@@ -20,12 +22,17 @@ type IconName = keyof typeof Ionicons.glyphMap;
  * Who is tracked, what for, and the typical numbers used until real periods
  * are logged. The first time, it also asks when the last period started — the
  * one date every prediction needs.
+ *
+ * Earlier periods are optional: typed, or read by AI from a screenshot or
+ * notes. As soon as they teach something, the usual lengths below fill
+ * themselves in from them (until the user sets a length by hand).
  */
 export default function CycleSetup() {
   const router = useRouter();
   const { colors, space } = useTheme();
   const existing = cycleRepo.profile();
-  const hasPeriods = existing ? cycleRepo.periods(existing.id).length > 0 : false;
+  const logged = useMemo(() => (existing ? cycleRepo.periods(existing.id) : []), [existing?.id]);
+  const hasPeriods = logged.length > 0;
 
   const [relation, setRelation] = useState<Relation>((existing?.relation as Relation) ?? 'partner');
   const [name, setName] = useState(existing?.name ?? '');
@@ -36,6 +43,27 @@ export default function CycleSetup() {
   const [knowsLast, setKnowsLast] = useState(!hasPeriods);
   const [notify, setNotify] = useState(existing?.notify ?? true);
   const [discreet, setDiscreet] = useState(existing?.notifyDiscreet ?? false);
+  const [past, setPast] = useState<PastPeriod[]>([]);
+  /** A length set by hand is never overwritten by what the history says. */
+  const [lengthsTouched, setLengthsTouched] = useState(false);
+
+  // Everything known, for de-duplicating imports and for the summary: logged
+  // periods plus the "last period" typed above.
+  const known = useMemo(
+    () => [...logged, ...(!hasPeriods && knowsLast && lastStart ? [{ startsOn: toIso(lastStart), endsOn: null }] : [])],
+    [logged, hasPeriods, knowsLast, lastStart],
+  );
+  const learned = useMemo(
+    () => (past.length ? summariseHistory([...known, ...past], { cycleLength, periodLength }) : null),
+    // Recomputed from the dates only — not from the lengths it sets.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [known, past],
+  );
+  useEffect(() => {
+    if (!learned || lengthsTouched) return;
+    if (learned.cycleLength) setCycleLength(Math.min(45, Math.max(20, learned.cycleLength)));
+    if (learned.periodLength) setPeriodLength(Math.min(10, Math.max(2, learned.periodLength)));
+  }, [learned, lengthsTouched]);
 
   async function save() {
     const patch = {
@@ -50,6 +78,9 @@ export default function CycleSetup() {
     const profile = existing ?? cycleRepo.createProfile(patch);
     if (existing) cycleRepo.updateProfile(existing.id, patch);
     if (!hasPeriods && knowsLast && lastStart) cycleRepo.addPeriod(profile.id, toIso(lastStart), null);
+    // Re-cleaned at save against the final "last period", which may have
+    // changed after the import.
+    for (const p of cleanPastPeriods(past, known, toIso(new Date()))) cycleRepo.addPeriod(profile.id, p.startsOn, p.endsOn);
     if (notify) await requestNotificationPermission();
     void resyncCycleReminders();
     router.back();
@@ -125,15 +156,19 @@ export default function CycleSetup() {
         </View>
       ) : null}
 
+      <PastPeriodsEditor value={past} onChange={setPast} existing={known} settings={{ cycleLength, periodLength }} />
+
       <View style={{ gap: space.sm }}>
         <Label>USUAL LENGTHS</Label>
         <Surface padded={false}>
-          <Stepper label="Cycle length" hint="First day of one period to the next" value={cycleLength} min={20} max={45} onChange={setCycleLength} />
+          <Stepper label="Cycle length" hint="First day of one period to the next" value={cycleLength} min={20} max={45} onChange={(v) => { setLengthsTouched(true); setCycleLength(v); }} />
           <View style={{ height: 1, backgroundColor: colors.hairline }} />
-          <Stepper label="Period length" hint="Days of bleeding" value={periodLength} min={2} max={10} onChange={setPeriodLength} />
+          <Stepper label="Period length" hint="Days of bleeding" value={periodLength} min={2} max={10} onChange={(v) => { setLengthsTouched(true); setPeriodLength(v); }} />
         </Surface>
         <Text variant="caption" tone="muted">
-          Not sure? 28 and 5 are fine. After 3 logged periods Dayly uses the real ones.
+          {learned?.cycleLength && !lengthsTouched
+            ? 'Filled in from the past periods above. Change them if they look wrong.'
+            : 'Not sure? 28 and 5 are fine. After 3 logged periods Dayly uses the real ones.'}
         </Text>
       </View>
 

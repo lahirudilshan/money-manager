@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, Switch, View } from 'react-native';
-import { BottomSheet, GradientButton, Label, Surface, Text } from '~/shared/components/ui';
+import { BottomSheet, Button, GradientButton, Label, Surface, Text } from '~/shared/components/ui';
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { cycleRepo } from '~/db/repositories/cycle';
 import { readableOn, washFor } from '~/shared/theme';
@@ -163,6 +163,18 @@ export default function PeriodSheet() {
           </Text>
         </View>
       ) : null}
+
+      {/* Earlier periods in bulk — typed, or read by AI from a screenshot or
+          notes — live in settings, beside the lengths they fill in. */}
+      {editing ? null : (
+        <Button
+          label="Add earlier periods"
+          icon="time-outline"
+          variant="ghost"
+          size="sm"
+          onPress={() => router.replace('/mini/cycle/setup')}
+        />
+      )}
     </BottomSheet>
   );
 }
