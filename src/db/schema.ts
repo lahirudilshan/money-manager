@@ -2299,6 +2299,14 @@ export const linkBoards = sqliteTable(
     note: text('note'),
     pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
     /**
+     * The collection this one sits inside — "Travel › Ella". Null = top level.
+     * Only ONE level deep: a parent is always a top-level collection, and one
+     * with sub-collections is never put inside another (features/links/logic/
+     * boards.ts enforces it; a deeper chain arriving by sync is read as top
+     * level). Not a foreign key, like board_id on saved_links.
+     */
+    parentId: text('parent_id'),
+    /**
      * The user switched on the AI planner for THIS board. Off by default and
      * per board: a planner reads every link on the board, so it is asked for
      * board by board, never assumed.
@@ -2412,3 +2420,74 @@ export const trips = sqliteTable(
 
 export type Trip = typeof trips.$inferSelect;
 export type NewTrip = typeof trips.$inferInsert;
+
+/**
+ * Cycle add-on: the one person whose cycle is tracked — the user, or their
+ * wife or girlfriend — what they want (to conceive, to avoid a pregnancy, or
+ * just to know), and the defaults used until real periods are logged.
+ *
+ * Predictions are NOT stored: they are recomputed from `cycle_periods` and
+ * `cycle_logs` every time (features/cycle/logic/cycle.ts), so a corrected
+ * period date can never leave a stale fertile window behind.
+ */
+export const cycleProfiles = sqliteTable('cycle_profiles', {
+  id: text('id').primaryKey(),
+  /** "Nimali" — optional; screens say "her" / "your" when blank. */
+  name: text('name'),
+  /** 'partner' | 'self' — who is using the phone, for the wording. */
+  relation: text('relation').notNull().default('partner'),
+  /** 'conceive' | 'avoid' | 'track'. */
+  goal: text('goal').notNull().default('track'),
+  /** Typical cycle length in days, until three cycles are logged. */
+  cycleLength: integer('cycle_length').notNull().default(28),
+  periodLength: integer('period_length').notNull().default(5),
+  notify: integer('notify', { mode: 'boolean' }).notNull().default(false),
+  /** Lock-screen text that says nothing about cycles. */
+  notifyDiscreet: integer('notify_discreet', { mode: 'boolean' }).notNull().default(false),
+  ...timestamps,
+});
+
+/** One period: the day it started, and the day it ended once known. */
+export const cyclePeriods = sqliteTable(
+  'cycle_periods',
+  {
+    id: text('id').primaryKey(),
+    profileId: text('profile_id').notNull(),
+    /** YYYY-MM-DD, local day. */
+    startsOn: text('starts_on').notNull(),
+    endsOn: text('ends_on'),
+    ...timestamps,
+  },
+  (t) => [index('cycle_periods_profile_idx').on(t.profileId, t.startsOn)],
+);
+
+/**
+ * What was noticed on one day. An ovulation (LH) test is the signal that
+ * sharpens a prediction most; cervical mucus is the next best.
+ */
+export const cycleLogs = sqliteTable(
+  'cycle_logs',
+  {
+    id: text('id').primaryKey(),
+    profileId: text('profile_id').notNull(),
+    /** YYYY-MM-DD, local day. One row per day. */
+    day: text('day').notNull(),
+    /** 'positive' | 'negative' — an LH ovulation test. */
+    lh: text('lh'),
+    /** 'dry' | 'sticky' | 'creamy' | 'watery' | 'eggwhite'. */
+    mucus: text('mucus'),
+    /** 'protected' | 'unprotected'. */
+    intimacy: text('intimacy'),
+    /** Space-separated keys — "cramps mood". */
+    symptoms: text('symptoms'),
+    note: text('note'),
+    ...timestamps,
+  },
+  (t) => [index('cycle_logs_profile_idx').on(t.profileId, t.day)],
+);
+
+export type CycleProfile = typeof cycleProfiles.$inferSelect;
+export type NewCycleProfile = typeof cycleProfiles.$inferInsert;
+export type CyclePeriod = typeof cyclePeriods.$inferSelect;
+export type CycleLog = typeof cycleLogs.$inferSelect;
+export type NewCycleLog = typeof cycleLogs.$inferInsert;

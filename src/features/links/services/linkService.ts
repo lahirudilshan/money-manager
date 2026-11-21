@@ -18,6 +18,7 @@ import type { NewSavedLink, SavedLink } from '~/db/schema';
 import { linkTagsText } from '../logic/linkTags';
 import { fetchLinkPreview, type FetchLike, type LinkPreview } from '../logic/linkPreview';
 import { fallbackTitle } from '../logic/linkUrl';
+import { shortTitle } from '../logic/shortTitle';
 
 const THUMBS_DIR = 'link-thumbs';
 /** Re-look-up a page whose picture is gone at most this often. */
@@ -92,8 +93,8 @@ export async function refreshPreview(link: SavedLink): Promise<SavedLink | undef
     imageUrl: preview.imageUrl ?? link.imageUrl,
     siteName: preview.siteName ?? link.siteName,
     author: preview.author ?? link.author,
-    description: link.description ?? preview.description,
-    ...(automaticTitle && preview.title ? { title: preview.title } : {}),
+    description: link.description ?? preview.description ?? (automaticTitle ? preview.title : null),
+    ...(automaticTitle && preview.title ? { title: shortTitle(preview.title) } : {}),
   };
   // Links saved before tags existed (tags null) are tagged now that the page
   // has spoken. Tags the user has seen — even an empty list — are left alone.

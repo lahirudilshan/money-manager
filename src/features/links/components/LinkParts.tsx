@@ -264,9 +264,16 @@ export function CollectionRow({
   thumbVersion,
   onPress,
   onMore,
+  subNames = [],
+  compact = false,
 }: {
   board: Pick<LinkBoard, 'id' | 'name' | 'kind' | 'color' | 'icon' | 'pinned'>;
+  /** Every link shown under it — its own and its sub-collections'. */
   links: readonly SavedLink[];
+  /** Names of its sub-collections, listed under the count. */
+  subNames?: readonly string[];
+  /** A sub-collection inside its parent's page: smaller cover, no kind line. */
+  compact?: boolean;
   first: boolean;
   thumbVersion?: number;
   onPress: () => void;
@@ -279,10 +286,10 @@ export function CollectionRow({
   const ink = readableOn(color, wash);
   const covers = links.slice(0, 3);
   const icon = (board.icon ?? kind.icon) as IconName;
-  const size = 56;
+  const size = compact ? 44 : 56;
 
   const count = links.length === 0 ? 'Nothing saved yet' : `${links.length} ${links.length === 1 ? 'link' : 'links'}`;
-  const meta = count;
+  const meta = subNames.length > 0 ? `${count} · ${subNames.length} inside` : count;
 
   return (
     <Pressable
@@ -334,6 +341,7 @@ export function CollectionRow({
 
       <View style={{ flex: 1, gap: 4 }}>
         {/* Kind first, small and in the collection's colour; then the name, the user's own words, large. */}
+        {compact ? null : (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
           <Ionicons name={icon} size={11} color={readableOn(color, colors.surface)} />
           <Text variant="label" color={readableOn(color, colors.surface)} numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -341,12 +349,14 @@ export function CollectionRow({
           </Text>
           {board.pinned ? <Ionicons name="pin" size={11} color={colors.inkMuted} accessibilityLabel="Pinned" /> : null}
         </View>
-        <Text variant="heading" style={{ lineHeight: 22 }}>
+        )}
+        <Text variant={compact ? 'bodyStrong' : 'heading'} style={compact ? undefined : { lineHeight: 22 }}>
           {board.name}
         </Text>
         <Text variant="caption" tone="secondary">
           {meta}
         </Text>
+        {subNames.length > 0 ? <SubNameLine names={subNames} wash={wash} ink={ink} /> : null}
       </View>
 
       {onMore ? (
@@ -621,5 +631,42 @@ export function PlatformChip({
         </Text>
       ) : null}
     </Pressable>
+  );
+}
+
+/**
+ * A collection's sub-collection names on ONE line that scrolls sideways, so
+ * every name is reachable and the card's height stays fixed however many
+ * there are.
+ */
+function SubNameLine({ names, wash, ink }: { names: readonly string[]; wash: string; ink: string }) {
+  const { radius } = useTheme();
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={{ marginTop: 2, flexGrow: 0 }}
+      contentContainerStyle={{ gap: 4 }}
+    >
+      {names.map((name) => (
+        <View
+          key={name}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 3,
+            paddingHorizontal: 7,
+            paddingVertical: 2,
+            borderRadius: radius.pill,
+            backgroundColor: wash,
+          }}
+        >
+          <Ionicons name="folder-outline" size={10} color={ink} />
+          <Text variant="caption" color={ink} style={{ fontWeight: '700' }} numberOfLines={1}>
+            {name}
+          </Text>
+        </View>
+      ))}
+    </ScrollView>
   );
 }

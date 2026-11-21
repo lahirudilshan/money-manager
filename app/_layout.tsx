@@ -15,6 +15,7 @@ import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { selectCategoryViews, selectSavingPlans, useAppStore } from '../src/store/useAppStore';
 import { onNotificationRoute, syncCategoryReminders } from '~/shared/lib/notifications';
 import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanceReminders';
+import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
 import { refreshBankRates } from '~/features/rates/logic/bankRatesApi';
 import { refreshFxRates } from '~/features/rates/logic/fxApi';
 import { resolveUsdRate } from '~/features/rates/logic/bankRates';
@@ -396,7 +397,8 @@ function RootNavigator() {
           .catch((error) => console.warn('Reminder sync skipped:', error))
           // After, not alongside: the funding sync is what asks for permission,
           // and the maintenance sync quietly does nothing without it.
-          .then(() => syncAllMaintenanceReminders(useAppStore.getState().vehicles));
+          .then(() => syncAllMaintenanceReminders(useAppStore.getState().vehicles))
+          .then(() => resyncCycleReminders());
 
         /*
          * Refresh the per-bank USD rates, in the background.
@@ -820,6 +822,11 @@ function RootNavigator() {
           <Stack.Screen name="mini/trips/index" />
           <Stack.Screen name="mini/trips/trip" />
           <Stack.Screen name="mini/trips/edit" options={SHEET_ROUTE} />
+          <Stack.Screen name="mini/cycle/index" />
+          <Stack.Screen name="mini/cycle/learn" />
+          <Stack.Screen name="mini/cycle/setup" options={SHEET_ROUTE} />
+          <Stack.Screen name="mini/cycle/period" options={SHEET_ROUTE} />
+          <Stack.Screen name="mini/cycle/day" options={SHEET_ROUTE} />
           <Stack.Screen name="mini/trackers/index" />
           <Stack.Screen name="mini/trackers/detail" />
           <Stack.Screen name="mini/trackers/item" options={SHEET_ROUTE} />

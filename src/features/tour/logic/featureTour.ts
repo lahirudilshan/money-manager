@@ -113,6 +113,17 @@ export const TOUR: TourSlide[] = [
     isNew: true,
   },
   {
+    key: 'cycle',
+    icon: 'flower-outline',
+    color: '#C026D3',
+    title: 'Periods & best days',
+    line: 'Periods, fertile days and the best days to try or take care.',
+    example: 'Best days · 12–14 Dec · High chance',
+    ai: true,
+    addOn: true,
+    isNew: true,
+  },
+  {
     key: 'fuel',
     icon: 'car-outline',
     color: '#16A34A',

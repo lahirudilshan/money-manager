@@ -9,7 +9,7 @@ import type { LinkBoard, SavedLink } from '~/db/schema';
 import { useAppActions, useAppSelector } from '~/store/useAppStore';
 import { migrateTripBoards } from '~/features/trips/services/planner';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { boardKind, sortBoards } from '~/features/links/logic/boards';
+import { boardKind, boardPath, childrenOf, parentOf, sortBoards } from '~/features/links/logic/boards';
 import { sortLinks } from '~/features/links/logic/linkList';
 import { SearchBar } from '~/features/search/components/SearchBar';
 import { MoveSheet } from '~/features/links/components/BoardPicker';
@@ -57,8 +57,16 @@ export default function LinksHome() {
     return map;
   }, [links, boards]);
   const unsorted = byBoard.get(null) ?? [];
-  const ordered = useMemo(() => sortBoards(boards), [boards]);
-  const boardName = useMemo(() => new Map(boards.map((b) => [b.id, b.name])), [boards]);
+  /** Home lists the top level; sub-collections show inside their parent. */
+  const ordered = useMemo(() => sortBoards(boards.filter((b) => !parentOf(b, boards))), [boards]);
+  const subsOf = useMemo(() => {
+    const map = new Map<string, LinkBoard[]>();
+    for (const b of ordered) map.set(b.id, sortBoards(childrenOf(boards, b.id)));
+    return map;
+  }, [boards, ordered]);
+  const familyLinks = (id: string) =>
+    sortLinks([...(byBoard.get(id) ?? []), ...(subsOf.get(id) ?? []).flatMap((c) => byBoard.get(c.id) ?? [])]);
+  const boardName = useMemo(() => new Map(boards.map((b) => [b.id, boardPath(b, boards)])), [boards]);
   /** The last few saved — usually what someone opens Collections to find. */
   const recent = useMemo(
     () => [...links].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 10),
@@ -90,11 +98,21 @@ export default function LinksHome() {
 
   function boardActions(board: LinkBoard) {
     const count = byBoard.get(board.id)?.length ?? 0;
+    const subs = subsOf.get(board.id)?.length ?? 0;
+    const subNote = subs > 0 ? ` Its ${subs} ${subs === 1 ? 'sub-collection moves' : 'sub-collections move'} to the top level.` : '';
     Alert.alert(board.name, boardKind(board.kind).label, [
       {
         text: 'Open',
         onPress: () => router.push(`/mini/links/board?id=${board.id}`),
       },
+      ...(parentOf(board, boards)
+        ? []
+        : [
+            {
+              text: 'New sub-collection',
+              onPress: () => router.push(`/mini/links/board-edit?parent=${board.id}`),
+            },
+          ]),
       {
         text: 'Edit collection',
         onPress: () => router.push(`/mini/links/board-edit?id=${board.id}`),
@@ -112,7 +130,7 @@ export default function LinksHome() {
         onPress: () =>
           Alert.alert(
             `Delete "${board.name}"?`,
-            count > 0 ? `It has ${count} ${count === 1 ? 'link' : 'links'}.` : 'The collection is empty.',
+            (count > 0 ? `It has ${count} ${count === 1 ? 'link' : 'links'}.` : 'The collection is empty.') + subNote,
             [
               { text: 'Cancel', style: 'cancel' },
               ...(count > 0
@@ -287,14 +305,15 @@ export default function LinksHome() {
           ) : null}
 
           <View style={{ gap: space.sm }}>
-            <Label>{`COLLECTIONS · ${boards.length}`}</Label>
+            <Label>{`COLLECTIONS · ${ordered.length}`}</Label>
             <Surface padded={false} style={{ overflow: 'hidden' }}>
               {ordered.map((board, i) => (
                 <CollectionRow
                   key={board.id}
                   first={i === 0}
                   board={board}
-                  links={byBoard.get(board.id) ?? []}
+                  links={familyLinks(board.id)}
+                  subNames={(subsOf.get(board.id) ?? []).map((c) => c.name)}
                   thumbVersion={thumbs}
                   onPress={() => router.push(`/mini/links/board?id=${board.id}`)}
                   onMore={() => boardActions(board)}

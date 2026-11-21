@@ -138,7 +138,10 @@ async function scheduleAll(
    * funding was the only kind. Maintenance reminders share the queue now, and
    * a launch-time funding rebuild silently wiped them all.
    */
-  await cancelScheduled(Notifications, (id) => !id.startsWith(MAINTENANCE_PREFIX));
+  await cancelScheduled(
+    Notifications,
+    (id) => !id.startsWith(MAINTENANCE_PREFIX) && !id.startsWith(CYCLE_PREFIX),
+  );
 
   const now = new Date();
   let scheduled = 0;
@@ -187,6 +190,58 @@ function nextFireDate(dueDay: number, daysBefore: number, from: Date): Date {
 }
 
 const MAINTENANCE_PREFIX = 'maint:';
+const CYCLE_PREFIX = 'cycle:';
+
+export interface DayReminder {
+  /** Unique within its kind; becomes part of the notification id. */
+  key: string;
+  fireAt: Date;
+  title: string;
+  body: string;
+  route: string;
+}
+
+/**
+ * Rebuild the Cycle add-on's reminders: fertile days, peak days, period
+ * expected. Replaces only its own (`cycle:`), so funding and maintenance
+ * reminders are untouched. Never asks for permission — the Cycle settings
+ * sheet does that when the switch is turned on. Pass [] to clear them.
+ */
+export async function syncCycleReminders(reminders: readonly DayReminder[]): Promise<number> {
+  try {
+    const Notifications = await loadNotifications();
+    if (!Notifications) return 0;
+    await cancelScheduled(Notifications, (id) => id.startsWith(CYCLE_PREFIX));
+    if (reminders.length === 0) return 0;
+    const permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted) return 0;
+
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('cycle-reminders', {
+        name: 'Periods & best days',
+        importance: Notifications.AndroidImportance.DEFAULT,
+      });
+    }
+
+    const now = Date.now();
+    const upcoming = reminders.filter((r) => r.fireAt.getTime() > now).slice(0, 12);
+    for (const r of upcoming) {
+      await Notifications.scheduleNotificationAsync({
+        identifier: `${CYCLE_PREFIX}${r.key}`,
+        content: { title: r.title, body: r.body, data: { route: r.route } },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: r.fireAt,
+          channelId: 'cycle-reminders',
+        },
+      });
+    }
+    return upcoming.length;
+  } catch (error) {
+    lastFailureReason = String(error);
+    return 0;
+  }
+}
 
 async function cancelScheduled(
   Notifications: NotificationsModule,

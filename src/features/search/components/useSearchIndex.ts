@@ -32,7 +32,7 @@ import type {
 } from '~/db/schema';
 import { pathLabel } from '~/features/documents/logic/folders';
 import { platformInfo } from '~/features/links/logic/linkUrl';
-import { boardKind } from '~/features/links/logic/boards';
+import { boardKind, boardPath } from '~/features/links/logic/boards';
 import { linkTopicsOfWord } from '~/features/links/logic/linkTags';
 import { topicsOfWord as docTopicsOfWord } from '~/features/documents/logic/search';
 import { parseStoredPlan } from '~/features/trips/logic/tripPlan';
@@ -336,14 +336,14 @@ export function useSearchIndex(): {
     }
 
     // Collections: each collection, and every link in one.
-    const boardName = new Map(loaded.boards.map((b) => [b.id, b.name]));
+    const boardName = new Map(loaded.boards.map((b) => [b.id, boardPath(b, loaded.boards)]));
     for (const board of loaded.boards) {
       const kind = boardKind(board.kind);
       const count = loaded.links.filter((l) => l.boardId === board.id).length;
       out.push({
         key: `links:board:${board.id}`,
         scope: 'links',
-        title: board.name,
+        title: boardName.get(board.id) ?? board.name,
         subtitle: join(kind.label, `${count} ${count === 1 ? 'link' : 'links'}`),
         details: [board.note, kind.label],
         kind: 'Collection',

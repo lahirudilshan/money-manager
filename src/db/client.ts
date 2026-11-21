@@ -913,6 +913,7 @@ CREATE TABLE IF NOT EXISTS category_states (
     ends_on TEXT,
     note TEXT,
     pinned INTEGER NOT NULL DEFAULT 0,
+    parent_id TEXT,
     ai_on INTEGER NOT NULL DEFAULT 0,
     ai_plan TEXT,
     ai_plan_at INTEGER,
@@ -973,6 +974,44 @@ CREATE TABLE IF NOT EXISTS category_states (
     deleted_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS trips_starts_idx ON trips(starts_on)`,
+  // Cycle add-on. profile_id is not a foreign key, like every add-on table.
+  `CREATE TABLE IF NOT EXISTS cycle_profiles (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT,
+    relation TEXT NOT NULL DEFAULT 'partner',
+    goal TEXT NOT NULL DEFAULT 'track',
+    cycle_length INTEGER NOT NULL DEFAULT 28,
+    period_length INTEGER NOT NULL DEFAULT 5,
+    notify INTEGER NOT NULL DEFAULT 0,
+    notify_discreet INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    deleted_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS cycle_periods (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    starts_on TEXT NOT NULL,
+    ends_on TEXT,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    deleted_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS cycle_periods_profile_idx ON cycle_periods(profile_id, starts_on)`,
+  `CREATE TABLE IF NOT EXISTS cycle_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    lh TEXT,
+    mucus TEXT,
+    intimacy TEXT,
+    symptoms TEXT,
+    note TEXT,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    deleted_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS cycle_logs_profile_idx ON cycle_logs(profile_id, day)`,
 ];
 
 /**
@@ -1418,6 +1457,8 @@ function ensureAdditiveColumns(): void {
     ensureColumn('link_boards', 'ai_plan', 'ai_plan TEXT');
     ensureColumn('link_boards', 'ai_plan_at', 'ai_plan_at INTEGER');
     ensureColumn('link_boards', 'ai_plan_basis', 'ai_plan_basis TEXT');
+    // Sub-collections — see `linkBoards.parentId` in schema.ts.
+    ensureColumn('link_boards', 'parent_id', 'parent_id TEXT');
   }
 
   const hasLoans = expoDb.getFirstSync(
@@ -1642,6 +1683,9 @@ const SYNCED_TABLES = [
   'link_boards',
   'saved_links',
   'trips',
+  'cycle_profiles',
+  'cycle_periods',
+  'cycle_logs',
   'meter_readings',
   /*
    * `sms_inbox` is here for a different reason from the rest.

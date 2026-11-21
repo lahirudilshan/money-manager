@@ -174,6 +174,7 @@ import { seedHealthSample } from '~/features/health/logic/seedHealth';
 import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanceReminders';
 import {
   cancelAllReminders,
+  syncCycleReminders,
   notifyDraftsImported,
 } from '~/shared/lib/notifications';
 import {
@@ -1862,6 +1863,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * is one clearly-labelled person; deleting them cascades it all away.
      */
     if (on && id === 'health') seedHealthSample();
+    // Switching Cycle off must not leave fertile-day reminders queued.
+    if (!on && id === 'cycle') void syncCycleReminders([]);
 
     set({ miniApps: next });
     get().refreshSettings();

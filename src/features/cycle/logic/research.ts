@@ -1,0 +1,110 @@
+/**
+ * What the predictions rest on — shown on the "How it works" screen, so the
+ * person can see the numbers are real and where they came from.
+ */
+
+export interface ResearchFact {
+  icon: string;
+  title: string;
+  body: string;
+  source: string;
+}
+
+export const RESEARCH: readonly ResearchFact[] = [
+  {
+    icon: 'time-outline',
+    title: 'The fertile window is 6 days',
+    body: 'The 5 days before ovulation and the day itself. Sperm can live up to 5 days; the egg lives about a day.',
+    source: 'Wilcox, Weinberg & Baird, New England Journal of Medicine, 1995',
+  },
+  {
+    icon: 'trending-up-outline',
+    title: 'The best days are just before ovulation',
+    body: 'Intercourse 1–2 days before ovulation, or on the day, gives about a 27–33% chance in that cycle. 5 days before, about 10%.',
+    source: 'Wilcox et al., NEJM 1995 — 221 women, 625 cycles',
+  },
+  {
+    icon: 'calendar-number-outline',
+    title: 'Day 14 is a myth for most',
+    body: 'Only 13% of cycles are 28 days. The average is 29.3 days, and ovulation day moves from cycle to cycle, so your own history matters.',
+    source: 'Bull et al., npj Digital Medicine, 2019 — 612,613 cycles',
+  },
+  {
+    icon: 'shuffle-outline',
+    title: 'Even regular cycles surprise',
+    body: 'Only about 3 in 10 women have their fertile window fully between days 10 and 17. That is why the app shows a range, not one day.',
+    source: 'Wilcox, Dunson & Baird, BMJ, 2000',
+  },
+  {
+    icon: 'flask-outline',
+    title: 'Ovulation tests sharpen it',
+    body: 'An LH test turns positive about 24–36 hours before ovulation. Log a positive test and the window moves to match it.',
+    source: 'WHO Task Force on Methods for the Determination of the Fertile Period, 1980',
+  },
+  {
+    icon: 'water-outline',
+    title: 'Clear, stretchy mucus is a sign',
+    body: 'Mucus like raw egg white shows the most fertile days. Logging it marks that day as high chance.',
+    source: 'Billings ovulation method; Bigelow et al., Human Reproduction, 2004',
+  },
+  {
+    icon: 'shield-outline',
+    title: 'Calendar methods are not birth control',
+    body: 'Counting days alone fails often: up to 2 in 10 couples a year get pregnant with typical use. Condoms or other contraception are the sure way.',
+    source: 'Arévalo et al., Contraception 2002; CDC contraceptive effectiveness',
+  },
+  {
+    icon: 'heart-circle-outline',
+    title: 'For couples trying',
+    body: 'Sex every 2–3 days through the cycle works as well as timing it. About 8 in 10 couples conceive within a year. Take folic acid (400 mcg) daily before and during pregnancy.',
+    source: 'NICE fertility guideline CG156; WHO',
+  },
+  {
+    icon: 'medkit-outline',
+    title: 'When to see a doctor',
+    body: 'After a year of trying (6 months if 35 or older), if cycles are shorter than 21 or longer than 35 days, or if periods are very painful or heavy.',
+    source: 'ACOG; NICE CG156',
+  },
+];
+
+/** The short terms agreed to before the add-on opens. Versioned like the app's terms. */
+export const CYCLE_TERMS_VERSION = 1;
+export const CYCLE_CONSENT_SETTING = 'cycle_consent';
+
+export const CYCLE_TERMS: readonly { icon: string; title: string; body: string }[] = [
+  {
+    icon: 'analytics-outline',
+    title: 'A possibility, not a promise',
+    body: 'Days are worked out from research and the periods you log. Bodies vary, so no day is 100% certain — not the best days, and not the low ones.',
+  },
+  {
+    icon: 'shield-outline',
+    title: 'Not birth control',
+    body: 'Do not rely on this alone to avoid a pregnancy. It does not protect against infections. Use contraception.',
+  },
+  {
+    icon: 'medkit-outline',
+    title: 'Not medical advice',
+    body: 'For health worries, a late period or trouble conceiving, talk to a doctor.',
+  },
+  {
+    icon: 'people-outline',
+    title: 'With her agreement',
+    body: 'If you are tracking your wife or girlfriend, do it together and with her permission.',
+  },
+  {
+    icon: 'lock-closed-outline',
+    title: 'Private to this phone',
+    body: 'Everything stays on this phone and your own backups. AI is used only when you tap Ask AI, with the numbers only — never a name or notes.',
+  },
+];
+
+export function encodeCycleConsent(at: Date): string {
+  return `${CYCLE_TERMS_VERSION}:${at.getTime()}`;
+}
+
+export function hasCycleConsent(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  const v = Number(raw.split(':')[0]);
+  return Number.isFinite(v) && v >= CYCLE_TERMS_VERSION;
+}

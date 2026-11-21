@@ -17,7 +17,7 @@
 
 import type { Ionicons } from '@expo/vector-icons';
 
-export type MiniAppId = 'fuel' | 'health' | 'buddyloans' | 'trackers' | 'documents' | 'links' | 'trips';
+export type MiniAppId = 'fuel' | 'health' | 'buddyloans' | 'trackers' | 'documents' | 'links' | 'trips' | 'cycle';
 
 export interface MiniApp {
   id: MiniAppId;
@@ -112,6 +112,19 @@ export const MINI_APPS: MiniApp[] = [
     icon: 'heart-outline',
     color: '#D6336C',
     route: '/mini/health',
+  },
+  {
+    id: 'cycle',
+    name: 'Periods & best days',
+    description:
+      'Track her cycle, or your own: periods, the fertile window and the best days — to try for a baby or to take extra care. Worked out from research, with friendly reminders.',
+    icon: 'flower-outline',
+    /*
+     * Fuchsia: soft and warm, and the one hue no other add-on uses — Health's
+     * pink sits beside it, so the brighter, purpler one keeps them apart.
+     */
+    color: '#C026D3',
+    route: '/mini/cycle',
   },
 ];
 

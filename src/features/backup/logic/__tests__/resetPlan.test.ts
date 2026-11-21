@@ -70,6 +70,8 @@ describe('erase records, keep setup', () => {
       'maintenance_overrides',
       'buddy_loans', 'buddy_repayments', 'tracked_items', 'doc_folders', 'doc_files',
       'link_boards', 'saved_links', 'trips',
+      // Cycle history is what every prediction is made from — kept, like trips.
+      'cycle_profiles', 'cycle_periods', 'cycle_logs',
     ]);
     const records = new Set(RECORD_TABLES);
     expect(

@@ -61,6 +61,7 @@
     "ios:device": "expo run:ios --device",
     "ios:wifi-dev": "LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 expo run:ios --device 00008110-000C1504219B801E",
     "ios:release": "expo run:ios --configuration Release --device",
+    "ios:wifi-release": "LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 expo run:ios --configuration Release --device 00008110-000C1504219B801E",
     "web": "expo start --web",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -12,7 +12,8 @@ import type { LinkBoard } from '~/db/schema';
 import { formatAmountInput, parseAmount } from '~/shared/lib/money';
 import { useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { boardKind } from '~/features/links/logic/boards';
+import { boardKind, boardPath } from '~/features/links/logic/boards';
+import { TITLE_MAX_WORDS, shortTitle, wordCount } from '~/features/links/logic/shortTitle';
 import { findDuplicate } from '~/features/links/logic/linkList';
 import type { LinkPreview } from '~/features/links/logic/linkPreview';
 import { cleanUrl, fallbackTitle, firstUrl, platformOf, textAroundUrl } from '~/features/links/logic/linkUrl';
@@ -77,7 +78,9 @@ export default function SaveLinkSheet() {
   const board = boards.find((b) => b.id === boardId);
   const kind = boardKind(board?.kind);
   const duplicate = url ? findDuplicate(allLinks, preview?.finalUrl ?? url, existing?.id) : null;
-  const duplicateBoard = duplicate ? boards.find((b) => b.id === duplicate.boardId)?.name ?? 'Unsorted' : null;
+  const duplicateHome = duplicate ? boards.find((b) => b.id === duplicate.boardId) : undefined;
+  const duplicateBoard = duplicate ? (duplicateHome ? boardPath(duplicateHome, boards) : 'Unsorted') : null;
+  const boardLabel = board ? boardPath(board, boards) : null;
 
   // A board made from the "New board" chip comes back selected.
   const knownBoards = useRef(new Set(boards.map((b) => b.id)));
@@ -114,8 +117,9 @@ export default function SaveLinkSheet() {
   }, [url, existing]);
 
   // The title follows the preview until typed over. A place's own name, as
-  // shared with it, beats the page title ("Google Maps").
-  const autoTitle = useMemo(() => {
+  // shared with it, beats the page title ("Google Maps"). Either way it is cut
+  // to a short label; the whole caption is kept as the description.
+  const fullAutoTitle = useMemo(() => {
     if (!url) return '';
     const platform = preview?.platform ?? platformOf(url);
     if (sharedHint && (platform === 'maps' || !preview?.title || preview.title === fallbackTitle(preview.finalUrl))) {
@@ -123,7 +127,10 @@ export default function SaveLinkSheet() {
     }
     return preview?.title ?? sharedHint ?? fallbackTitle(url);
   }, [url, preview, sharedHint]);
+  const autoTitle = useMemo(() => shortTitle(fullAutoTitle), [fullAutoTitle]);
   const shownTitle = titleTouched ? title : autoTitle;
+  const longTitle = wordCount(shownTitle) > TITLE_MAX_WORDS;
+  const shortened = longTitle ? shortTitle(shownTitle) : '';
 
   const tagSuggestions = useMemo(
     () =>
@@ -153,6 +160,8 @@ export default function SaveLinkSheet() {
     if (!canSave || !url) return;
     setSaving(true);
     const priceMinor = kind.hasPrices && price.trim() ? parseAmount(price) : null;
+    // The long caption the short title was cut from is worth keeping for search.
+    const cutFrom = fullAutoTitle && fullAutoTitle !== shownTitle.trim() ? fullAutoTitle : null;
     const fields = {
       url: preview?.finalUrl ?? url,
       title: shownTitle.trim(),
@@ -164,7 +173,7 @@ export default function SaveLinkSheet() {
       ...(preview
         ? {
             platform: preview.platform,
-            description: preview.description,
+            description: preview.description ?? cutFrom,
             imageUrl: preview.imageUrl,
             siteName: preview.siteName,
             author: preview.author,
@@ -172,7 +181,7 @@ export default function SaveLinkSheet() {
           }
         : existing
           ? {}
-          : { platform: platformOf(url) }),
+          : { platform: platformOf(url), description: cutFrom }),
     };
     const saved = existing ? savedLinkRepo.update(existing.id, fields) : savedLinkRepo.create(fields);
     if (boardId) {
@@ -238,7 +247,7 @@ export default function SaveLinkSheet() {
       scroll
       onClose={closeModal}
       title={existing ? 'Edit link' : 'Save a link'}
-      eyebrow={params.shared ? 'Shared to Dayly' : board ? `To ${board.name}` : undefined}
+      eyebrow={params.shared ? 'Shared to Dayly' : boardLabel ? `To ${boardLabel}` : undefined}
       icon="link-outline"
       iconColor="#0284C7"
       footer={
@@ -280,6 +289,17 @@ export default function SaveLinkSheet() {
             accessibilityLabel="Link"
             style={{ flex: 1, paddingVertical: space.md, fontSize: 15, color: colors.ink }}
           />
+          {urlText ? (
+            <Pressable
+              onPress={() => setUrlText('')}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Clear link"
+              style={({ pressed }) => ({ padding: 4, opacity: pressed ? 0.6 : 1 })}
+            >
+              <Ionicons name="close-circle" size={20} color={colors.inkMuted} />
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={() => void paste()}
             accessibilityRole="button"
@@ -329,21 +349,56 @@ export default function SaveLinkSheet() {
         </View>
       ) : null}
 
-      <Field
-        label="Title"
-        value={shownTitle}
-        onChangeText={(text) => {
-          setTitle(text);
-          setTitleTouched(true);
-        }}
-        placeholder="What is it?"
-      />
+      <View style={{ gap: space.sm }}>
+        <Field
+          label="Title"
+          value={shownTitle}
+          onChangeText={(text) => {
+            setTitle(text);
+            setTitleTouched(true);
+          }}
+          placeholder="A few words — Ella rock hike"
+          clearable
+          maxLength={80}
+        />
+        {longTitle && shortened ? (
+          <Pressable
+            onPress={() => {
+              setTitle(shortened);
+              setTitleTouched(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={`Shorten title to ${shortened}`}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              alignSelf: 'flex-start',
+              paddingHorizontal: space.md,
+              paddingVertical: 6,
+              borderRadius: radius.pill,
+              backgroundColor: colors.accentSoft,
+              opacity: pressed ? 0.75 : 1,
+            })}
+          >
+            <Ionicons name="cut-outline" size={14} color={colors.accentInk} />
+            <Text variant="caption" color={colors.accentInk} style={{ fontWeight: '700', flexShrink: 1 }} numberOfLines={1}>
+              {`Shorten to “${shortened}”`}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text variant="caption" tone="muted" style={{ paddingHorizontal: space.xs }}>
+            {`Short titles are easier to find — ${TITLE_MAX_WORDS} words or fewer.`}
+          </Text>
+        )}
+      </View>
 
       <BoardPicker
         boards={boards}
         value={boardId}
         onChange={setBoardId}
         onNew={() => router.push('/mini/links/board-edit')}
+        onNewSub={(parentId) => router.push(`/mini/links/board-edit?parent=${parentId}`)}
       />
 
       {url ? <TagEditor suggestions={tagSuggestions} manual={manualTags} onChange={setManualTags} hint="Suggested from the post" /> : null}
@@ -358,6 +413,7 @@ export default function SaveLinkSheet() {
         onChangeText={setNote}
         placeholder={board?.kind === 'trip' ? 'Go early, it gets crowded' : 'Why you saved it'}
         multiline
+        clearable
       />
     </BottomSheet>
   );

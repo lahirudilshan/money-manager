@@ -168,6 +168,13 @@ export const SNAPSHOT_TABLES = [
    */
   'trips',
   /*
+   * The Cycle add-on — the person before their periods and day notes, which
+   * name them (not a foreign key, so the order is tidiness).
+   */
+  'cycle_profiles',
+  'cycle_periods',
+  'cycle_logs',
+  /*
    * The Smart Detect queue — messages waiting for review.
    *
    * Last in the list because nothing references it, and it is the only table a
@@ -660,6 +667,7 @@ export type BackupPartKey =
   | 'documents'
   | 'links'
   | 'trips'
+  | 'cycle'
   | 'sms';
 
 export const BACKUP_PARTS: readonly BackupPart[] = [
@@ -791,6 +799,17 @@ export const BACKUP_PARTS: readonly BackupPart[] = [
     hint: 'Your trips, their plans and checklists',
     tables: ['trips'],
   },
+  /*
+   * Cycle — the person, their periods and day notes. Not history, though the
+   * rows are dated: every prediction is worked out from past periods, so a
+   * setup restore without them would bring back an add-on that guesses.
+   */
+  {
+    key: 'cycle',
+    label: 'Periods & best days',
+    hint: 'Periods, day notes and cycle settings',
+    tables: ['cycle_profiles', 'cycle_periods', 'cycle_logs'],
+  },
   {
     key: 'sms',
     label: 'Messages awaiting review',
@@ -914,6 +933,9 @@ const TABLE_LABELS: Record<string, string> = {
   link_boards: 'Collections',
   saved_links: 'Saved links',
   trips: 'Trips',
+  cycle_profiles: 'Periods & best days settings',
+  cycle_periods: 'Periods',
+  cycle_logs: 'Cycle day notes',
 };
 
 function tableLabel(table: string): string {
@@ -983,6 +1005,9 @@ export function describeParts(snapshot: Snapshot, parts: readonly BackupPartKey[
   }
   if (has('trips') && count('trips') > 0) {
     pieces.push(plural(count('trips'), 'trip'));
+  }
+  if (has('cycle') && count('cycle_periods') > 0) {
+    pieces.push(plural(count('cycle_periods'), 'period'));
   }
   if (has('history') && count('transactions') > 0) {
     pieces.push(plural(count('transactions'), 'transaction'));

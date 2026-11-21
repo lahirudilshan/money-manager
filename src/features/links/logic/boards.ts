@@ -133,3 +133,57 @@ export function sortBoards<T extends BoardLike>(boards: readonly T[]): T[] {
     return b.updatedAt.getTime() - a.updatedAt.getTime();
   });
 }
+
+/*
+ * Sub-collections: ONE level. "Travel" can hold "Ella" and "Japan"; "Ella"
+ * cannot hold anything. Two levels is enough to sort a few hundred links and
+ * shallow enough that nothing is ever lost three taps deep.
+ */
+
+export interface NestLike {
+  id: string;
+  parentId?: string | null;
+}
+
+/**
+ * The parent a board is SHOWN under: its parent_id, when that names a live,
+ * top-level board other than itself. Anything else — a deleted parent, a
+ * chain synced from an older phone — reads as top level, so a board is never
+ * hidden.
+ */
+export function parentOf<T extends NestLike>(board: T, boards: readonly T[]): T | null {
+  if (!board.parentId || board.parentId === board.id) return null;
+  const parent = boards.find((b) => b.id === board.parentId);
+  if (!parent || (parent.parentId && boards.some((b) => b.id === parent.parentId && b.id !== parent.id))) return null;
+  return parent;
+}
+
+export function isTopLevel<T extends NestLike>(board: T, boards: readonly T[]): boolean {
+  return parentOf(board, boards) === null;
+}
+
+/** The sub-collections shown inside `id`. Empty for a sub-collection itself. */
+export function childrenOf<T extends NestLike>(boards: readonly T[], id: string): T[] {
+  return boards.filter((b) => b.id !== id && parentOf(b, boards)?.id === id);
+}
+
+/** Ids of a board and its sub-collections — "everything in Travel". */
+export function familyIds<T extends NestLike>(boards: readonly T[], id: string): string[] {
+  return [id, ...childrenOf(boards, id).map((b) => b.id)];
+}
+
+/**
+ * The boards `boardId` may be put inside: top level ones, other than itself,
+ * and none at all when it already holds sub-collections (that would make a
+ * third level). `boardId` null = a board not made yet.
+ */
+export function parentChoices<T extends NestLike>(boards: readonly T[], boardId: string | null): T[] {
+  if (boardId && childrenOf(boards, boardId).length > 0) return [];
+  return boards.filter((b) => b.id !== boardId && isTopLevel(b, boards));
+}
+
+/** "Travel › Ella", or just the name at top level. */
+export function boardPath<T extends NestLike & { name: string }>(board: T, boards: readonly T[]): string {
+  const parent = parentOf(board, boards);
+  return parent ? `${parent.name} › ${board.name}` : board.name;
+}

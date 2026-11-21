@@ -36,6 +36,7 @@ export type ResetAreaKey =
   | 'documents'
   | 'links'
   | 'trips'
+  | 'cycle'
   | 'rules'
   | 'messages';
 
@@ -179,6 +180,13 @@ export const RESET_AREAS: readonly ResetArea[] = [
     tables: ['trips'],
   },
   {
+    key: 'cycle',
+    label: 'Periods & best days',
+    hint: 'Periods, day notes and cycle settings',
+    icon: 'flower-outline',
+    tables: ['cycle_profiles', 'cycle_periods', 'cycle_logs'],
+  },
+  {
     key: 'rules',
     label: 'Learned merchants',
     hint: 'Shops the app has learned to sort',
@@ -218,7 +226,7 @@ export const RECORD_TABLES: readonly string[] = [
 
 /** What the `records` mode keeps, in words, for the sheet. */
 export const RECORDS_KEEP =
-  'Accounts, categories & bills, income, houses, loans, buddy loans, vehicles, family members & medicines, tracked items, documents, collections, trips and settings';
+  'Accounts, categories & bills, income, houses, loans, buddy loans, vehicles, family members & medicines, tracked items, documents, collections, trips, cycle history and settings';
 export const RECORDS_ERASE =
   'Transactions, transfers, balances, paid ticks, fuel & service records, health visits, reports & readings, refills and bank messages';
 

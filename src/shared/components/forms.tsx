@@ -41,6 +41,8 @@ export function Field({
   style,
   error,
   editable = true,
+  clearable = false,
+  maxLength,
 }: {
   label: string;
   value: string;
@@ -86,8 +88,12 @@ export function Field({
    * it where the value does come from.
    */
   editable?: boolean;
+  /** Show a round ✕ inside the field while it has text: one tap empties it. */
+  clearable?: boolean;
+  maxLength?: number;
 }) {
   const { colors, radius, space } = useTheme();
+  const showClear = clearable && editable && value.length > 0;
   const handleChange = money ? (next: string) => onChangeText(formatAmountInput(next)) : onChangeText;
 
   return (
@@ -96,9 +102,11 @@ export function Field({
           and the container's gap, leaving a stray space above the input for
           the fields that sit inside a sentence and need no caption. */}
       {label ? <Label>{label}</Label> : null}
+      <View>
       <TextInput
         value={value}
         onChangeText={handleChange}
+        maxLength={maxLength}
         placeholder={placeholder}
         placeholderTextColor={colors.inkMuted}
         keyboardType={money ? 'decimal-pad' : keyboardType}
@@ -114,6 +122,7 @@ export function Field({
           // rather than only the sentence beneath it.
           borderColor: error ? colors.danger : colors.hairline,
           paddingHorizontal: space.md,
+          paddingRight: showClear ? 44 : space.md,
           paddingVertical: 13,
           fontSize: 16,
           fontWeight: '400' as const,
@@ -125,6 +134,27 @@ export function Field({
           textAlignVertical: multiline ? 'top' : 'center',
         }}
       />
+      {showClear ? (
+        <Pressable
+          onPress={() => onChangeText('')}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={`Clear ${label || 'text'}`}
+          style={({ pressed }) => ({
+            position: 'absolute',
+            right: 8,
+            top: multiline ? 10 : 0,
+            bottom: multiline ? undefined : 0,
+            width: 32,
+            alignItems: 'center',
+            justifyContent: 'center',
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Ionicons name="close-circle" size={20} color={colors.inkMuted} />
+        </Pressable>
+      ) : null}
+      </View>
       {error ? (
         <Text variant="caption" color={colors.danger}>
           {error}

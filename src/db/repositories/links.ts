@@ -48,7 +48,8 @@ export const linkBoardRepo = {
 
   /**
    * Remove a board. Its links are either deleted with it or moved to
-   * Unsorted — the caller asks the user which. Returns the ids of links
+   * Unsorted — the caller asks the user which. Its sub-collections move to
+   * the top level. Returns the ids of links
    * deleted with it, so their cached pictures can go too.
    */
   remove(id: string, links: 'delete' | 'unsort'): string[] {
@@ -66,6 +67,12 @@ export const linkBoardRepo = {
         .where(and(eq(savedLinks.boardId, id), liveOnly(savedLinks)))
         .run();
     }
+    // Sub-collections are never deleted with their parent: they move up to
+    // the top level, links and all.
+    db.update(linkBoards)
+      .set({ parentId: null, updatedAt: now() })
+      .where(and(eq(linkBoards.parentId, id), liveOnly(linkBoards)))
+      .run();
     db.update(linkBoards).set(tombstone()).where(eq(linkBoards.id, id)).run();
     return links === 'delete' ? ids : [];
   },

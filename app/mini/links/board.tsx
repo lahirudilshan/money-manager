@@ -12,11 +12,12 @@ import { useAppActions, useAppSelector } from '~/store/useAppStore';
 import { parseEnabled } from '~/shared/lib/miniApps';
 import { readableOn, washFor } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { boardKind } from '~/features/links/logic/boards';
+import { boardKind, childrenOf, parentOf, sortBoards } from '~/features/links/logic/boards';
 import { formatTripDates, parseCollectionIds, tripTiming } from '~/features/trips/logic/trips';
 import { boardProgress, platformCounts, sortLinks } from '~/features/links/logic/linkList';
 import { MoveSheet } from '~/features/links/components/BoardPicker';
 import {
+  CollectionRow,
   LinkRow,
   PlatformChip,
   TagFilterRow,
@@ -49,6 +50,8 @@ export default function LinkBoardScreen() {
 
   const isUnsorted = id === 'unsorted';
   const board = isUnsorted ? undefined : boards.find((b) => b.id === id);
+  const parent = board ? parentOf(board, boards) : null;
+  const subs = useMemo(() => (board && !parent ? sortBoards(childrenOf(boards, board.id)) : []), [board, parent, boards]);
   const kind = boardKind(board?.kind);
   const color = board?.color ?? kind.color;
   const wash = washFor(color, mode);
@@ -59,6 +62,10 @@ export default function LinkBoardScreen() {
     return sortLinks(links.filter((l) => (isUnsorted ? !l.boardId || !known.has(l.boardId) : l.boardId === id)));
   }, [links, boards, id, isUnsorted]);
   const counts = useMemo(() => platformCounts(here), [here]);
+  const familyCount = useMemo(() => {
+    const ids = new Set(subs.map((b) => b.id));
+    return here.length + links.filter((l) => l.boardId && ids.has(l.boardId)).length;
+  }, [here, links, subs]);
   const byPlatform = platform ? here.filter((l) => l.platform === platform) : here;
   const filtered = useMemo(
     () => (tag ? byPlatform.filter((l) => (l.tags ?? '').split(' ').includes(tag)) : byPlatform),
@@ -158,6 +165,30 @@ export default function LinkBoardScreen() {
       {board ? (
         <Surface>
           <View style={{ gap: space.md }}>
+            {parent ? (
+              <Pressable
+                onPress={() => router.push(`/mini/links/board?id=${parent.id}`)}
+                accessibilityRole="button"
+                accessibilityLabel={`Inside ${parent.name}. Open it`}
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  alignSelf: 'flex-start',
+                  paddingHorizontal: space.sm,
+                  paddingVertical: 4,
+                  borderRadius: radius.pill,
+                  backgroundColor: colors.surfaceSunken,
+                  opacity: pressed ? 0.7 : 1,
+                })}
+              >
+                <Ionicons name="folder-open-outline" size={13} color={colors.inkSecondary} />
+                <Text variant="caption" tone="secondary" style={{ fontWeight: '700' }}>
+                  {`Inside ${parent.name}`}
+                </Text>
+                <Ionicons name="chevron-forward" size={12} color={colors.inkMuted} />
+              </Pressable>
+            ) : null}
             <View
               style={{
                 flexDirection: 'row',
@@ -183,7 +214,9 @@ export default function LinkBoardScreen() {
                   {kind.label}
                 </Text>
                 <Text variant="caption" tone="secondary">
-                  {`${here.length} ${here.length === 1 ? 'link' : 'links'} · ${kind.hint}`}
+                  {subs.length > 0
+                    ? `${familyCount} ${familyCount === 1 ? 'link' : 'links'} in all · ${subs.length} ${subs.length === 1 ? 'sub-collection' : 'sub-collections'}`
+                    : `${here.length} ${here.length === 1 ? 'link' : 'links'} · ${kind.hint}`}
                 </Text>
               </View>
             </View>
@@ -205,6 +238,62 @@ export default function LinkBoardScreen() {
 
       {board && !isUnsorted && (board.kind === 'trip' || usedIn.length > 0) ? (
         <TripsCard trips={usedIn} onPlan={planTrip} onOpen={(tripId) => router.push(`/mini/trips/trip?id=${tripId}`)} />
+      ) : null}
+
+      {board && !parent ? (
+        <View style={{ gap: space.sm }}>
+          <Label>{subs.length > 0 ? `INSIDE ${board.name.toUpperCase()} · ${subs.length}` : 'SUB-COLLECTIONS'}</Label>
+          <Surface padded={false} style={{ overflow: 'hidden' }}>
+            {subs.map((sub, i) => (
+              <CollectionRow
+                key={sub.id}
+                compact
+                first={i === 0}
+                board={sub}
+                links={sortLinks(links.filter((l) => l.boardId === sub.id))}
+                thumbVersion={thumbs}
+                onPress={() => router.push(`/mini/links/board?id=${sub.id}`)}
+              />
+            ))}
+            <Pressable
+              onPress={() => router.push(`/mini/links/board-edit?parent=${board.id}`)}
+              accessibilityRole="button"
+              accessibilityLabel={`New sub-collection in ${board.name}`}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: space.md,
+                padding: space.md,
+                borderTopWidth: subs.length > 0 ? 1 : 0,
+                borderTopColor: colors.hairline,
+                backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+              })}
+            >
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderStyle: 'dashed',
+                  borderColor: colors.hairlineStrong,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Ionicons name="add" size={20} color={colors.accentInk} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text variant="bodyStrong" color={colors.accentInk}>
+                  New sub-collection
+                </Text>
+                <Text variant="caption" tone="secondary">
+                  {subs.length > 0 ? `Sort ${board.name} further` : `Split ${board.name} up — "Food", "Stays"`}
+                </Text>
+              </View>
+            </Pressable>
+          </Surface>
+        </View>
       ) : null}
 
       {isUnsorted ? (
@@ -257,7 +346,7 @@ export default function LinkBoardScreen() {
             </Text>
           </View>
         </Surface>
-      ) : here.length === 0 ? (
+      ) : here.length === 0 && subs.length > 0 ? null : here.length === 0 ? (
         <Surface>
           <View
             style={{

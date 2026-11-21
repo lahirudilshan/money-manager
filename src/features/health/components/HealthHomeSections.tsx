@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import React from 'react';
+import { Pressable, View } from 'react-native';
 import { Divider, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { reportStory } from '~/features/health/logic/reportStory';
@@ -121,8 +121,8 @@ export function ReportStoryCard({ personId, health }: { personId: string; health
             <View style={{ flex: 1, gap: space.xs }}>
               <Text variant="heading">Scan a report to start</Text>
               <Text variant="small" tone="secondary">
-                Take a photo of a lab report. Dayly tells you what it says in simple words, and gives
-                you a plan for the week.
+                Take a photo of a lab report. Dayly tells you what it says in simple words, and
+                shows what got better or worse next time.
               </Text>
               <Row style={{ gap: 4, marginTop: space.xs }}>
                 <Text variant="bodyStrong" tone="accent">
