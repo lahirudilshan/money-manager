@@ -18,7 +18,7 @@ export interface TourSlide {
   /** Tile colour (a category colour from the design system). */
   color: string;
   title: string;
-  /** What it does, in one short line. */
+  /** What it does — one line that fits a phone row (about 45 characters). */
   line: string;
   /** A small example of it in use — what the person would actually see. */
   example: string;
@@ -36,7 +36,7 @@ export const TOUR: TourSlide[] = [
     icon: 'grid-outline',
     color: '#2563EB',
     title: 'Plan your month',
-    line: 'Salary in, then move it to each bill’s account and tick it off.',
+    line: 'Move salary to each bill, then tick it off.',
     example: 'Rent · LKR 85,000 · Paid ✓',
   },
   {
@@ -44,7 +44,7 @@ export const TOUR: TourSlide[] = [
     icon: 'chatbox-ellipses-outline',
     color: '#0891B2',
     title: 'Smart Detect',
-    line: 'Bank SMS turn into ready-to-save payments. Read on your phone.',
+    line: 'Bank SMS become ready-to-save payments.',
     example: '“LKR 4,250 spent at Keells” → Groceries',
   },
   {
@@ -52,7 +52,7 @@ export const TOUR: TourSlide[] = [
     icon: 'pie-chart-outline',
     color: '#4F46E5',
     title: 'Loans & income',
-    line: 'See what you owe, what comes in, and what is left.',
+    line: 'What you owe, what comes in, what is left.',
     example: 'Car loan · 14 of 60 paid',
   },
   {
@@ -60,7 +60,7 @@ export const TOUR: TourSlide[] = [
     icon: 'search-outline',
     color: '#475569',
     title: 'Search everything',
-    line: 'Bills, SMS, documents and health results in one search box.',
+    line: 'One search for bills, SMS and documents.',
     example: '“sugar last 3 months” → 2 results',
   },
   {
@@ -68,7 +68,7 @@ export const TOUR: TourSlide[] = [
     icon: 'cloud-upload-outline',
     color: '#059669',
     title: 'Backup & App lock',
-    line: 'Save to your own Google Drive. Lock with Face ID.',
+    line: 'Your own Google Drive, locked with Face ID.',
     example: 'Backed up today · 9:41',
   },
   {
@@ -76,7 +76,7 @@ export const TOUR: TourSlide[] = [
     icon: 'heart-outline',
     color: '#DB2777',
     title: 'Health records',
-    line: 'Lab reports in simple words: what is high or low, and what to do.',
+    line: 'Lab reports explained in simple words.',
     example: 'Blood sugar 101 · a little high ↑',
     ai: true,
     addOn: true,
@@ -87,7 +87,7 @@ export const TOUR: TourSlide[] = [
     icon: 'folder-open-outline',
     color: '#CA8A04',
     title: 'Documents',
-    line: 'Keep PDFs and photos in folders, with notes and tags.',
+    line: 'PDFs and photos in folders, with tags.',
     example: 'Insurance › Car policy 2026.pdf',
     addOn: true,
   },
@@ -96,7 +96,7 @@ export const TOUR: TourSlide[] = [
     icon: 'albums-outline',
     color: '#0284C7',
     title: 'Collections',
-    line: 'Share reels, posts and places from any app into your collections.',
+    line: 'Save reels, posts and places from any app.',
     example: 'Ella ideas · 12 links · 3 been there',
     addOn: true,
     isNew: true,
@@ -106,7 +106,7 @@ export const TOUR: TourSlide[] = [
     icon: 'airplane-outline',
     color: '#4F46E5',
     title: 'Trip planner',
-    line: 'AI plans the days, a map and a checklist from your saved places.',
+    line: 'AI plans the days, a map and a checklist.',
     example: 'Ella · 3 days · All 9 stops in Maps',
     ai: true,
     addOn: true,
@@ -115,9 +115,9 @@ export const TOUR: TourSlide[] = [
   {
     key: 'cycle',
     icon: 'flower-outline',
-    color: '#C026D3',
+    color: '#DB2777',
     title: 'Periods & best days',
-    line: 'Periods, fertile days and the best days to try or take care.',
+    line: 'Periods, fertile days and the best days.',
     example: 'Best days · 12–14 Dec · High chance',
     ai: true,
     addOn: true,
@@ -128,7 +128,7 @@ export const TOUR: TourSlide[] = [
     icon: 'car-outline',
     color: '#16A34A',
     title: 'Fuel & vehicles',
-    line: 'Fill-ups, mileage, service bills and alerts when each part is due.',
+    line: 'Fuel payments, mileage, service reminders.',
     example: 'Engine oil · due in 300 km',
     ai: true,
     addOn: true,
@@ -139,7 +139,7 @@ export const TOUR: TourSlide[] = [
     icon: 'people-outline',
     color: '#0D9488',
     title: 'Buddy loans',
-    line: 'Money you lend to friends, and when it comes back.',
+    line: 'Money lent to friends, and when it is back.',
     example: 'Nimal owes LKR 15,000 · due Friday',
     addOn: true,
   },
@@ -148,7 +148,7 @@ export const TOUR: TourSlide[] = [
     icon: 'repeat-outline',
     color: '#7C3AED',
     title: 'Usage tracker',
-    line: 'How long things last, and when to buy the next one.',
+    line: 'How long things last, and when to rebuy.',
     example: 'Gas cylinder · lasts ~32 days',
     addOn: true,
   },

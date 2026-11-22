@@ -316,6 +316,10 @@ export const transactionRepo = {
     return db.select().from(transactions).where(liveOnly(transactions)).all();
   },
 
+  byId(id: string): Transaction | null {
+    return db.select().from(transactions).where(eq(transactions.id, id)).get() ?? null;
+  },
+
   /** All entries for one subcategory across every period, newest first. */
   bySubcategory(subcategoryId: string): Transaction[] {
     return db

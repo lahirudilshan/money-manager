@@ -13,6 +13,10 @@ import { AmountField } from '~/shared/components/forms';
 import { BottomSheet, GradientButton, Label, Row, Segmented, Surface, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { formatAmountInput, formatMoney, parseAmount, toMajor } from '~/shared/lib/money';
+import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
+import { MonthPaymentChoice, useMonthPayments } from '~/features/fuel/components/MonthPaymentChoice';
+import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
+import { parseEnabled } from '~/shared/lib/miniApps';
 import { defaultHouseId } from '~/features/budget/logic/houses';
 import { resolveCardId, type SubcategoryStatus } from '~/features/budget/logic/planning';
 import { MessagePasteField } from '~/features/sms/components/MessagePasteField';
@@ -98,6 +102,7 @@ export default function NewTransactionScreen() {
   const [messageText, setMessageText] = useState('');
 
   const creatingNew = subcategoryId === '__new__';
+  const fuelForm = useFuelDraft();
 
   /**
    * Fold a parsed message into the form's own fields.
@@ -202,7 +207,15 @@ export default function NewTransactionScreen() {
     }
   }
 
+  const fuelPayment =
+    !reversed &&
+    status === 'paid' &&
+    parseEnabled(state.miniApps).has('fuel') &&
+    isFuelLine(creatingNew ? { name: newName } : selected?.line);
+
+  const month = useMonthPayments(fuelPayment ? selected?.line : null, date);
   const canSave =
+    !(fuelPayment && (fuelForm.error || month.unanswered)) &&
     Boolean(categoryId) &&
     (creatingNew ? newName.trim().length > 0 : Boolean(subcategoryId));
 
@@ -240,7 +253,7 @@ export default function NewTransactionScreen() {
     // A refund, or a bill paid from another account, is an entry too: the
     // month's single status row can carry neither a sign nor an account.
     const target = state.subcategories.find((s) => s.id === targetId);
-    if ((target && isOngoing(target.frequency)) || reversed || paymentCardId) {
+    if ((target && isOngoing(target.frequency)) || reversed || paymentCardId || (fuelPayment && parsed > 0)) {
       state.addTransaction({
         subcategoryId: targetId,
         name: `${(selected?.line.name ?? newName.trim()) || 'Transaction'}${
@@ -254,6 +267,8 @@ export default function NewTransactionScreen() {
         // never asked and an attribution would be invented.
         houseId: houseScoped ? effectiveHouseId : null,
         cardId: paymentCardId,
+        fuel: fuelPayment ? fuelForm.choice : undefined,
+        keepOthers: fuelPayment && month.keepOthers,
       });
     } else {
       state.logTransaction(targetId, {
@@ -526,6 +541,9 @@ export default function NewTransactionScreen() {
         selectedId={effectiveCardId}
         onSelect={setCardId}
       />
+
+      {fuelPayment ? <MonthPaymentChoice month={month} /> : null}
+      {fuelPayment ? <FuelChargeFields form={fuelForm} amountMinor={parseAmount(amount) ?? 0} date={date} /> : null}
 
       <HousePicker
         houses={state.houses}

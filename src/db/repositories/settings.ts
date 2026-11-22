@@ -71,6 +71,8 @@ export const SETTINGS_KEYS = {
   syncFileId: 'sync_file_id',
   /** ISO timestamp of the last successful sync, for the screen's status line. */
   lastSyncAt: 'last_sync_at',
+  /** Old Drive rows this phone left out after the sync outage — see holdBack.ts. */
+  syncHeldBack: 'sync_held_back',
   /**
    * Whether the Shortcuts drop-file intake is set up.
    *

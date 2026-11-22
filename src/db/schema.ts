@@ -329,6 +329,15 @@ export const transactions = sqliteTable(
      * Rs 589,950 out of Salary. Null — every older row — is the primary leg.
      */
     cardLeg: text('card_leg', { enum: ['foreign'] }),
+    /**
+     * The vehicle a fuel payment was for, chosen when it was logged. The
+     * fill-up itself arrives later, with the meter and litres (see
+     * `fuelEntries.transactionId`). No foreign key: the column is added to
+     * existing installs, and a deleted vehicle just reads as unset.
+     */
+    vehicleId: text('vehicle_id'),
+    /** "Not a fill-up": keep it out of Fuel & vehicles' to-complete list. */
+    fuelSkipped: integer('fuel_skipped', { mode: 'boolean' }),
     ...timestamps,
   },
   (t) => [

@@ -15,7 +15,11 @@ import { formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money'
 import { SplitEditor } from '~/features/budget/components/SplitEditor';
 import { CategoryGridPicker } from '~/features/budget/components/CategoryGridPicker';
 import { toSavedParts, validateSplit, type SplitPart } from '~/features/budget/logic/splits';
-import { transactionSplitRepo } from '~/db/repositories';
+import { fuelEntryRepo, transactionSplitRepo } from '~/db/repositories';
+import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
+import { fuelShare, isFuelLine, namesFuel } from '~/features/fuel/logic/fuelCharge';
+import type { FuelChoice } from '~/features/fuel/services/fuelCharges';
+import { parseEnabled } from '~/shared/lib/miniApps';
 import {
   dueDateFor,
   formatPeriod,
@@ -995,12 +999,14 @@ export default function SubcategoryScreen() {
       <EditTransactionSheet
         txn={editingTxn}
         onClose={() => setEditingTxn(null)}
-        onSave={({ splits, ...patch }) => {
+        onSave={({ splits, fuel, ...patch }) => {
           state.updateTransaction(editingTxn.id, patch);
           // Splits are a separate table, so they are written separately —
           // `undefined` means the editor was never opened and the stored split
           // (if any) stands.
           if (splits) state.setTransactionSplits(editingTxn.id, splits);
+          // After the note and amount: it writes the vehicle into that note.
+          if (fuel) state.setTransactionFuel(editingTxn.id, fuel);
           setEditingTxn(null);
         }}
         onDelete={() => {
@@ -1328,6 +1334,8 @@ function EditTransactionSheet({
      * editor cannot silently clear an existing split.
      */
     splits?: { subcategoryId: string; amountMinor: number; note: string | null }[];
+    /** The vehicle choice, when it was changed. */
+    fuel?: FuelChoice;
   }) => void;
   onDelete: () => void;
 }) {
@@ -1353,6 +1361,8 @@ function EditTransactionSheet({
     [txn.id],
   );
   const [splitting, setSplitting] = useState(storedSplits.length > 0);
+  const fuelForm = useFuelDraft(txn.vehicleId ?? null);
+  const linkedFill = useMemo(() => fuelEntryRepo.byTransaction(txn.id), [txn.id]);
   /** Which part's line picker is open — see the sheet at the end of this file. */
   const [pickingPartKey, setPickingPartKey] = useState<string | null>(null);
   const [splitParts, setSplitParts] = useState<SplitPart[]>(() =>
@@ -1430,7 +1440,16 @@ function EditTransactionSheet({
    * Save until the parts add up, with the editor's own remainder line saying
    * what is missing.
    */
+  const fuelLineIds = new Set(state.subcategories.filter(isFuelLine).map((line) => line.id));
+  const askVehicle =
+    txn.amountMinor > 0 &&
+    parseEnabled(state.miniApps).has('fuel') &&
+    (Boolean(txn.vehicleId || linkedFill) ||
+      (splitting
+        ? splitParts.some((part) => part.subcategoryId !== null && fuelLineIds.has(part.subcategoryId))
+        : fuelLineIds.has(txn.subcategoryId) || namesFuel(txn.name)));
   const canSave =
+    !(askVehicle && fuelForm.error) &&
     name.trim().length > 0 && amountMinor > 0 && (!splitting || splitValidation.valid);
 
   return (
@@ -1466,6 +1485,7 @@ function EditTransactionSheet({
               amountMinor,
               date,
               note: note.trim() || null,
+              fuel: askVehicle && !linkedFill ? fuelForm.choice : undefined,
               imageUri,
               // Only when the editor was actually used: `undefined` leaves any
               // stored split alone, `[]` deliberately removes it.
@@ -1489,6 +1509,14 @@ function EditTransactionSheet({
         placeholder="0"
       />
       <DatePickerField label="Date" value={date} onChange={setDate} />
+      {askVehicle ? (
+        <FuelChargeFields
+          form={fuelForm}
+          amountMinor={splitting ? fuelShare(amountMinor, splitParts, fuelLineIds) : amountMinor}
+          date={date}
+          linked={linkedFill}
+        />
+      ) : null}
       <Field
         label="Note (optional)"
         value={note}

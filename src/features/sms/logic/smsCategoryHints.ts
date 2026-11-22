@@ -206,7 +206,16 @@ const HINT_KEYWORDS: [CategoryHint, RegExp[]][] = [
   ],
   [
     'fuel',
-    [/\bfuel\b/i, /\bpetrol\b/i, /\bdiesel\b/i, /\bceypetco\b/i, /\bioc\b/i, /filling station/i],
+    [
+      /\bfuel\b/i,
+      // Named whole, or "mart" ties with "fuel" and groceries, listed first, wins.
+      /\bfuel\s*(?:mart|station)\b/i,
+      /\bpetrol\b/i,
+      /\bdiesel\b/i,
+      /\bceypetco\b/i,
+      /\bioc\b/i,
+      /filling station/i,
+    ],
   ],
   [
     'subscription',

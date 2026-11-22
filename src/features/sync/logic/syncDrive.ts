@@ -33,6 +33,8 @@ import {
   updateSyncFileRequest,
 } from '~/features/backup/logic/driveSync';
 import { applyMerged, exportForSync } from '~/features/backup/logic/backupRepo';
+import { resolveCollisions } from './collisions';
+import { holdBack, type HeldRow } from './holdBack';
 import { describeMerge, mergeTables, pruneTombstones } from './merge';
 
 /** What a sync did, in the words the screen shows. */
@@ -49,6 +51,8 @@ export interface SyncResult {
   error?: string;
   /** True when the Google account needs reconnecting. */
   signedOut?: boolean;
+  /** Old Drive rows left out on this phone — see holdBack.ts. Store it with `at`. */
+  heldBack?: HeldRow[];
 }
 
 /**
@@ -78,6 +82,9 @@ export interface DriveGateway {
 /** Where the shared file lives, once found. Stored so the next sync is direct. */
 export interface SyncState {
   fileId: string | null;
+  /** The last successful sync, and the rows held back — see holdBack.ts. */
+  lastSyncAt?: string | null;
+  heldBack?: readonly HeldRow[] | null;
 }
 
 /**
@@ -109,21 +116,13 @@ export async function runSync(
     return { ok: false, ...empty, error: 'Could not open the Dayly folder in Drive.' };
   }
 
-  /*
-   * The local rows are read ONCE, before any network call.
-   *
-   * Reading after the download would widen the window in which the user can
-   * change something that then gets merged against a file fetched before the
-   * change — the row would upload, but the merge report would be wrong about
-   * what moved.
-   */
-  const mine = exportForSync();
-
   // Find the shared file. A cached id skips the lookup on every sync after the
   // first; a stale one falls back to searching by name.
   let fileId = state.fileId;
   if (!fileId) {
     const found = await drive.send(findSyncFileRequest(token, folder));
+    // A failed search is not "no file": creating one here split the pairing in two.
+    if (!found) return { ok: false, ...empty, error: 'Could not reach Google Drive. Try again.' };
     fileId = parseSyncFileId(found);
   }
 
@@ -133,6 +132,7 @@ export async function runSync(
    * be indistinguishable from "the other phone deleted everything".
    */
   if (!fileId) {
+    const mine = exportForSync();
     const contents = JSON.stringify(pruneTombstones(mine, now));
     const created = await drive.send(createSyncFileRequest(token, folder, contents));
     const newId = parseSyncFileId({ files: [created] }) ?? idOf(created);
@@ -145,6 +145,7 @@ export async function runSync(
       pushed: countRows(mine),
       conflicts: 0,
       at: new Date(now).toISOString(),
+      heldBack: [],
       fileId: newId,
     };
   }
@@ -169,8 +170,14 @@ export async function runSync(
     };
   }
 
-  const report = describeMerge(mine, theirs);
-  const merged = mergeTables(mine, theirs);
+  /*
+   * Read AFTER the download, with nothing awaited between here and the write:
+   * an edit made while the file downloaded was overwritten by the older copy.
+   */
+  const mine = exportForSync();
+  const incoming = holdBack({ mine, theirs, lastSyncAt: state.lastSyncAt, previous: state.heldBack });
+  const report = describeMerge(mine, incoming.theirs);
+  const merged = resolveCollisions(mergeTables(mine, incoming.theirs));
 
   // Write the other device's rows locally BEFORE uploading: if the upload then
   // fails, this phone still gained what the other had, and the next sync
@@ -180,7 +187,10 @@ export async function runSync(
     return { ok: false, ...empty, error: applied.error ?? 'Could not save the merged data.' };
   }
 
-  const contents = JSON.stringify(pruneTombstones(merged, now));
+  const shared = { ...merged };
+  // Held rows are only left out here; Drive keeps them as they were.
+  for (const [table, rows] of Object.entries(incoming.rows)) shared[table] = [...(shared[table] ?? []), ...rows];
+  const contents = JSON.stringify(pruneTombstones(shared, now));
   const uploaded = await drive.send(updateSyncFileRequest(token, fileId, contents));
   if (!uploaded) {
     return {
@@ -198,6 +208,7 @@ export async function runSync(
     pushed: report.pushed,
     conflicts: report.conflicts,
     at: new Date(now).toISOString(),
+    heldBack: incoming.held,
     fileId,
   };
 }

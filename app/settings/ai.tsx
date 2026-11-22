@@ -220,7 +220,7 @@ export default function AiSettingsSheet() {
             <Point
               tile={<Glyph icon="flower" color={colors.gradientStart} gradient={ai} />}
               title="Periods & best days"
-              body="In Periods & best days, AI can read past period dates from a screenshot or your notes, and Ask AI explains the predicted days with tips for your goal. Lengths and days are worked out on your phone; AI never changes them."
+              body="In Periods & best days, AI can read past period dates from text you paste, and Ask AI explains the predicted days with tips for your goal. Lengths and days are worked out on your phone; AI never changes them."
               badge={enabled ? 'ON' : 'OFF'}
               badgeColor={enabled ? colors.gradientStart : colors.inkSecondary}
             />            <Divider />
@@ -278,7 +278,7 @@ export default function AiSettingsSheet() {
             <Point
               tile={<Glyph icon="arrow-up" color={colors.accent} />}
               title="Sent to Google Gemini"
-              body="The report photos or PDFs you choose, and the person's name, age and known health conditions. A garage bill or fill-up photo you attach, or your vehicle's make, model and year, with its maintenance list. For a trip plan: its place, dates and preferences, and the titles, captions, addresses and your notes of the links in its collections. For Periods & best days: cycle lengths, cycle day, test results and the goal — no name or notes; and a past-periods screenshot or notes only when you import them. With a question: only the parts you allowed above."
+              body="The report photos or PDFs you choose, and the person's name, age and known health conditions. A garage bill or fill-up photo you attach, or your vehicle's make, model and year, with its maintenance list. For a trip plan: its place, dates and preferences, and the titles, captions, addresses and your notes of the links in its collections. For Periods & best days: cycle lengths, cycle day, test results and the goal — no name or notes; and the past-period text you paste, only when you tap to read it. With a question: only the parts you allowed above."
             />
             <Divider />
             <Point

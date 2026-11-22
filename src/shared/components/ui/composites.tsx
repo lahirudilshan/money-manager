@@ -654,7 +654,13 @@ export function AppHeader({
 }: {
   title: string;
   onBack?: () => void;
-  action?: { icon: keyof typeof Ionicons.glyphMap; onPress: () => void; label: string };
+  action?: {
+    icon: keyof typeof Ionicons.glyphMap;
+    onPress: () => void;
+    label: string;
+    /** An add-on with its own look; the accent otherwise. */
+    color?: string;
+  };
   right?: React.ReactNode;
   /**
    * Drop the status-bar inset, for a header inside a presented sheet.
@@ -722,7 +728,7 @@ export function AppHeader({
             accessibilityLabel={action.label}
             style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
           >
-            <Ionicons name={action.icon} size={28} color={colors.accent} />
+            <Ionicons name={action.icon} size={28} color={action.color ?? colors.accent} />
           </Pressable>
         ) : (
           <View style={{ width: 24 }} />

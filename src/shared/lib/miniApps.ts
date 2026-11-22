@@ -123,7 +123,7 @@ export const MINI_APPS: MiniApp[] = [
      * Fuchsia: soft and warm, and the one hue no other add-on uses — Health's
      * pink sits beside it, so the brighter, purpler one keeps them apart.
      */
-    color: '#C026D3',
+    color: '#DB2777',
     route: '/mini/cycle',
   },
 ];

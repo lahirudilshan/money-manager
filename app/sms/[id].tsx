@@ -27,6 +27,8 @@ import {
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { draftDate } from '~/features/sms/logic/smsCategoryHints';
 import { parseEnabled } from '~/shared/lib/miniApps';
+import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
+import { fuelShare, isFuelLine } from '~/features/fuel/logic/fuelCharge';
 import {
   defaultDirection,
   offersLoanAction,
@@ -238,6 +240,7 @@ export default function SmsDraftModal() {
   });
 
   const [houseChoice, setHouseChoice] = useState<string | null>(null);
+  const fuelForm = useFuelDraft();
 
   /*
    * Reset every per-draft choice when a DIFFERENT message opens here.
@@ -274,6 +277,7 @@ export default function SmsDraftModal() {
     loanDraft.setNote(seeds.note);
     loanDraft.setShowErrors(false);
     setHouseChoice(null);
+    fuelForm.reset();
     setSplitting(false);
     setSplitParts([]);
     setPickingPartKey(null);
@@ -442,6 +446,21 @@ export default function SmsDraftModal() {
    */
   const showConfirmCard = !picking && !splitting && suggested !== null;
 
+  /*
+   * The vehicle question: a payment going out that was detected as fuel or is
+   * being filed on a fuel line, and only with Fuel & vehicles switched on.
+   */
+  const fuelLineIds = new Set(subcategories.filter(isFuelLine).map((line) => line.id));
+  const askVehicle =
+    !isCredit &&
+    parseEnabled(state.miniApps).has('fuel') &&
+    (splitting
+      ? splitParts.some((part) => part.subcategoryId !== null && fuelLineIds.has(part.subcategoryId))
+      : hint === 'fuel' || isFuelLine(targetLine));
+  const fuelAmountMinor = splitting ? fuelShare(amountMinor, splitParts, fuelLineIds) : amountMinor;
+  const fuel = askVehicle ? fuelForm.choice : undefined;
+  const fuelBlocked = askVehicle && fuelForm.error !== null;
+
   // Arrow consts (not hoisted declarations) so TS keeps the non-null narrowing
   // of `draft` from the early return above.
   const logIt = () => {
@@ -451,6 +470,7 @@ export default function SmsDraftModal() {
       name: nameText,
       date,
       houseId: houseScoped ? effectiveHouseId : null,
+      fuel,
       // Only when the split is complete — a half-filled editor logs as an
       // ordinary single-line entry rather than silently dropping the parts.
       ...(splitting && splitValidation.valid
@@ -487,6 +507,7 @@ export default function SmsDraftModal() {
       name: nameText,
       date,
       houseId: houseScoped ? effectiveHouseId : null,
+      fuel,
     });
     closeModal();
   };
@@ -544,7 +565,7 @@ export default function SmsDraftModal() {
     : false;
 
   const createAndLog = () => {
-    state.createLineForDraft(draft.id, { amountMinor });
+    state.createLineForDraft(draft.id, { amountMinor, fuel });
     closeModal();
   };
 
@@ -602,6 +623,7 @@ export default function SmsDraftModal() {
             <GradientButton
               label="Yes, that's right"
               icon="checkmark-circle"
+              disabled={fuelBlocked}
               onPress={acceptSuggestion}
             />
             <Button
@@ -630,7 +652,7 @@ export default function SmsDraftModal() {
                     : 'Add a second line, or cancel the split.'}
               </Text>
             ) : null}
-            <GradientButton label="Log it" icon="checkmark" onPress={logIt} disabled={!canLog} />
+            <GradientButton label="Log it" icon="checkmark" onPress={logIt} disabled={!canLog || fuelBlocked} />
           </View>
         )
       }
@@ -791,6 +813,8 @@ export default function SmsDraftModal() {
           />
         ) : null}
 
+        {askVehicle ? <FuelChargeFields form={fuelForm} amountMinor={fuelAmountMinor} date={date} /> : null}
+
         {/*
           SPLIT THIS PAYMENT.
 
@@ -914,6 +938,7 @@ export default function SmsDraftModal() {
           */}
           {createTarget ? (
             <CreateLineOption
+              disabled={fuelBlocked}
               categoryName={createTarget.category.name}
               lineName={createTarget.subcategory.name}
               icon={createTarget.subcategory.icon}
@@ -1240,12 +1265,14 @@ function CreateLineOption({
   lineName,
   icon,
   existingGroup,
+  disabled,
   onPress,
 }: {
   categoryName: string;
   lineName: string;
   icon: keyof typeof Ionicons.glyphMap;
   existingGroup: boolean;
+  disabled?: boolean;
   onPress: () => void;
 }) {
   const { colors, radius, space } = useTheme();
@@ -1296,6 +1323,7 @@ function CreateLineOption({
         label={`Create "${lineName}" and log it`}
         icon="add"
         variant="secondary"
+        disabled={disabled}
         onPress={onPress}
       />
     </View>

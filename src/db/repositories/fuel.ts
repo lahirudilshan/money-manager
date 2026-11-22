@@ -72,6 +72,15 @@ export const fuelEntryRepo = {
       .all();
   },
 
+  all(): FuelEntry[] {
+    return db.select().from(fuelEntries).all();
+  },
+
+  /** The fill-up a payment paid for. */
+  byTransaction(transactionId: string): FuelEntry | null {
+    return db.select().from(fuelEntries).where(eq(fuelEntries.transactionId, transactionId)).get() ?? null;
+  },
+
   /** One fill-up, for the screen that edits it. */
   byId(id: string): FuelEntry | null {
     return db.select().from(fuelEntries).where(eq(fuelEntries.id, id)).get() ?? null;

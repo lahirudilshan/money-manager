@@ -7,12 +7,13 @@ import {
   conceptionChance,
   cycleStats,
   dayNumber,
-  levelOf,
+  ovulationBeforeNext,
   WILCOX_CHANCE,
 } from '../cycle';
 import { cycleReminders } from '../reminders';
 import { hasCycleConsent, encodeCycleConsent, CYCLE_TERMS_VERSION } from '../research';
-import { possessive, todayLine } from '../wording';
+import { possessive } from '../wording';
+import { dayMeaning } from '../guide';
 
 const settings = { cycleLength: 28, periodLength: 5 };
 
@@ -45,11 +46,11 @@ describe('Wilcox curve', () => {
     expect(conceptionChance(104, unsure)).toBeGreaterThan(0);
   });
 
-  it('levels', () => {
-    expect(levelOf(0.3)).toBe('peak');
-    expect(levelOf(0.12)).toBe('high');
-    expect(levelOf(0.05)).toBe('medium');
-    expect(levelOf(0.001)).toBe('low');
+  it('luteal phase follows cycle length (Bull 2019, table 1)', () => {
+    // [cycle length, mean follicular days]: ovulation is the last follicular day.
+    for (const [length, follicular] of [[18.4, 10.4], [23.4, 12.4], [27.6, 15.2], [28, 15.4], [32.4, 19.5], [39.8, 26.8]]) {
+      expect(Math.abs(length - ovulationBeforeNext(length) + 1 - follicular)).toBeLessThanOrEqual(1);
+    }
   });
 });
 
@@ -92,11 +93,11 @@ describe('the model', () => {
   const periods = regular('2026-08-01', 4); // last start 2026-10-24
   const model = buildCycleModel({ periods, settings, today: '2026-11-01' });
 
-  it('forecasts the next period and ovulation 13 days before it', () => {
+  it('forecasts the next period and ovulation on day 15 of 28 (Bull 2019)', () => {
     expect(model.nextPeriod).toBe('2026-11-21');
     expect(model.current?.start).toBe('2026-10-24');
-    expect(model.current && model.current.ovulation).toBe(dayNumber('2026-11-08'));
-    expect(model.info('2026-11-08').ovulation).toBe(true);
+    expect(model.current && model.current.ovulation).toBe(dayNumber('2026-11-07'));
+    expect(model.info('2026-11-07').ovulation).toBe(true);
   });
 
   it('puts the best days just before ovulation', () => {
@@ -121,13 +122,14 @@ describe('the model', () => {
     expect(model.info('2026-10-25').phase).toBe('period');
     expect(model.info('2026-11-22').phase).toBe('predicted-period');
     expect(model.info('2026-10-25').level).toBe('low');
+    expect(model.info('2026-11-07').cycleDay).toBe(15);
   });
 
   it('a positive LH test moves ovulation to the next day', () => {
     const withLh = buildCycleModel({
       periods,
       settings,
-      today: '2026-11-01',
+      today: '2026-11-11',
       logs: [{ day: '2026-11-11', lh: 'positive', mucus: null }],
     });
     expect(withLh.current?.source).toBe('lh');
@@ -136,14 +138,15 @@ describe('the model', () => {
   });
 
   it('egg-white mucus marks the day high', () => {
-    const m = buildCycleModel({ periods, settings, today: '2026-11-01', logs: [{ day: '2026-11-15', lh: null, mucus: 'eggwhite' }] });
-    expect(m.info('2026-11-15').level).toBe('peak');
+    const m = buildCycleModel({ periods, settings, today: '2026-11-15', logs: [{ day: '2026-11-15', lh: null, mucus: 'eggwhite' }] });
+    expect(m.info('2026-11-15').level).toBe('high');
   });
 
-  it('a late period moves the forecast with today', () => {
+  it('a late period is counted from its due day and promises no new date', () => {
     const late = buildCycleModel({ periods, settings, today: '2026-11-25' });
-    expect(late.lateBy).toBe(5);
-    expect(late.nextPeriod).toBe('2026-11-26');
+    expect(late.lateBy).toBe(4);
+    expect(late.expected).toBe('2026-11-21');
+    expect(late.nextPeriod).toBeNull();
   });
 
   it('irregular cycles give a wider caution window than regular ones', () => {
@@ -203,7 +206,9 @@ describe('wording and consent', () => {
 
   it('avoid copy never says safe', () => {
     for (const caution of [true, false]) {
-      expect(todayLine('avoid', 'low', caution, 'luteal').toLowerCase()).not.toContain('safe');
+      const model = buildCycleModel({ periods: regular('2026-08-01', 4), settings, today: '2026-11-01' });
+      const info = { ...model.today, caution };
+      expect(dayMeaning(model, 'avoid', info).toLowerCase()).not.toMatch(/\bsafe\b/);
     }
   });
 

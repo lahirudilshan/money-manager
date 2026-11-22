@@ -1,57 +1,71 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, Switch, View } from 'react-native';
-import { BottomSheet, Button, GradientButton, Label, Segmented, Surface, Text } from '~/shared/components/ui';
+import { BottomSheet, Button, Label, Surface, Text } from '~/shared/components/ui';
 import { Field } from '~/shared/components/forms';
-import { DatePickerField } from '~/shared/components/DatePickerField';
 import { cycleRepo } from '~/db/repositories/cycle';
 import { requestNotificationPermission } from '~/shared/lib/notifications';
-import { readableOn, washFor } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { CYCLE_COLOR } from '~/features/cycle/components/CycleParts';
+import { DayPicker } from '~/features/cycle/components/CycleCalendar';
+import { PinkButton, SoftButton } from '~/features/cycle/components/CycleParts';
+import { useCyclePalette } from '~/features/cycle/components/cycleVisual';
 import { PastPeriodsEditor } from '~/features/cycle/components/PastPeriodsEditor';
 import { cleanPastPeriods, summariseHistory, type PastPeriod } from '~/features/cycle/logic/history';
-import { toIso, type Goal } from '~/features/cycle/logic/cycle';
+import { daysBetween, SAME_PERIOD_DAYS, toIso, type Goal } from '~/features/cycle/logic/cycle';
+import { short } from '~/features/cycle/logic/reminders';
+import { NOT_RELIABLE_WHEN } from '~/features/cycle/logic/research';
 import { GOALS, type Relation } from '~/features/cycle/logic/wording';
 import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
+const CYCLE_MIN = 18;
+const CYCLE_MAX = 60;
+const STEP_TITLE = ['Who is it for?', 'The last period', 'Almost done'] as const;
+
 /**
- * Who is tracked, what for, and the typical numbers used until real periods
- * are logged. The first time, it also asks when the last period started — the
- * one date every prediction needs.
+ * First time: three short steps — who and why, the last period, the lengths
+ * and reminders. Afterwards the same questions are one settings sheet.
  *
- * Earlier periods are optional: typed, or read by AI from a screenshot or
- * notes. As soon as they teach something, the usual lengths below fill
- * themselves in from them (until the user sets a length by hand).
+ * Nothing is filled in on the person's behalf that predictions would treat as
+ * fact: the last period starts empty, because a pre-filled "today" was saved
+ * as a real period by anyone who tapped straight through.
+ *
+ * Earlier periods are optional. As soon as they teach something, the usual
+ * lengths fill themselves in from them (until one is set by hand).
  */
 export default function CycleSetup() {
   const router = useRouter();
   const { colors, space } = useTheme();
-  const existing = cycleRepo.profile();
-  const logged = useMemo(() => (existing ? cycleRepo.periods(existing.id) : []), [existing?.id]);
+  const palette = useCyclePalette();
+  const { history, paste } = useLocalSearchParams<{ history?: string; paste?: string }>();
+  // As it was on open, so saving cannot flip the sheet into settings mid-close.
+  const [existing] = useState(() => cycleRepo.profile());
+  const logged = useMemo(() => (existing ? cycleRepo.periods(existing.id) : []), [existing]);
   const hasPeriods = logged.length > 0;
+  const today = toIso(new Date());
 
-  const [relation, setRelation] = useState<Relation>((existing?.relation as Relation) ?? 'partner');
+  const [step, setStep] = useState(0);
+  const [relation, setRelation] = useState<Relation | null>((existing?.relation as Relation) ?? null);
   const [name, setName] = useState(existing?.name ?? '');
-  const [goal, setGoal] = useState<Goal>((existing?.goal as Goal) ?? 'conceive');
+  const [goal, setGoal] = useState<Goal | null>((existing?.goal as Goal) ?? null);
   const [cycleLength, setCycleLength] = useState(existing?.cycleLength ?? 28);
   const [periodLength, setPeriodLength] = useState(existing?.periodLength ?? 5);
-  const [lastStart, setLastStart] = useState<Date | null>(hasPeriods ? null : new Date());
-  const [knowsLast, setKnowsLast] = useState(!hasPeriods);
+  const [lastStart, setLastStart] = useState<string | null>(null);
   const [notify, setNotify] = useState(existing?.notify ?? true);
   const [discreet, setDiscreet] = useState(existing?.notifyDiscreet ?? false);
   const [past, setPast] = useState<PastPeriod[]>([]);
+  const [showPast, setShowPast] = useState(history === '1');
   /** A length set by hand is never overwritten by what the history says. */
   const [lengthsTouched, setLengthsTouched] = useState(false);
+  const saving = useRef(false);
 
   // Everything known, for de-duplicating imports and for the summary: logged
-  // periods plus the "last period" typed above.
+  // periods plus the "last period" tapped above.
   const known = useMemo(
-    () => [...logged, ...(!hasPeriods && knowsLast && lastStart ? [{ startsOn: toIso(lastStart), endsOn: null }] : [])],
-    [logged, hasPeriods, knowsLast, lastStart],
+    () => [...logged, ...(lastStart ? [{ startsOn: lastStart, endsOn: null }] : [])],
+    [logged, lastStart],
   );
   const learned = useMemo(
     () => (past.length ? summariseHistory([...known, ...past], { cycleLength, periodLength }) : null),
@@ -61,11 +75,13 @@ export default function CycleSetup() {
   );
   useEffect(() => {
     if (!learned || lengthsTouched) return;
-    if (learned.cycleLength) setCycleLength(Math.min(45, Math.max(20, learned.cycleLength)));
+    if (learned.cycleLength) setCycleLength(Math.min(CYCLE_MAX, Math.max(CYCLE_MIN, learned.cycleLength)));
     if (learned.periodLength) setPeriodLength(Math.min(10, Math.max(2, learned.periodLength)));
   }, [learned, lengthsTouched]);
 
   async function save() {
+    if (!relation || !goal || saving.current) return;
+    saving.current = true;
     const patch = {
       relation,
       name: relation === 'partner' ? name.trim() || null : null,
@@ -77,11 +93,20 @@ export default function CycleSetup() {
     };
     const profile = existing ?? cycleRepo.createProfile(patch);
     if (existing) cycleRepo.updateProfile(existing.id, patch);
-    if (!hasPeriods && knowsLast && lastStart) cycleRepo.addPeriod(profile.id, toIso(lastStart), null);
+    if (lastStart) {
+      // An imported copy of the same period may carry the end the tap did not.
+      const twin = past.find((p) => p.endsOn && Math.abs(daysBetween(p.startsOn, lastStart)) < SAME_PERIOD_DAYS);
+      const end = twin?.endsOn && daysBetween(lastStart, twin.endsOn) >= 0 ? twin.endsOn : null;
+      cycleRepo.addPeriod(profile.id, lastStart, end);
+    }
     // Re-cleaned at save against the final "last period", which may have
     // changed after the import.
-    for (const p of cleanPastPeriods(past, known, toIso(new Date()))) cycleRepo.addPeriod(profile.id, p.startsOn, p.endsOn);
-    if (notify) await requestNotificationPermission();
+    for (const p of cleanPastPeriods(past, known, today)) cycleRepo.addPeriod(profile.id, p.startsOn, p.endsOn);
+    try {
+      if (notify) await requestNotificationPermission();
+    } catch {
+      // Reminders are optional; what was typed is already saved.
+    }
     void resyncCycleReminders();
     router.back();
   }
@@ -102,73 +127,57 @@ export default function CycleSetup() {
     ]);
   }
 
-  return (
-    <BottomSheet
-      visible
-      asRoute
-      scroll
-      onClose={() => router.back()}
-      title={existing ? 'Tracking settings' : 'Set up tracking'}
-      icon="flower-outline"
-      iconColor={CYCLE_COLOR}
-      footer={<GradientButton label={existing ? 'Save settings' : 'Start tracking'} icon="checkmark" onPress={save} />}
-    >
+  const canNext = step === 0 ? Boolean(relation && goal) : true;
+
+  const who = (
+    <>
       <View style={{ gap: space.sm }}>
-        <Label>WHOSE CYCLE</Label>
-        <Segmented
-          options={[
-            { key: 'partner', label: 'My partner', icon: 'heart-outline' },
-            { key: 'self', label: 'My own', icon: 'person-outline' },
-          ]}
-          selectedKey={relation}
-          onSelect={(k) => setRelation(k as Relation)}
-        />
+        <Label>WHOSE PERIODS</Label>
+        <GoalCard icon="heart-outline" title="My wife or partner" line="I am helping her keep track" on={relation === 'partner'} onPress={() => setRelation('partner')} />
+        <GoalCard icon="person-outline" title="Mine" line="I am tracking my own" on={relation === 'self'} onPress={() => setRelation('self')} />
       </View>
       {relation === 'partner' ? <Field label="Her name (optional)" value={name} onChangeText={setName} placeholder="Wife or girlfriend" maxLength={30} /> : null}
-
       <View style={{ gap: space.sm }}>
-        <Label>WHAT ARE YOU HOPING FOR</Label>
+        <Label>WHAT FOR</Label>
         {GOALS.map((g) => (
           <GoalCard key={g.key} icon={g.icon as IconName} title={g.title} line={g.line} on={goal === g.key} onPress={() => setGoal(g.key)} />
         ))}
         {goal === 'avoid' ? (
           <Text variant="caption" tone="secondary">
-            Counting days is not birth control. Use it to know when to take extra care, alongside contraception.
+            {`Counting days is not birth control. It does not work at all if: ${NOT_RELIABLE_WHEN.map((l) => l.charAt(0).toLowerCase() + l.slice(1)).join('; ')}.`}
           </Text>
         ) : null}
       </View>
+    </>
+  );
 
-      {!hasPeriods ? (
-        <View style={{ gap: space.sm }}>
-          <Label>LAST PERIOD STARTED</Label>
-          {knowsLast && lastStart ? (
-            <DatePickerField label="First day of the last period" value={lastStart} onChange={setLastStart} />
-          ) : null}
-          <Button
-            label={knowsLast ? 'I am not sure — add it later' : 'I know the date'}
-            variant="ghost"
-            size="sm"
-            onPress={() => {
-              setKnowsLast((v) => !v);
-              if (!lastStart) setLastStart(new Date());
-            }}
-          />
-        </View>
-      ) : null}
+  const last = hasPeriods ? null : (
+    <View style={{ gap: space.sm }}>
+      <Label>FIRST DAY OF THE LAST PERIOD</Label>
+      <Text variant="body">{lastStart ? `Started ${short(lastStart)}` : 'Tap the day bleeding started.'}</Text>
+      <DayPicker today={today} selected={new Set(lastStart ? [lastStart] : [])} onPick={(day) => setLastStart((d) => (d === day ? null : day))} />
+    </View>
+  );
 
-      <PastPeriodsEditor value={past} onChange={setPast} existing={known} settings={{ cycleLength, periodLength }} />
+  const earlier = showPast ? (
+    <PastPeriodsEditor value={past} onChange={setPast} existing={known} settings={{ cycleLength, periodLength }} initialMode={paste === '1' ? 'paste' : 'manual'} />
+  ) : (
+    <SoftButton label="Enter or paste past periods" icon="time-outline" onPress={() => setShowPast(true)} />
+  );
 
+  const lengths = (
+    <>
       <View style={{ gap: space.sm }}>
         <Label>USUAL LENGTHS</Label>
         <Surface padded={false}>
-          <Stepper label="Cycle length" hint="First day of one period to the next" value={cycleLength} min={20} max={45} onChange={(v) => { setLengthsTouched(true); setCycleLength(v); }} />
+          <Stepper label="Cycle" hint="First day of one period to the first day of the next" value={cycleLength} min={CYCLE_MIN} max={CYCLE_MAX} onChange={(v) => { setLengthsTouched(true); setCycleLength(v); }} />
           <View style={{ height: 1, backgroundColor: colors.hairline }} />
-          <Stepper label="Period length" hint="Days of bleeding" value={periodLength} min={2} max={10} onChange={(v) => { setLengthsTouched(true); setPeriodLength(v); }} />
+          <Stepper label="Period" hint="Days of bleeding" value={periodLength} min={2} max={10} onChange={(v) => { setLengthsTouched(true); setPeriodLength(v); }} />
         </Surface>
-        <Text variant="caption" tone="muted">
+        <Text variant="caption" tone="secondary">
           {learned?.cycleLength && !lengthsTouched
-            ? 'Filled in from the past periods above. Change them if they look wrong.'
-            : 'Not sure? 28 and 5 are fine. After 3 logged periods Dayly uses the real ones.'}
+            ? 'Filled in from the past periods. Change them if they look wrong.'
+            : 'Not sure? Leave them. After 4 logged periods Dayly uses the real ones.'}
         </Text>
       </View>
 
@@ -177,7 +186,7 @@ export default function CycleSetup() {
         <Surface padded={false}>
           <SwitchRow
             title="Friendly reminders"
-            body={goal === 'conceive' ? 'The day before the best days, on peak days, and before a period' : goal === 'avoid' ? 'The day before fertile days start, when they end, and before a period' : 'Two days before a period'}
+            body={goal === 'conceive' ? 'Before the best days, on a peak day, and before a period' : goal === 'avoid' ? 'Before fertile days start and before a period' : 'Two days before a period'}
             value={notify}
             onChange={setNotify}
           />
@@ -185,21 +194,87 @@ export default function CycleSetup() {
           <SwitchRow title="Keep them private" body="The lock screen shows only “You have a note for today”" value={discreet} onChange={setDiscreet} disabled={!notify} />
         </Surface>
       </View>
+    </>
+  );
 
-      {existing ? <Button label="Delete all cycle data" icon="trash-outline" variant="danger" onPress={removeAll} /> : null}
+  if (!existing) {
+    return (
+      <BottomSheet
+        key={step}
+        visible
+        asRoute
+        scroll
+        onClose={() => router.back()}
+        eyebrow={`Step ${step + 1} of 3`}
+        title={STEP_TITLE[step]}
+        icon="flower-outline"
+        iconColor={palette.tile}
+        footer={
+          <PinkButton
+            label={step === 2 ? 'Start tracking' : step === 1 && !lastStart ? 'I do not remember, skip' : 'Continue'}
+            icon={step === 2 ? 'checkmark' : undefined}
+            disabled={!canNext}
+            onPress={() => (step === 2 ? void save() : setStep(step + 1))}
+          />
+        }
+      >
+        <View style={{ flexDirection: 'row', gap: space.xs }}>
+          {STEP_TITLE.map((title, i) => (
+            <View key={title} style={{ flex: 1, height: 6, borderRadius: 3, backgroundColor: i <= step ? palette.primary : colors.surfaceSunken }} />
+          ))}
+        </View>
+        {step === 0 ? who : null}
+        {step === 1 ? (
+          <>
+            {last}
+            {earlier}
+          </>
+        ) : null}
+        {step === 2 ? lengths : null}
+        {step > 0 ? <SoftButton label="Back" icon="chevron-back" onPress={() => setStep(step - 1)} /> : null}
+      </BottomSheet>
+    );
+  }
+
+  return (
+    <BottomSheet
+      visible
+      asRoute
+      scroll
+      onClose={() => router.back()}
+      title={history === '1' ? 'Add past periods' : 'Tracking settings'}
+      icon="flower-outline"
+      iconColor={palette.tile}
+      footer={<PinkButton disabled={history === '1' && !past.length && !lastStart} label={history === '1' ? 'Save periods' : 'Save settings'} icon="checkmark" onPress={() => void save()} />}
+    >
+      {history === '1' ? (
+        <>
+          {last}
+          {earlier}
+        </>
+      ) : (
+        <>
+          {who}
+          {last}
+          {earlier}
+          {lengths}
+          <Button label="Delete all cycle data" icon="trash-outline" variant="danger" onPress={removeAll} />
+        </>
+      )}
     </BottomSheet>
   );
 }
 
 function GoalCard({ icon, title, line, on, onPress }: { icon: IconName; title: string; line: string; on: boolean; onPress: () => void }) {
-  const { colors, mode, radius, space } = useTheme();
-  const wash = washFor(CYCLE_COLOR, mode);
-  const ink = readableOn(CYCLE_COLOR, wash);
+  const { colors, radius, space } = useTheme();
+  const palette = useCyclePalette();
+  const { blush: wash, onBlush: ink } = palette;
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="radio"
       accessibilityState={{ selected: on }}
+      accessibilityLabel={title}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
@@ -207,12 +282,12 @@ function GoalCard({ icon, title, line, on, onPress }: { icon: IconName; title: s
         padding: space.md,
         borderRadius: radius.lg,
         borderWidth: on ? 1.5 : 1,
-        borderColor: on ? CYCLE_COLOR : colors.hairline,
+        borderColor: on ? ink : colors.hairline,
         backgroundColor: on ? wash : pressed ? colors.surfaceSunken : colors.surface,
       })}
     >
-      <View style={{ width: 40, height: 40, borderRadius: radius.md, backgroundColor: on ? CYCLE_COLOR : colors.surfaceSunken, alignItems: 'center', justifyContent: 'center' }}>
-        <Ionicons name={icon} size={20} color={on ? '#FFFFFF' : colors.inkSecondary} />
+      <View style={{ width: 40, height: 40, borderRadius: radius.md, backgroundColor: on ? palette.primary : colors.surfaceSunken, alignItems: 'center', justifyContent: 'center' }}>
+        <Ionicons name={icon} size={20} color={on ? palette.onPrimary : colors.inkSecondary} />
       </View>
       <View style={{ flex: 1 }}>
         <Text variant="bodyStrong" color={on ? ink : colors.ink}>
@@ -258,8 +333,8 @@ function Stepper({ label, hint, value, min, max, onChange }: { label: string; hi
         </Text>
       </View>
       {btn('remove', Math.max(min, value - 1), value <= min, `Fewer days of ${label.toLowerCase()}`)}
-      <Text variant="figureLarge" style={{ minWidth: 56, textAlign: 'center', fontVariant: ['tabular-nums'] }}>
-        {`${value} d`}
+      <Text variant="figureLarge" style={{ minWidth: 74, textAlign: 'center', fontVariant: ['tabular-nums'] }}>
+        {`${value} days`}
       </Text>
       {btn('add', Math.min(max, value + 1), value >= max, `More days of ${label.toLowerCase()}`)}
     </View>
@@ -268,6 +343,7 @@ function Stepper({ label, hint, value, min, max, onChange }: { label: string; hi
 
 function SwitchRow({ title, body, value, onChange, disabled }: { title: string; body: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   const { colors, space } = useTheme();
+  const palette = useCyclePalette();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md, opacity: disabled ? 0.5 : 1 }}>
       <View style={{ flex: 1, gap: 2 }}>
@@ -276,7 +352,7 @@ function SwitchRow({ title, body, value, onChange, disabled }: { title: string; 
           {body}
         </Text>
       </View>
-      <Switch value={value} onValueChange={onChange} disabled={disabled} trackColor={{ true: CYCLE_COLOR, false: colors.surfaceSunken }} accessibilityLabel={title} />
+      <Switch value={value} onValueChange={onChange} disabled={disabled} trackColor={{ true: palette.primary, false: colors.surfaceSunken }} accessibilityLabel={title} />
     </View>
   );
 }

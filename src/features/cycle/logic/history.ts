@@ -1,6 +1,6 @@
 /**
- * Past periods, added at setup or later: typed by hand, or read by AI from a
- * screenshot of another period app, a calendar, or a few lines of notes.
+ * Past periods, added at setup or later: entered by hand, or read by AI from
+ * pasted text.
  *
  * AI only READS dates. Everything it reads is cleaned here — future days,
  * duplicates and impossible spacings dropped — and the lengths come from
@@ -11,10 +11,8 @@
  */
 
 import { field } from '~/features/ai/logic/aiForm';
-import { addDays, cycleStats, daysBetween, sortedPeriods, type CycleSettings, type PeriodInput } from './cycle';
+import { addDays, cycleStats, daysBetween, SAME_PERIOD_DAYS, sortedPeriods, type CycleSettings, type PeriodInput } from './cycle';
 
-/** Two starts closer than this are one period read twice, not two cycles. */
-const SAME_PERIOD_DAYS = 10;
 /** Further back than this says nothing about the next cycle. */
 const OLDEST_DAYS = 2 * 365;
 
@@ -135,25 +133,23 @@ export function summaryLine(s: HistorySummary): string {
 
 // ─── AI read ──────────────────────────────────────────────────────────────────
 
-/** What AI reads from a screenshot or notes: dates only. */
+/** What AI reads from pasted text: dates only. */
 export const PAST_PERIODS_FORM = {
-  periods: field.list('Every period shown, one entry each, oldest or newest first as shown.', {
+  periods: field.list('Every period listed, one entry each, in the order given.', {
     startsOn: field.date('The first day of the period (bleeding started). YYYY-MM-DD.'),
     endsOn: field.date('The last day of the period, if shown. null when only a start or a length is shown.'),
     days: field.number('How many days it lasted, if shown as a number instead of an end date. null otherwise.', { min: 1, max: 12 }),
   }),
 } as const;
 
-export const PAST_PERIODS_DOCUMENT = 'a period or cycle history: a period-tracker screenshot, a calendar with marked days, or notes listing period dates';
-
 export const PAST_PERIODS_PURPOSE = 'Read past menstrual period dates so a cycle tracker can learn the usual cycle length.';
 
-/** Rules that need today's date: years are often missing on a screenshot. */
+/** Rules that need today's date: years are often missing from notes. */
 export function pastPeriodRules(today: string): string[] {
   return [
     `Today is ${today}. When a date has no year, use the most recent year that puts it on or before today.`,
-    'A calendar where a run of days is marked or coloured as a period: one entry per run, its first day as startsOn and last as endsOn.',
-    'Predicted or future periods (often drawn dashed, faded or labelled "predicted") are NOT past periods — leave them out.',
+    'A range like "3–7 Aug" or "3 Aug to 7 Aug" is one entry: its first day as startsOn and last as endsOn.',
+    'Predicted or future periods (labelled "predicted", "expected" or "next") are NOT past periods — leave them out.',
     'Do not guess a date that is not shown. Do not work out cycle lengths; only read dates.',
     'Ignore names, notes, symptoms and anything that is not a period date.',
   ];

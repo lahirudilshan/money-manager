@@ -89,10 +89,10 @@ export const SNAPSHOT_TABLES = [
   // Reference the above.
   'categories',
   'incomes',
-  'merchant_rules',
   // Reference categories.
   'subcategories',
   // Reference subcategories.
+  'merchant_rules',
   'transactions',
   /*
    * AFTER `transactions`, which is a real dependency and not just tidiness: a

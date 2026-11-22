@@ -2,144 +2,137 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
 import { View } from 'react-native';
-import { Label, Row, Text } from '~/shared/components/ui';
+import { Divider, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { TOUR, type TourSlide } from '~/features/tour/logic/featureTour';
 import { Reveal } from './ScrollReveal';
 
 /**
- * Every feature, all on the page: the everyday ones first, then the add-ons
- * someone can switch on. Each is a card with what it does and a small example
- * of it in use, and each rises into view as the page scrolls (see Reveal).
+ * What Dayly does, kept to what fits a glance: the main features as one
+ * compact list (a name and one line each), and the add-ons as small chips —
+ * they are switched on later, so a name is all anyone needs here.
+ *
+ * Someone who already uses Dayly sees what is NEW as the list instead, and
+ * everything else as chips.
  */
 export function FeatureList({ newFirst = false }: { newFirst?: boolean }) {
   const { space } = useTheme();
-  // Someone who already uses Dayly sees what is NEW first, in its own group.
-  const rest = newFirst ? TOUR.filter((s) => !s.isNew) : TOUR;
-  const groups = [
-    ...(newFirst ? [{ label: 'NEW', slides: TOUR.filter((s) => s.isNew) }] : []),
-    { label: 'EVERY DAY', slides: rest.filter((s) => !s.addOn) },
-    { label: 'ADD-ONS YOU CAN SWITCH ON', slides: rest.filter((s) => s.addOn) },
-  ].filter((g) => g.slides.length > 0);
+  const listed = newFirst ? TOUR.filter((s) => s.isNew) : TOUR.filter((s) => !s.addOn);
+  const chips = newFirst ? TOUR.filter((s) => !s.isNew) : TOUR.filter((s) => s.addOn);
 
   return (
     <View style={{ gap: space.xl }}>
-      {groups.map((group) => (
-        <View key={group.label} style={{ gap: space.sm }}>
+      <View style={{ gap: space.sm }}>
+        <Reveal>
+          <Label>{newFirst ? 'NEW' : 'WHAT IT DOES'}</Label>
+        </Reveal>
+        <Reveal>
+          <Surface padded={false} style={{ overflow: 'hidden' }}>
+            {listed.map((slide, i) => (
+              <View key={slide.key}>
+                {i > 0 ? <Divider /> : null}
+                <FeatureRow slide={slide} />
+              </View>
+            ))}
+          </Surface>
+        </Reveal>
+      </View>
+
+      {chips.length > 0 ? (
+        <View style={{ gap: space.sm }}>
           <Reveal>
-            <Label>{group.label}</Label>
+            <Label>{newFirst ? 'ALSO IN DAYLY' : 'ADD-ONS YOU CAN SWITCH ON'}</Label>
           </Reveal>
-          {group.slides.map((slide, index) => (
-            // Every other card lags a touch, so a pair entering together cascades.
-            <Reveal key={slide.key} lag={(index % 2) * 28}>
-              <FeatureCard slide={slide} />
-            </Reveal>
-          ))}
+          <Reveal>
+            <Row gap={space.sm} style={{ flexWrap: 'wrap' }}>
+              {chips.map((slide) => (
+                <FeatureChip key={slide.key} slide={slide} />
+              ))}
+            </Row>
+          </Reveal>
         </View>
-      ))}
+      ) : null}
     </View>
   );
 }
 
-function FeatureCard({ slide }: { slide: TourSlide }) {
-  const { colors, radius, space, shadow } = useTheme();
-  const tile = 46;
+function Tile({ slide, size }: { slide: TourSlide; size: number }) {
+  const { colors, radius } = useTheme();
   const icon = slide.icon as keyof typeof Ionicons.glyphMap;
+  const glyph = Math.round(size * 0.5);
+  return slide.ai ? (
+    <LinearGradient
+      colors={[colors.gradientStart, colors.gradientEnd]}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={{ width: size, height: size, borderRadius: size > 30 ? radius.md : radius.sm, alignItems: 'center', justifyContent: 'center' }}
+    >
+      <Ionicons name={icon} size={glyph} color="#FFFFFF" />
+    </LinearGradient>
+  ) : (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size > 30 ? radius.md : radius.sm,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: `${slide.color}22`,
+      }}
+    >
+      <Ionicons name={icon} size={glyph} color={slide.color} />
+    </View>
+  );
+}
 
+function FeatureRow({ slide }: { slide: TourSlide }) {
+  const { colors, space } = useTheme();
   return (
     <View
-      style={[
-        {
-          flexDirection: 'row',
-          gap: space.md,
-          padding: space.lg,
-          borderRadius: radius.lg,
-          backgroundColor: colors.surface,
-          borderWidth: 1,
-          borderColor: slide.ai ? colors.gradientStart : colors.hairline,
-        },
-        shadow.card,
-      ]}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md }}
       accessible
-      accessibilityLabel={`${slide.title}. ${slide.line} For example: ${slide.example}`}
+      accessibilityLabel={`${slide.title}${slide.ai ? ', uses AI if you allow it' : ''}. ${slide.line}`}
     >
-      {slide.ai ? (
-        <LinearGradient
-          colors={[colors.gradientStart, colors.gradientEnd]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ width: tile, height: tile, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' }}
-        >
-          <Ionicons name={icon} size={22} color="#FFFFFF" />
-        </LinearGradient>
-      ) : (
-        <View
-          style={{
-            width: tile,
-            height: tile,
-            borderRadius: radius.md,
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: `${slide.color}22`,
-          }}
-        >
-          <Ionicons name={icon} size={22} color={slide.color} />
-        </View>
-      )}
-
-      <View style={{ flex: 1, gap: 6 }}>
-        <Row gap={6} style={{ alignItems: 'center', flexWrap: 'wrap' }}>
-          <Text variant="bodyStrong">{slide.title}</Text>
-          {slide.isNew ? <Tag text="NEW" fg={colors.inkInverse} bg={colors.accent} /> : null}
-          {slide.ai ? <Tag text="AI" icon="sparkles" fg={colors.accentInk} bg={colors.accentSoft} /> : null}
+      <Tile slide={slide} size={38} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Row gap={6} style={{ alignItems: 'center' }}>
+          <Text variant="bodyStrong" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {slide.title}
+          </Text>
+          {slide.ai ? <Ionicons name="sparkles" size={12} color={colors.gradientStart} /> : null}
         </Row>
-        <Text variant="small" tone="secondary">
+        <Text variant="caption" tone="secondary" numberOfLines={2}>
           {slide.line}
         </Text>
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            alignSelf: 'flex-start',
-            maxWidth: '100%',
-            paddingHorizontal: space.sm,
-            paddingVertical: 6,
-            borderRadius: radius.sm,
-            backgroundColor: colors.surfaceSunken,
-          }}
-        >
-          <Ionicons name="eye-outline" size={13} color={colors.inkSecondary} />
-          <Text
-            variant="caption"
-            style={{ fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 1 }}
-          >
-            {slide.example}
-          </Text>
-        </View>
       </View>
     </View>
   );
 }
 
-function Tag({
-  text,
-  icon,
-  fg,
-  bg,
-}: {
-  text: string;
-  icon?: keyof typeof Ionicons.glyphMap;
-  fg: string;
-  bg: string;
-}) {
-  const { radius } = useTheme();
+function FeatureChip({ slide }: { slide: TourSlide }) {
+  const { colors, radius, space } = useTheme();
   return (
-    <Row gap={3} style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.pill, backgroundColor: bg }}>
-      {icon ? <Ionicons name={icon} size={10} color={fg} /> : null}
-      <Text variant="label" color={fg}>
-        {text}
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingLeft: 4,
+        paddingRight: space.md,
+        paddingVertical: 4,
+        borderRadius: radius.pill,
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+      }}
+      accessible
+      accessibilityLabel={`${slide.title}${slide.ai ? ', uses AI if you allow it' : ''}. ${slide.line}`}
+    >
+      <Tile slide={slide} size={24} />
+      <Text variant="small" style={{ fontWeight: '600' }}>
+        {slide.title}
       </Text>
-    </Row>
+      {slide.ai ? <Ionicons name="sparkles" size={11} color={colors.gradientStart} /> : null}
+    </View>
   );
 }

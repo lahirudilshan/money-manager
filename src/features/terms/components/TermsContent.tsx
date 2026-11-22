@@ -11,25 +11,29 @@ import { TERMS, type TermsSection } from '~/features/terms/logic/terms';
  * The detail sits behind "More" on each row, so the page reads in seconds
  * and nothing is hidden from someone who wants it.
  */
-export function TermsContent() {
+export function TermsContent({ compact = false }: { compact?: boolean }) {
   return (
     <Surface padded={false} style={{ overflow: 'hidden' }}>
       {TERMS.map((section, index) => (
         <View key={section.key}>
           {index > 0 ? <Divider /> : null}
-          <TermRow section={section} />
+          <TermRow section={section} compact={compact} />
         </View>
       ))}
     </Surface>
   );
 }
 
-function TermRow({ section }: { section: TermsSection }) {
+/**
+ * `compact` (the welcome screen): tighter rows, the sentence on one line —
+ * the whole sentence and the detail open on tap.
+ */
+function TermRow({ section, compact }: { section: TermsSection; compact: boolean }) {
   const { colors, radius, space } = useTheme();
   const [open, setOpen] = useState(false);
   const ai = section.key === 'ai';
   const icon = section.icon as keyof typeof Ionicons.glyphMap;
-  const tile = 42;
+  const tile = compact ? 34 : 42;
   // One colour family per point, so the list scans as five different things.
   const tone = {
     data: { fg: colors.accent, bg: colors.accentSoft },
@@ -46,7 +50,7 @@ function TermRow({ section }: { section: TermsSection }) {
       style={({ pressed }) => ({
         flexDirection: 'row',
         gap: space.md,
-        padding: space.lg,
+        padding: compact ? space.md : space.lg,
         backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
       })}
     >
@@ -57,7 +61,7 @@ function TermRow({ section }: { section: TermsSection }) {
           end={{ x: 1, y: 1 }}
           style={{ width: tile, height: tile, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' }}
         >
-          <Ionicons name={icon} size={20} color="#FFFFFF" />
+          <Ionicons name={icon} size={compact ? 17 : 20} color="#FFFFFF" />
         </LinearGradient>
       ) : (
         <View
@@ -70,12 +74,12 @@ function TermRow({ section }: { section: TermsSection }) {
             backgroundColor: tone.bg,
           }}
         >
-          <Ionicons name={icon} size={20} color={tone.fg} />
+          <Ionicons name={icon} size={compact ? 17 : 20} color={tone.fg} />
         </View>
       )}
       <View style={{ flex: 1, gap: 2 }}>
         <Text variant="bodyStrong">{section.title}</Text>
-        <Text variant="small" tone="secondary">
+        <Text variant={compact ? 'caption' : 'small'} tone="secondary" numberOfLines={compact && !open ? 1 : undefined}>
           {section.summary}
         </Text>
         {open ? (

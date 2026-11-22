@@ -3,47 +3,52 @@ import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { Screen } from '~/shared/components/Screen';
-import { Button, GradientButton, Label, Surface, Text } from '~/shared/components/ui';
+import { Label, Surface, Text } from '~/shared/components/ui';
 import { settingsRepo } from '~/db/repositories/settings';
-import { readableOn, washFor } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+import { CycleCalendar } from '~/features/cycle/components/CycleCalendar';
 import {
   Bloom,
-  CYCLE_COLOR,
-  CycleCalendar,
-  CycleRing,
-  InfoTile,
-  OVULATION_COLOR,
-  PERIOD_COLOR,
+  HowToSteps,
+  IconBubble,
+  KindDot,
+  PetalCard,
+  PinkButton,
+  SoftButton,
   useCycleData,
+  type CycleData,
 } from '~/features/cycle/components/CycleParts';
-import { bestDays, cautionDays, confidence, dayNumber, type Goal } from '~/features/cycle/logic/cycle';
+import { CycleRing } from '~/features/cycle/components/CycleRing';
+import { useCyclePalette } from '~/features/cycle/components/cycleVisual';
+import { confidence, ongoingPeriod, type CycleModel, type Goal } from '~/features/cycle/logic/cycle';
 import type { CycleInsight } from '~/features/cycle/logic/cycleAi';
-import { short } from '~/features/cycle/logic/reminders';
+import { comingUp, headline, nextStep } from '~/features/cycle/logic/guide';
 import { CYCLE_CONSENT_SETTING, CYCLE_TERMS, encodeCycleConsent } from '~/features/cycle/logic/research';
-import { LEVEL_WORD, Possessive, todayLine, type Relation } from '~/features/cycle/logic/wording';
+import type { Relation } from '~/features/cycle/logic/wording';
 import { askCycleAi, cycleAiBlocked } from '~/features/cycle/services/cycleAi';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
 /**
- * Cycle: today on a ring, the days that matter for the goal, a calendar, and
- * an optional AI explanation. Opens on the short terms until they are agreed.
+ * Periods & best days: today in one sentence, the next thing to do, what is
+ * coming, and a calendar that explains itself. Opens on the short terms until
+ * they are agreed.
  */
 export default function CycleHome() {
   const router = useRouter();
   const { space } = useTheme();
+  const palette = useCyclePalette();
   const data = useCycleData();
   const { consented, profile, periods, logs, model, today, reload } = data;
 
   if (!consented) return <Consent onAgree={reload} onBack={() => router.back()} />;
 
-  if (!profile) {
+  if (!profile || !model) {
     return (
       <Screen
         title="Periods & best days"
         onBack={() => router.back()}
-        footer={<GradientButton label="Set up tracking" icon="sparkles-outline" onPress={() => router.push('/mini/cycle/setup')} />}
+        footer={<PinkButton label="Set up in 3 steps" icon="flower-outline" onPress={() => router.push('/mini/cycle/setup')} />}
       >
         <Welcome />
       </Screen>
@@ -51,177 +56,200 @@ export default function CycleHome() {
   }
 
   const goal = profile.goal as Goal;
-  const who = { relation: profile.relation as Relation, name: profile.name };
-  const inPeriod = model?.today.phase === 'period';
-  const openPeriod = periods.length ? periods[periods.length - 1] : null;
-  const periodOngoing = Boolean(openPeriod && !openPeriod.endsOn && inPeriod);
+  const self = (profile.relation as Relation) === 'self';
+  const open = ongoingPeriod(periods, today);
+  const logPeriod = () => router.push('/mini/cycle/period');
+  const endPeriod = () => open && router.push(`/mini/cycle/period?id=${open.id}&end=1`);
 
   return (
     <Screen
-      title={profile.relation === 'self' ? 'My cycle' : profile.name?.trim() ? `${profile.name.trim()}'s cycle` : 'Her cycle'}
+      title={self ? 'My cycle' : profile.name?.trim() ? `${profile.name.trim()}'s cycle` : 'Her cycle'}
       onBack={() => router.back()}
-      action={{ icon: 'options-outline', label: 'Tracking settings', onPress: () => router.push('/mini/cycle/setup') }}
+      action={{ icon: 'options-outline', color: palette.accent, label: 'Tracking settings', onPress: () => router.push('/mini/cycle/setup') }}
       footer={
-        periods.length === 0 ? (
-          <GradientButton label="Log the last period" icon="water-outline" onPress={() => router.push('/mini/cycle/period')} />
-        ) : periodOngoing ? (
-          <GradientButton label="Period ended" icon="checkmark" onPress={() => router.push(`/mini/cycle/period?id=${openPeriod!.id}&end=1`)} />
+        open ? (
+          <PinkButton label="Period ended" icon="checkmark" onPress={endPeriod} />
         ) : (
-          <GradientButton label="Period started" icon="water-outline" onPress={() => router.push('/mini/cycle/period')} />
+          <PinkButton label={model.current ? 'Period started' : 'Log the last period'} icon="water-outline" onPress={logPeriod} />
         )
       }
     >
-      {!model || periods.length === 0 ? (
-        <Surface>
-          <View style={{ alignItems: 'center', gap: space.md, paddingVertical: space.lg }}>
+      {!model.current ? (
+        <>
+          <PetalCard style={{ alignItems: 'center', gap: space.md, paddingVertical: space.xxl }}>
             <Bloom />
             <Text variant="title" style={{ textAlign: 'center' }}>
               When did the last period start?
             </Text>
-            <Text variant="body" tone="secondary" style={{ textAlign: 'center' }}>
-              {`Log it and Dayly works out ${who.relation === 'self' ? 'your' : 'her'} fertile window, the best days and the next period.`}
+            <Text variant="body" style={{ textAlign: 'center' }}>
+              That one date is enough to begin. The calendar fills in from it.
             </Text>
-          </View>
-        </Surface>
+          </PetalCard>
+          <Surface>
+            <HowToSteps />
+          </Surface>
+        </>
       ) : (
         <>
-          <Hero data={data} goal={goal} />
-          <NextTiles data={data} goal={goal} />
+          <Hero model={model} goal={goal} today={today} />
+          <StepCard data={data} goal={goal} />
+          <View style={{ flexDirection: 'row', gap: space.sm }}>
+            <QuickAction label={self ? 'How I feel' : 'How she feels'} icon="happy-outline" onPress={() => router.push(`/mini/cycle/day?day=${today}`)} />
+            <QuickAction label="All periods" icon="list-outline" onPress={() => router.push('/mini/cycle/period?list=1')} />
+            <QuickAction label="How to use" icon="help-circle-outline" onPress={() => router.push('/mini/cycle/learn')} />
+          </View>
+          <ComingUp model={model} goal={goal} today={today} />
           <View style={{ gap: space.sm }}>
-            <Label>CALENDAR</Label>
+            <Label>CALENDAR · TAP A DAY</Label>
             <CycleCalendar
               model={model}
               goal={goal}
               today={today}
               loggedDays={new Set(logs.map((l) => l.day))}
-              onDay={(day) => router.push(`/mini/cycle/day?day=${day}`)}
+              onOpenDay={(day) => router.push(`/mini/cycle/day?day=${day}`)}
             />
-            <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>
-              {`Tap a day to log an ovulation test, mucus or how ${who.relation === 'self' ? 'you feel' : 'she feels'}.`}
-            </Text>
           </View>
-          <View style={{ flexDirection: 'row', gap: space.sm }}>
-            <Button label="Log today" icon="create-outline" variant="secondary" style={{ flex: 1 }} onPress={() => router.push(`/mini/cycle/day?day=${today}`)} />
-            <Button label="Periods" icon="list-outline" variant="secondary" style={{ flex: 1 }} onPress={() => router.push('/mini/cycle/period?list=1')} />
-          </View>
-          <AiCard data={data} goal={goal} />
+          {/* A new answer is needed whenever what it explained has changed. */}
+          <AiCard key={`${goal}:${today}:${model.current.start}:${model.expected}:${model.stats.estimate}`} data={data} goal={goal} />
         </>
       )}
-      <LearnRow onPress={() => router.push('/mini/cycle/learn')} subtitle={`${Possessive(who)} numbers, the research behind them, and the terms`} />
+      <LearnRow onPress={() => router.push('/mini/cycle/learn')} />
     </Screen>
   );
 }
 
-// ─── Hero ─────────────────────────────────────────────────────────────────────
+// ─── Today ────────────────────────────────────────────────────────────────────
 
-function Hero({ data, goal }: { data: ReturnType<typeof useCycleData>; goal: Goal }) {
-  const { colors, mode, radius, space } = useTheme();
-  const model = data.model!;
-  const t = model.today;
+function Hero({ model, goal, today }: { model: CycleModel; goal: Goal; today: string }) {
+  const { colors, radius, space } = useTheme();
   const sure = confidence(model);
-  const accent = goal === 'avoid' && t.caution ? CYCLE_COLOR : t.phase === 'period' ? PERIOD_COLOR : t.ovulation ? OVULATION_COLOR : CYCLE_COLOR;
-  const wash = washFor(accent, mode);
-  const ink = readableOn(accent, wash);
-  const headline =
-    t.phase === 'period'
-      ? 'Period'
-      : goal === 'avoid'
-        ? t.caution
-          ? 'Take care'
-          : 'Lower chance'
-        : LEVEL_WORD[t.level];
-
   return (
-    <Surface style={{ alignItems: 'center', gap: space.lg, paddingVertical: space.xl }}>
-      <CycleRing model={model} goal={goal}>
-        <Text variant="label" tone="muted">
-          {model.lateBy > 0 ? 'LATE BY' : 'CYCLE DAY'}
+    <PetalCard style={{ gap: space.md }}>
+      <CycleRing model={model} goal={goal} today={today} />
+      <Text variant="bodyStrong" style={{ textAlign: 'center' }}>
+        {headline(model, goal, today).line}
+      </Text>
+      <View style={{ padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface }}>
+        <Text variant="caption" tone="secondary" style={{ textAlign: 'center' }}>
+          {`${sure.label}. ${sure.detail}`}
         </Text>
-        <Text variant="hero" style={{ fontVariant: ['tabular-nums'] }}>
-          {model.lateBy > 0 ? model.lateBy : (t.cycleDay ?? '–')}
-        </Text>
-        <View style={{ paddingHorizontal: space.md, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: wash }}>
-          <Text variant="small" color={ink} style={{ fontWeight: '800' }}>
-            {model.lateBy > 0 ? (model.lateBy === 1 ? 'day' : 'days') : headline}
+      </View>
+    </PetalCard>
+  );
+}
+
+const STEP_ICON: Record<'end' | 'start' | 'history' | 'test' | 'none', IconName> = {
+  end: 'checkmark-circle-outline',
+  start: 'water-outline',
+  history: 'time-outline',
+  test: 'flask-outline',
+  none: 'lock-closed',
+};
+
+function StepCard({ data, goal }: { data: CycleData; goal: Goal }) {
+  const router = useRouter();
+  const { space } = useTheme();
+  const { model, periods, today } = data;
+  if (!model) return null;
+  const step = nextStep(model, goal, periods, today);
+  if (!step) return null;
+  const open = ongoingPeriod(periods, today);
+  // Ending and starting are the pinned button already; only the others need their own.
+  const button =
+    step.action === 'history'
+      ? { label: 'Add past periods', go: () => router.push('/mini/cycle/setup?history=1') }
+      : step.action === 'test'
+        ? { label: 'Log the result', go: () => router.push(`/mini/cycle/day?day=${today}&signs=1`) }
+        : step.action === 'end' && open
+          ? { label: 'Choose the last day', go: () => router.push(`/mini/cycle/period?id=${open.id}&end=1`) }
+          : null;
+  return (
+    <Surface style={{ gap: space.md }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+        <IconBubble icon={STEP_ICON[step.action ?? 'none']} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="bodyStrong">{step.title}</Text>
+          <Text variant="small" tone="secondary">
+            {step.body}
           </Text>
         </View>
-      </CycleRing>
-      <View style={{ gap: space.xs, alignItems: 'center' }}>
-        <Text variant="heading" style={{ textAlign: 'center' }}>
-          {model.lateBy > 0
-            ? goal === 'conceive' || goal === 'avoid'
-              ? 'The period is late. A home pregnancy test is reliable now.'
-              : 'The period is late. Stress and travel can do this too.'
-            : todayLine(goal, t.level, t.caution, t.phase)}
-        </Text>
-        {t.phase !== 'period' && model.lateBy === 0 ? (
-          <Text variant="caption" tone="secondary" style={{ textAlign: 'center' }}>
-            {`About ${Math.round(t.chance * 100)}% chance of pregnancy from today alone`}
-          </Text>
-        ) : null}
       </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, backgroundColor: colors.surfaceSunken }}>
-        <Ionicons name="analytics-outline" size={14} color={colors.inkSecondary} />
-        <Text variant="caption" tone="secondary" style={{ flexShrink: 1 }}>
-          {`${sure.label} forecast · ${sure.detail}`}
-        </Text>
-      </View>
+      {button ? <SoftButton label={button.label} onPress={button.go} /> : null}
     </Surface>
   );
 }
 
-function NextTiles({ data, goal }: { data: ReturnType<typeof useCycleData>; goal: Goal }) {
-  const { space } = useTheme();
-  const model = data.model!;
-  const today = data.today;
-  const range = goal === 'avoid' ? cautionDays(model, today) : bestDays(model, today);
-  const until = (iso: string) => {
-    const n = dayNumber(iso) - dayNumber(today);
-    return n <= 0 ? 'Now' : n === 1 ? 'Tomorrow' : `In ${n} days`;
-  };
-  const rangeText = range ? (range.from === range.to ? short(range.from) : `${short(range.from)} – ${short(range.to)}`) : 'Not set';
-  const ovulation = model.cycles.find((c) => Math.round(c.ovulation) >= dayNumber(today));
+function QuickAction({ label, icon, onPress }: { label: string; icon: IconName; onPress: () => void }) {
+  const { colors, radius, space } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => ({
+        flex: 1,
+        alignItems: 'center',
+        gap: space.sm,
+        paddingVertical: space.md,
+        paddingHorizontal: space.xs,
+        borderRadius: radius.lg,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: pressed ? colors.surfaceSunken : colors.surface,
+      })}
+    >
+      <IconBubble icon={icon} />
+      <Text variant="caption" style={{ textAlign: 'center', fontWeight: '700' }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
 
+function ComingUp({ model, goal, today }: { model: CycleModel; goal: Goal; today: string }) {
+  const { colors, space } = useTheme();
+  const palette = useCyclePalette();
+  const items = comingUp(model, goal, today);
+  if (!items.length) return null;
   return (
     <View style={{ gap: space.sm }}>
       <Label>COMING UP</Label>
-      <View style={{ flexDirection: 'row', gap: space.sm }}>
-        <InfoTile
-          icon={goal === 'avoid' ? 'shield-checkmark-outline' : 'heart-outline'}
-          label={goal === 'avoid' ? 'Take extra care' : goal === 'conceive' ? 'Best days' : 'Fertile days'}
-          value={rangeText}
-          caption={range ? until(range.from) : undefined}
-          color={CYCLE_COLOR}
-        />
-        <InfoTile
-          icon="water-outline"
-          label="Next period"
-          value={model.nextPeriod ? short(model.nextPeriod) : 'Not set'}
-          caption={model.lateBy > 0 ? 'Any day now' : model.nextPeriod ? until(model.nextPeriod) : undefined}
-          color={PERIOD_COLOR}
-        />
-      </View>
-      {ovulation && goal !== 'track' ? (
-        <InfoTile
-          icon="flower-outline"
-          label="Ovulation, estimated"
-          value={short(isoFromNumber(Math.round(ovulation.ovulation)))}
-          caption={ovulation.source === 'lh' ? 'From the positive ovulation test' : `Give or take ${Math.max(1, Math.round(ovulation.sd))} days`}
-          color={OVULATION_COLOR}
-        />
-      ) : null}
+      <Surface padded={false} style={{ overflow: 'hidden' }}>
+        {items.map((item, i) => (
+          <View
+            key={item.title}
+            accessible
+            style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md, borderTopWidth: i ? 1 : 0, borderTopColor: colors.hairline }}
+          >
+            <KindDot kind={item.kind} goal={goal} size={36} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text variant="small" tone="secondary">
+                {item.title}
+              </Text>
+              <Text variant="heading" style={{ fontVariant: ['tabular-nums'] }}>
+                {item.value}
+              </Text>
+              {item.note ? (
+                <Text variant="caption" tone="secondary">
+                  {item.note}
+                </Text>
+              ) : null}
+            </View>
+            <Text variant="small" color={palette.accent} style={{ fontWeight: '700' }}>
+              {item.when}
+            </Text>
+          </View>
+        ))}
+      </Surface>
     </View>
   );
 }
 
-function isoFromNumber(n: number): string {
-  return new Date(n * 86_400_000).toISOString().slice(0, 10);
-}
-
 // ─── AI ───────────────────────────────────────────────────────────────────────
 
-function AiCard({ data, goal }: { data: ReturnType<typeof useCycleData>; goal: Goal }) {
-  const { colors, space } = useTheme();
+function AiCard({ data, goal }: { data: CycleData; goal: Goal }) {
+  const { colors, radius, space } = useTheme();
+  const palette = useCyclePalette();
   const [busy, setBusy] = useState(false);
   const [insight, setInsight] = useState<CycleInsight | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -244,7 +272,7 @@ function AiCard({ data, goal }: { data: ReturnType<typeof useCycleData>; goal: G
         {insight ? (
           <>
             <View style={{ flexDirection: 'row', gap: space.sm, alignItems: 'center' }}>
-              <Ionicons name="sparkles" size={18} color={colors.accentInk} />
+              <Ionicons name="sparkles" size={18} color={palette.accent} />
               <Text variant="bodyStrong" style={{ flex: 1 }}>
                 {insight.headline}
               </Text>
@@ -254,14 +282,14 @@ function AiCard({ data, goal }: { data: ReturnType<typeof useCycleData>; goal: G
             </Text>
             {insight.tips.map((tip, i) => (
               <View key={i} style={{ flexDirection: 'row', gap: space.sm }}>
-                <Ionicons name="checkmark-circle-outline" size={16} color={readableOn(CYCLE_COLOR, colors.surface)} style={{ marginTop: 2 }} />
+                <Ionicons name="checkmark-circle-outline" size={16} color={palette.accent} style={{ marginTop: 2 }} />
                 <Text variant="small" style={{ flex: 1 }}>
                   {tip}
                 </Text>
               </View>
             ))}
             {insight.doctor ? (
-              <View style={{ flexDirection: 'row', gap: space.sm, padding: space.md, borderRadius: 12, backgroundColor: colors.pendingSoft }}>
+              <View style={{ flexDirection: 'row', gap: space.sm, padding: space.md, borderRadius: radius.md, backgroundColor: colors.pendingSoft }}>
                 <Ionicons name="medkit-outline" size={16} color={colors.pending} style={{ marginTop: 2 }} />
                 <Text variant="small" style={{ flex: 1 }}>
                   {insight.doctor}
@@ -286,9 +314,9 @@ function AiCard({ data, goal }: { data: ReturnType<typeof useCycleData>; goal: G
         )}
         {!blocked ? (
           busy ? (
-            <ActivityIndicator color={colors.accent} />
+            <ActivityIndicator color={palette.accent} />
           ) : (
-            <Button label={insight ? 'Ask again' : 'Explain these days'} icon="sparkles-outline" variant="secondary" onPress={ask} />
+            <SoftButton label={insight ? 'Ask again' : 'Explain these days'} icon="sparkles-outline" onPress={ask} />
           )
         ) : null}
       </Surface>
@@ -299,53 +327,41 @@ function AiCard({ data, goal }: { data: ReturnType<typeof useCycleData>; goal: G
 // ─── Welcome, consent, learn ──────────────────────────────────────────────────
 
 function Welcome() {
-  const { colors, radius, space } = useTheme();
-  const points: { icon: IconName; title: string; body: string }[] = [
-    { icon: 'heart-outline', title: 'Trying for a baby', body: 'See the days with the best chance' },
-    { icon: 'shield-checkmark-outline', title: 'Taking care', body: 'Know the days to be extra careful' },
-    { icon: 'calendar-outline', title: 'Period forecast', body: 'Next period, and if it is late' },
-    { icon: 'notifications-outline', title: 'Gentle reminders', body: 'A friendly heads-up before each' },
-  ];
+  const { space } = useTheme();
   return (
-    <View style={{ gap: space.xl }}>
-      <View style={{ alignItems: 'center', gap: space.md, paddingTop: space.md }}>
+    <>
+      <PetalCard style={{ alignItems: 'center', gap: space.md, paddingVertical: space.xxl }}>
         <Bloom size={104} />
         <Text variant="title" style={{ textAlign: 'center' }}>
           Know the days that matter
         </Text>
-        <Text variant="body" tone="secondary" style={{ textAlign: 'center', maxWidth: 320 }}>
-          For her cycle, or your own. Worked out on your phone from fertility research and the periods you log.
+        <Text variant="body" style={{ textAlign: 'center', maxWidth: 300 }}>
+          When the next period is due and which days are fertile. For her, or for you.
         </Text>
+      </PetalCard>
+      <View style={{ gap: space.sm }}>
+        <Label>HOW IT WORKS</Label>
+        <Surface>
+          <HowToSteps />
+        </Surface>
       </View>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.md }}>
-        {points.map((p) => (
-          <View
-            key={p.title}
-            style={{ flexBasis: '47%', flexGrow: 1, gap: space.xs, padding: space.md, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline }}
-          >
-            <Ionicons name={p.icon} size={20} color={readableOn(CYCLE_COLOR, colors.surface)} />
-            <Text variant="bodyStrong">{p.title}</Text>
-            <Text variant="caption" tone="secondary">
-              {p.body}
-            </Text>
-          </View>
-        ))}
-      </View>
-    </View>
+      <Text variant="caption" tone="secondary" style={{ textAlign: 'center' }}>
+        Dates are estimates, worked out on this phone from fertility research and the periods you log.
+      </Text>
+    </>
   );
 }
 
 function Consent({ onAgree, onBack }: { onAgree: () => void; onBack: () => void }) {
-  const { colors, mode, radius, space } = useTheme();
+  const { colors, radius, space } = useTheme();
   const [ticked, setTicked] = useState(false);
-  const wash = washFor(CYCLE_COLOR, mode);
-  const ink = readableOn(CYCLE_COLOR, wash);
+  const { blush: wash, onBlush: ink } = useCyclePalette();
   return (
     <Screen
       title="Before you start"
       onBack={onBack}
       footer={
-        <GradientButton
+        <PinkButton
           label="Agree and continue"
           icon="checkmark"
           disabled={!ticked}
@@ -384,7 +400,7 @@ function Consent({ onAgree, onBack }: { onAgree: () => void; onBack: () => void 
         onPress={() => setTicked((v) => !v)}
         accessibilityRole="checkbox"
         accessibilityState={{ checked: ticked }}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md, borderRadius: radius.lg, borderWidth: 1.5, borderColor: ticked ? CYCLE_COLOR : colors.hairlineStrong, backgroundColor: ticked ? wash : colors.surface }}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md, borderRadius: radius.lg, borderWidth: 1.5, borderColor: ticked ? ink : colors.hairlineStrong, backgroundColor: ticked ? wash : colors.surface }}
       >
         <Ionicons name={ticked ? 'checkbox' : 'square-outline'} size={22} color={ticked ? ink : colors.inkSecondary} />
         <Text variant="bodyStrong" style={{ flex: 1 }}>
@@ -395,16 +411,16 @@ function Consent({ onAgree, onBack }: { onAgree: () => void; onBack: () => void 
   );
 }
 
-function LearnRow({ onPress, subtitle }: { onPress: () => void; subtitle: string }) {
+function LearnRow({ onPress }: { onPress: () => void }) {
   const { colors, space } = useTheme();
   return (
     <Surface onPress={onPress}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
-        <Ionicons name="library-outline" size={22} color={readableOn(CYCLE_COLOR, colors.surface)} />
+        <IconBubble icon="library-outline" />
         <View style={{ flex: 1 }}>
-          <Text variant="bodyStrong">How it works</Text>
+          <Text variant="bodyStrong">How to use and how accurate it is</Text>
           <Text variant="caption" tone="secondary">
-            {subtitle}
+            The steps, the icons, the research and the limits
           </Text>
         </View>
         <Ionicons name="chevron-forward" size={16} color={colors.inkMuted} />

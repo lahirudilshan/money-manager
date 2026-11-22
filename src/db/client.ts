@@ -273,6 +273,8 @@ const DDL = [
     date INTEGER NOT NULL,
     note TEXT,
     image_uri TEXT,
+    vehicle_id TEXT,
+    fuel_skipped INTEGER,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
@@ -1530,6 +1532,9 @@ function ensureAdditiveColumns(): void {
     );
     // Which leg of a dual-currency card it moved on — see `transactions`.
     ensureColumn('transactions', 'card_leg', 'card_leg TEXT');
+    // A fuel payment's vehicle, and "not a fill-up" — see `transactions`.
+    ensureColumn('transactions', 'vehicle_id', 'vehicle_id TEXT');
+    ensureColumn('transactions', 'fuel_skipped', 'fuel_skipped INTEGER');
     expoDb.execSync(
       `CREATE INDEX IF NOT EXISTS transactions_house_idx ON transactions(house_id, period)`,
     );

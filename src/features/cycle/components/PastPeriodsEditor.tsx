@@ -1,75 +1,69 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { AiScanCard, type ReadOutcome } from '~/features/ai/components/AiScanCard';
 import { aiFillBlocked } from '~/features/ai/services/aiFill';
-import { Button, Label, Surface, Text } from '~/shared/components/ui';
+import { Label, Segmented, Surface, Text } from '~/shared/components/ui';
 import { Field } from '~/shared/components/forms';
-import { DatePickerField } from '~/shared/components/DatePickerField';
-import { deletePersistedImage } from '~/shared/lib/imageStorage';
-import { readableOn, washFor } from '~/shared/theme';
+import { readableOn } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { addDays, daysBetween, fromIso, toIso, type PeriodInput } from '../logic/cycle';
+import { dayNumber, daysBetween, SAME_PERIOD_DAYS, toIso, type PeriodInput } from '../logic/cycle';
 import { cleanPastPeriods, flagLine, summariseHistory, summaryLine, type PastPeriod } from '../logic/history';
-import { readPastPeriodsPhoto, readPastPeriodsText } from '../services/historyAi';
-import { CYCLE_COLOR, PERIOD_COLOR } from './CycleParts';
+import { checkPeriod } from '../logic/periodEntry';
+import { short } from '../logic/reminders';
+import { readPastPeriodsText } from '../services/historyAi';
+import { DayPicker } from './CycleCalendar';
+import { SoftButton } from './CycleParts';
+import { useCyclePalette } from './cycleVisual';
+
+type Mode = 'manual' | 'paste';
 
 /**
- * Earlier periods, all optional: a screenshot or notes read by AI, or dates
- * typed one by one. Nothing is saved here — the parent saves `value` with its
- * own button — and the summary under the list shows what the dates teach
- * before anything is committed.
- *
- * The screenshot is only a vehicle for the dates: it is deleted from the
- * phone as soon as this editor goes away.
+ * Earlier periods, two ways in: tapped on a calendar, or pasted as text that
+ * AI turns into dates. No images, no files. Both fill the same first-day and
+ * last-day inputs, which can be corrected. A date is never guessed, and
+ * nothing is saved here: the parent saves `value` with its own button.
  */
 export function PastPeriodsEditor({
   value,
   onChange,
   existing,
   settings,
+  initialMode = 'manual',
 }: {
   value: readonly PastPeriod[];
   onChange: (next: PastPeriod[]) => void;
   /** Periods already logged — imports never duplicate them. */
   existing: readonly PeriodInput[];
   settings: { cycleLength: number; periodLength: number };
+  initialMode?: Mode;
 }) {
-  const { colors, mode, radius, space } = useTheme();
+  const { colors, radius, space } = useTheme();
+  const palette = useCyclePalette();
   const today = toIso(new Date());
-  const [photo, setPhoto] = useState<string | null>(null);
-  const [pasteOpen, setPasteOpen] = useState(false);
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [notes, setNotes] = useState('');
+  const [tapNote, setTapNote] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [textOutcome, setTextOutcome] = useState<string | null>(null);
+  /** The input whose calendar is open. */
+  const [editing, setEditing] = useState<{ startsOn: string; field: 'start' | 'end' } | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
   const blocked = aiFillBlocked();
 
-  // The photo was only ever a way in for the dates.
-  const photoRef = useRef<string | null>(null);
-  photoRef.current = photo;
-  useEffect(
-    () => () => {
-      if (photoRef.current) deletePersistedImage(photoRef.current);
-    },
-    [],
-  );
+  // AI answers seconds later: merge into what is listed by then, not what was.
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   function merge(read: PastPeriod[]): number {
-    const next = cleanPastPeriods([...value, ...read], existing, today);
+    const current = valueRef.current;
+    const next = cleanPastPeriods([...current, ...read], existing, today);
     onChange(next);
-    return next.length - value.length;
+    return next.length - current.length;
   }
 
   function found(n: number, total: number): string {
-    if (total === 0) return 'No period dates found. Try a clearer screenshot, or type them below.';
-    return n > 0 ? `Found ${n} ${n === 1 ? 'period' : 'periods'} — check the dates below.` : 'Those dates are already in the list.';
-  }
-
-  async function readPhoto(uri: string): Promise<ReadOutcome> {
-    const r = await readPastPeriodsPhoto(uri, today);
-    if (!r.ok) return r;
-    const added = merge(r.periods);
-    return r.periods.length === 0 ? { ok: false, error: found(0, 0) } : { ok: true, note: found(added, r.periods.length) };
+    if (total === 0) return 'No period dates found. Put one period on each line, or enter the dates yourself.';
+    return n > 0 ? `Found ${n} ${n === 1 ? 'period' : 'periods'} and filled them in below. Check them, then save.` : 'Those dates are already in the list.';
   }
 
   async function readNotes() {
@@ -85,104 +79,146 @@ export function PastPeriodsEditor({
     setTextOutcome(found(merge(r.periods), r.periods.length));
   }
 
-  function addOne() {
-    // One usual cycle before the earliest date known, so typing goes backwards
-    // through the calendar the way people remember.
-    const starts = [...value.map((p) => p.startsOn), ...existing.map((p) => p.startsOn)].sort();
-    const guess = starts.length ? addDays(starts[0], -settings.cycleLength) : addDays(today, -settings.cycleLength);
-    const startsOn = daysBetween(guess, today) < 0 ? today : guess;
-    onChange([...value, { startsOn, endsOn: null }].sort((a, b) => a.startsOn.localeCompare(b.startsOn)));
-  }
-
-  function setStart(i: number, date: Date) {
-    const next = value.map((p, j) => (j === i ? { startsOn: toIso(date), endsOn: null } : p));
-    onChange(next.sort((a, b) => a.startsOn.localeCompare(b.startsOn)));
+  function toggle(day: string) {
+    setTapNote(null);
+    if (value.some((p) => p.startsOn === day)) {
+      onChange(value.filter((p) => p.startsOn !== day));
+      return;
+    }
+    const near = [...existing, ...value].find((p) => Math.abs(daysBetween(p.startsOn, day)) < SAME_PERIOD_DAYS);
+    if (near) {
+      setTapNote(`The period starting ${short(near.startsOn)} is already there. Tap only each period's first day.`);
+      return;
+    }
+    onChange([...value, { startsOn: day, endsOn: null }].sort((a, b) => a.startsOn.localeCompare(b.startsOn)));
   }
 
   function remove(i: number) {
+    setEditing(null);
     onChange(value.filter((_, j) => j !== i));
   }
 
+  function openInput(startsOn: string, field: 'start' | 'end') {
+    setEditError(null);
+    setEditing((e) => (e?.startsOn === startsOn && e.field === field ? null : { startsOn, field }));
+  }
+
+  function setInput(i: number, field: 'start' | 'end', day: string) {
+    const row = value[i];
+    const next: PastPeriod =
+      field === 'start'
+        ? { startsOn: day, endsOn: row.endsOn && dayNumber(row.endsOn) >= dayNumber(day) ? row.endsOn : null }
+        : { startsOn: row.startsOn, endsOn: row.endsOn === day ? null : day };
+    const others = [...existing, ...value.filter((_, j) => j !== i)].map((p, j) => ({ ...p, id: String(j) }));
+    const problem = checkPeriod(next, others, null, today);
+    setEditError(problem);
+    if (problem) return;
+    onChange(value.map((p, j) => (j === i ? next : p)).sort((a, b) => a.startsOn.localeCompare(b.startsOn)));
+    setEditing(null);
+  }
+
   const summary = summariseHistory([...existing, ...value], settings);
-  const wash = washFor(PERIOD_COLOR, mode);
-  const ink = readableOn(PERIOD_COLOR, wash);
-  const cycleWash = washFor(CYCLE_COLOR, mode);
-  const cycleInk = readableOn(CYCLE_COLOR, cycleWash);
+  const cycleWash = palette.blush;
+  const cycleInk = palette.onBlush;
+  const ink = palette.onBlush;
 
   return (
     <View style={{ gap: space.sm }}>
       <Label>PAST PERIODS · OPTIONAL</Label>
-      <Text variant="caption" tone="secondary">
-        Three or more earlier start dates let Dayly learn the real cycle length straight away, instead of guessing 28 days.
-      </Text>
-
-      <AiScanCard
-        label="FROM A SCREENSHOT"
-        title="Import from another app"
-        hint="A screenshot of a period app, a calendar or notes. AI lists the dates; nothing is saved until you save here."
-        value={photo}
-        onChange={setPhoto}
-        onRead={readPhoto}
-        hasData={false}
-        viewTitle="Period history"
+      <Segmented
+        options={[
+          { key: 'manual', label: 'Enter dates', icon: 'calendar-outline' },
+          { key: 'paste', label: 'Paste text', icon: 'clipboard-outline' },
+        ]}
+        selectedKey={mode}
+        onSelect={(key) => setMode(key === 'paste' ? 'paste' : 'manual')}
       />
 
-      {blocked ? null : pasteOpen ? (
+      {mode === 'manual' ? (
+        <>
+          <Text variant="caption" tone="secondary">
+            Tap the first day of each earlier period. Use the arrow to go back a month.
+          </Text>
+          <DayPicker today={today} selected={new Set(value.map((p) => p.startsOn))} onPick={toggle} />
+          {tapNote ? (
+            <Text variant="small" color={readableOn(colors.danger, colors.canvas)}>
+              {tapNote}
+            </Text>
+          ) : null}
+        </>
+      ) : blocked ? (
+        <Text variant="small" tone="secondary">
+          Reading pasted text needs AI. Turn it on in Settings → AI features, or choose Enter dates.
+        </Text>
+      ) : (
         <View style={{ gap: space.sm }}>
           <Field
-            label="Notes with dates"
+            label="Paste your history"
             value={notes}
             onChangeText={setNotes}
             placeholder={'3 Aug – 7 Aug\n1 Sep, 4 days\n29 Sep'}
             multiline
             clearable
+            maxLength={4000}
           />
-          <Button label={reading ? 'Reading…' : 'Read the dates'} icon="sparkles-outline" variant="secondary" size="sm" disabled={reading || !notes.trim()} onPress={() => void readNotes()} />
+          <Text variant="caption" tone="secondary">
+            Any wording works. Only this text is sent to AI, to read the dates.
+          </Text>
+          <SoftButton label={reading ? 'Reading…' : 'Fill the dates with AI'} icon="sparkles-outline" disabled={reading || !notes.trim()} onPress={() => void readNotes()} />
           {textOutcome ? (
-            <Text variant="caption" tone="secondary">
+            <Text variant="small" tone="secondary">
               {textOutcome}
             </Text>
           ) : null}
         </View>
-      ) : (
-        <Button label="Paste notes instead" icon="document-text-outline" variant="ghost" size="sm" onPress={() => setPasteOpen(true)} />
       )}
 
       {value.length > 0 ? (
         <Surface padded={false} style={{ overflow: 'hidden' }}>
           {value.map((p, i) => {
-            const days = p.endsOn ? daysBetween(p.startsOn, p.endsOn) + 1 : null;
+            const open = editing?.startsOn === p.startsOn ? editing.field : null;
             return (
-              <View
-                key={`${p.startsOn}-${i}`}
-                style={{ flexDirection: 'row', alignItems: 'flex-end', gap: space.sm, padding: space.md, borderTopWidth: i ? 1 : 0, borderTopColor: colors.hairline }}
-              >
-                <View style={{ flex: 1 }}>
-                  <DatePickerField label={days ? `Started · ${days} days` : 'Started'} value={fromIso(p.startsOn)} onChange={(d) => setStart(i, d)} />
+              <View key={p.startsOn} style={{ gap: space.sm, padding: space.md, borderTopWidth: i ? 1 : 0, borderTopColor: colors.hairline }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+                  <DateInput label="First day" value={p.startsOn} active={open === 'start'} onPress={() => openInput(p.startsOn, 'start')} />
+                  <DateInput label="Last day" value={p.endsOn} active={open === 'end'} onPress={() => openInput(p.startsOn, 'end')} />
+                  <Pressable
+                    onPress={() => remove(i)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove the period from ${short(p.startsOn)}`}
+                    style={({ pressed }) => ({
+                      width: 40,
+                      height: 44,
+                      borderRadius: radius.md,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+                    })}
+                  >
+                    <Ionicons name="close" size={20} color={colors.inkSecondary} />
+                  </Pressable>
                 </View>
-                <Pressable
-                  onPress={() => remove(i)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove the period from ${p.startsOn}`}
-                  hitSlop={6}
-                  style={({ pressed }) => ({
-                    width: 44,
-                    height: 44,
-                    borderRadius: radius.md,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
-                  })}
-                >
-                  <Ionicons name="close" size={20} color={colors.inkSecondary} />
-                </Pressable>
+                {open ? (
+                  <>
+                    {editError ? (
+                      <Text variant="small" color={readableOn(colors.danger, colors.canvas)}>
+                        {editError}
+                      </Text>
+                    ) : null}
+                    <DayPicker
+                      key={open}
+                      today={today}
+                      selected={new Set([open === 'end' && p.endsOn ? p.endsOn : p.startsOn])}
+                      range={open === 'end' && p.endsOn ? { from: p.startsOn, to: p.endsOn } : undefined}
+                      onPick={(day) => setInput(i, open, day)}
+                    />
+                  </>
+                ) : null}
               </View>
             );
           })}
         </Surface>
       ) : null}
-
-      <Button label={value.length ? 'Add another date' : 'Add a date by hand'} icon="add" variant="ghost" size="sm" onPress={addOne} />
 
       {summary.count > 0 && (value.length > 0 || existing.length > 1) ? (
         <View style={{ gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: cycleWash }}>
@@ -204,5 +240,35 @@ export function PastPeriodsEditor({
         </View>
       ) : null}
     </View>
+  );
+}
+
+function DateInput({ label, value, active, onPress }: { label: string; value: string | null; active: boolean; onPress: () => void }) {
+  const { colors, radius, space } = useTheme();
+  const palette = useCyclePalette();
+  const text = value ? `${short(value)} ${value.slice(0, 4)}` : 'Not set';
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: active }}
+      accessibilityLabel={`${label}: ${text}. Tap to change.`}
+      style={{
+        flex: 1,
+        gap: 2,
+        padding: space.sm,
+        borderRadius: radius.md,
+        borderWidth: active ? 1.5 : 1,
+        borderColor: active ? palette.accent : colors.hairlineStrong,
+        backgroundColor: active ? palette.blush : colors.surface,
+      }}
+    >
+      <Text variant="caption" tone="secondary">
+        {label}
+      </Text>
+      <Text variant="small" tone={value ? 'ink' : 'secondary'} style={{ fontWeight: '700' }}>
+        {text}
+      </Text>
+    </Pressable>
   );
 }

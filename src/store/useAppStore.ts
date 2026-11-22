@@ -16,6 +16,7 @@ import { FOREIGN_SKIP_REASON, isForeignAccountMessage } from '~/features/sms/log
 import { allocateRepayment, repayableLoans } from '~/features/buddyloans/logic/fromDraft';
 import { buddyLoanRepo, buddyRepaymentRepo } from '~/db/repositories/buddyLoans';
 import { refillRepo, startUnstartedItems, trackedItemRepo } from '~/db/repositories/trackers';
+import { parseHeldBack } from '~/features/sync/logic/holdBack';
 import { parseSyncFile, runSync, type SyncResult } from '~/features/sync/logic/syncDrive';
 import { findSyncFileRequest, parseSyncFileId } from '~/features/backup/logic/driveSync';
 import { exportSnapshot, insertMissingRows } from '~/features/backup/logic/backupRepo';
@@ -169,7 +170,8 @@ import {
   transactionSplitRepo,
   SETTINGS_KEYS,
 } from '../db/repositories';
-import { seedFuelSample } from '~/features/fuel/logic/seedFuel';
+import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
+import { applyFuelChoice, keepFillTotal, syncFuelNote, type FuelChoice } from '~/features/fuel/services/fuelCharges';
 import { seedHealthSample } from '~/features/health/logic/seedHealth';
 import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanceReminders';
 import {
@@ -197,7 +199,7 @@ import {
   type NewHealthPerson,
 } from '../db/schema';
 import { isHouseScopedHint, isHouseScopedName, PLACEHOLDER_HOUSES } from '~/features/budget/logic/houses';
-import { toggleMiniApp, type MiniAppId } from '~/shared/lib/miniApps';
+import { parseEnabled, toggleMiniApp, type MiniAppId } from '~/shared/lib/miniApps';
 import { readCachedRates } from '~/features/rates/logic/bankRatesApi';
 import {
   parseRateTable,
@@ -514,7 +516,7 @@ export interface AppState {
    */
   createLineForDraft: (
     draftId: string,
-    overrides?: { amountMinor?: Minor },
+    overrides?: { amountMinor?: Minor; fuel?: FuelChoice },
   ) => string | null;
   resetAllData: () => Promise<void>;
   /**
@@ -649,7 +651,13 @@ export interface AppState {
     houseId?: string | null;
     /** The account it moved through, when not the line's own. */
     cardId?: string | null;
+    /** Which vehicle a fuel payment was for, and its fill-up if typed. */
+    fuel?: FuelChoice;
+    /** Add beside the month's payments: a second tank is not a correction of the first. */
+    keepOthers?: boolean;
   }) => void;
+  /** Set or clear the vehicle of a fuel payment. */
+  setTransactionFuel: (id: string, choice: FuelChoice) => void;
   updateTransaction: (id: string, patch: Partial<NewTransaction>) => void;
   /**
    * Replace an existing transaction's splits — an empty list removes them and
@@ -735,6 +743,8 @@ export interface AppState {
   confirmDraft: (
     draftId: string,
     overrides?: {
+      /** Which vehicle a fuel payment was for, and its fill-up if typed. */
+      fuel?: FuelChoice;
       subcategoryId?: string;
       amountMinor?: Minor;
       /**
@@ -1614,7 +1624,11 @@ export const useAppStore = create<AppState>((set, get, api) => ({
 
   async runDriveSync() {
     const cached = settingsRepo.get(SETTINGS_KEYS.syncFileId);
-    const result = await runSync(driveGateway, { fileId: cached ?? null });
+    const result = await runSync(driveGateway, {
+      fileId: cached ?? null,
+      lastSyncAt: settingsRepo.get(SETTINGS_KEYS.lastSyncAt),
+      heldBack: parseHeldBack(settingsRepo.get(SETTINGS_KEYS.syncHeldBack)),
+    });
 
     /*
      * The file id is stored even on a FAILED sync that found or created one:
@@ -1624,6 +1638,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      */
     if (result.fileId) settingsRepo.set(SETTINGS_KEYS.syncFileId, result.fileId);
     if (result.ok && result.at) settingsRepo.set(SETTINGS_KEYS.lastSyncAt, result.at);
+    if (result.ok && result.heldBack) {
+      settingsRepo.set(SETTINGS_KEYS.syncHeldBack, JSON.stringify(result.heldBack));
+    }
 
     /*
      * A full refresh, not a narrow one.
@@ -1632,7 +1649,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * had — so every slice must re-read. This is the one place the blanket
      * `refresh()` is the correct choice rather than the lazy one.
      */
-    if (result.pulled > 0) get().refresh();
+    // A merge can remove a duplicate with nothing pulled, so any success re-reads.
+    if (result.ok || result.pulled > 0) get().refresh();
     else get().refreshSettings();
 
     return result;
@@ -1848,16 +1866,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     settingsRepo.set(SETTINGS_KEYS.miniApps, next);
 
     /*
-     * Seed a sample history the first time the fuel app is switched on.
-     *
-     * Tank-to-tank consumption needs two full tanks before it can report
-     * anything, so an empty tracker shows "—" everywhere and reads as broken
-     * rather than as new. `seedFuelSample` is a no-op once any vehicle exists,
-     * so this cannot duplicate on a re-toggle.
-     */
-    if (on && id === 'fuel') seedFuelSample();
-    /*
-     * Same reasoning as fuel: every health screen is built around history — a
+     * Seeded on first enable: every health screen is built around history — a
      * timeline, an adherence percentage, a trend chart — and all three are
      * blank with no data, which reads as broken rather than as new. The sample
      * is one clearly-labelled person; deleting them cascades it all away.
@@ -2130,6 +2139,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       get().confirmDraft(draftId, {
         subcategoryId: existing.id,
         amountMinor: overrides?.amountMinor,
+        fuel: overrides?.fuel,
       });
       return existing.id;
     }
@@ -2170,6 +2180,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     get().confirmDraft(draftId, {
       subcategoryId: created.id,
       amountMinor: overrides?.amountMinor,
+      fuel: overrides?.fuel,
     });
 
     return created.id;
@@ -2745,13 +2756,49 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * beside it. Replacing the rent entry with its 2,000 refund would erase the
      * 60,000 that was actually paid.
      */
-    if (line && !isOngoing(line.frequency) && input.amountMinor > 0) {
+    if (line && !isOngoing(line.frequency) && input.amountMinor > 0 && input.keepOthers) {
+      // Entries win over the month's typed figure, so that figure becomes one first.
+      const month = get().history.states.find((st) => st.subcategoryId === line.id && st.period === period);
+      const held = month?.status === 'paid' ? (month.actualMinor ?? 0) : 0;
+      if (month && held > 0 && transactionRepo.bySubcategoryPeriod(line.id, period).length === 0) {
+        transactionRepo.create({
+          subcategoryId: line.id,
+          period,
+          name: line.name,
+          amountMinor: held,
+          date: month.completedAt ?? month.updatedAt ?? input.date,
+          note: month.note ?? null,
+          houseId: month.houseId ?? null,
+        });
+      }
+    } else if (line && !isOngoing(line.frequency) && input.amountMinor > 0) {
+      const paid = transactionRepo.bySubcategoryPeriod(line.id, period).filter((t) => t.amountMinor > 0);
+      // Correcting a tank edits it, so it keeps its vehicle and fill-up.
+      if (paid.length === 1 && isFuelLine(line) && parseEnabled(get().miniApps).has('fuel')) {
+        const { id } = paid[0];
+        keepFillTotal(id, () =>
+          transactionRepo.update(id, {
+            amountMinor: input.amountMinor,
+            date: input.date,
+            name: input.name,
+            ...(input.note ? { note: input.note } : {}),
+            ...(input.imageUri ? { imageUri: input.imageUri } : {}),
+            ...(input.cardId ? { cardId: input.cardId } : {}),
+            ...(input.houseId ? { houseId: input.houseId } : {}),
+          }),
+        );
+        if (input.fuel) applyFuelChoice(id, input.fuel);
+        else syncFuelNote(id);
+        get().refreshBoard();
+        get().refreshMiniAppData();
+        return;
+      }
       for (const existing of transactionRepo.bySubcategoryPeriod(input.subcategoryId, period)) {
         if (existing.amountMinor > 0) transactionRepo.remove(existing.id);
       }
     }
 
-    transactionRepo.create({
+    const created = transactionRepo.create({
       subcategoryId: input.subcategoryId,
       period,
       name: input.name,
@@ -2762,7 +2809,16 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       houseId: input.houseId ?? null,
       cardId: input.cardId ?? null,
     });
+    if (input.fuel) {
+      applyFuelChoice(created.id, input.fuel);
+      get().refreshMiniAppData();
+    }
     get().refreshBoard();
+  },
+  setTransactionFuel(id, choice) {
+    applyFuelChoice(id, choice);
+    get().refreshBoard();
+    get().refreshMiniAppData();
   },
   /**
    * Re-split an existing transaction, or collapse it back to one line.
@@ -2777,13 +2833,15 @@ export const useAppStore = create<AppState>((set, get, api) => ({
    * attributed, never a second copy of the money (see `transactionSplits`).
    */
   setTransactionSplits(transactionId, parts) {
-    transactionSplitRepo.replace(
-      transactionId,
-      parts.map((part) => ({
-        subcategoryId: part.subcategoryId,
-        amountMinor: part.amountMinor,
-        note: part.note ?? null,
-      })),
+    keepFillTotal(transactionId, () =>
+      transactionSplitRepo.replace(
+        transactionId,
+        parts.map((part) => ({
+          subcategoryId: part.subcategoryId,
+          amountMinor: part.amountMinor,
+          note: part.note ?? null,
+        })),
+      ),
     );
 
     /*
@@ -2803,7 +2861,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   updateTransaction(id, patch) {
     // Keep the period in sync if the date moved to another month.
     const next = patch.date ? { ...patch, period: periodKey(patch.date) } : patch;
-    transactionRepo.update(id, next);
+    keepFillTotal(id, () => transactionRepo.update(id, next));
     get().refreshBoard();
   },
   deleteTransaction(id) {

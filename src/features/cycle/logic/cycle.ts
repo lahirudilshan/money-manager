@@ -14,27 +14,41 @@
  *    on one day only: 5 days before ≈ 10%, 4 ≈ 16%, 3 ≈ 14%, 2 ≈ 27%,
  *    1 ≈ 31%, ovulation day ≈ 33%, the day after ≈ 0. That is the six-day
  *    fertile window.
- * 2. Ovulation sits a luteal phase BEFORE the next period. Bull et al.,
- *    npj Digital Medicine 2019 (612,613 cycles): mean cycle 29.3 days, mean
- *    luteal phase 12.4 days, and only 13% of cycles are 28 days long. The
- *    classic figure (Lenton 1984) is about 14. 13 is used, between the two.
- * 3. We do not KNOW the ovulation day, so the per-day chance is the Wilcox
- *    curve averaged over where ovulation could fall: a normal spread around
- *    the estimate, as wide as this person's cycles vary (plus the luteal
- *    phase's own variation). Regular cycles give a sharp window; irregular
- *    ones honestly give a wide, flat one.
- * 4. A positive LH (ovulation) test overrides the estimate: ovulation follows
- *    the surge by about a day (24–36 hours), so the window snaps to it.
- * 5. For avoiding a pregnancy the window is deliberately wider: the union of
- *    any day with a chance of 1% or more and the calendar-rhythm rule
- *    (Ogino–Knaus: first fertile cycle day = shortest cycle − 18, last =
- *    longest − 11), or, with too few cycles logged, the Standard Days Method
- *    (days 8–19, for cycles of 26–32 days; Arévalo et al., Contraception 2002).
+ * 2. Ovulation sits a luteal phase BEFORE the next period, and that phase
+ *    depends on the cycle's length. Bull et al., npj Digital Medicine 2019
+ *    (612,613 cycles, table 1): 8.0 days in 15–20 day cycles, 11.0 in 21–24,
+ *    12.4 in 25–30 (12.6 at exactly 28), 12.9 from 31 up; SD about 2.2. The
+ *    luteal phase starts the day AFTER ovulation, so ovulation is that many
+ *    days + 1 before the next period: day 15 of a 28-day cycle.
+ * 3. Two different questions, kept apart:
+ *    - WHICH days to aim for is the research window placed on the estimate:
+ *      the 6 days ending on ovulation, best the last 3 (ASRM 2022). It exists
+ *      however irregular the cycle; the wording carries the doubt.
+ *    - HOW WIDE the risk is, is the Wilcox curve smeared over where ovulation
+ *      could fall. Smearing lowers the peak, so it must never decide the best
+ *      days: done that way "peak" was unreachable without an ovulation test.
+ * 4. A positive LH test moves the estimate: ovulation follows within about
+ *    1–2 days. The next period moves with it.
+ * 5. For avoiding a pregnancy everything errs wide: the union of any day with
+ *    a 1% chance or more, the fertile window, the calendar rule (Ogino–Knaus:
+ *    shortest − 18 to longest − 11) and the Standard Days Method (days 8–19;
+ *    CDC: cycles of 26–32 days, not two or more outside that in a year). An
+ *    LH test only ever ADDS days. When no rule fits, every day is caution.
+ * 6. What is not known is said to be unknown — before the first log, inside a
+ *    gap, and once a period is late — never shown as a low chance.
  */
 
 export type Goal = 'conceive' | 'avoid' | 'track';
 export type Level = 'low' | 'medium' | 'high' | 'peak';
-export type Phase = 'period' | 'predicted-period' | 'fertile' | 'ovulation' | 'follicular' | 'luteal';
+export type Phase =
+  | 'period'
+  | 'predicted-period'
+  | 'fertile'
+  | 'ovulation'
+  | 'follicular'
+  | 'luteal'
+  | 'late'
+  | 'unknown';
 
 /** Wilcox 1995 — chance of conceiving from intercourse on day (ovulation + k). */
 export const WILCOX_CHANCE: Readonly<Record<number, number>> = {
@@ -46,14 +60,41 @@ export const WILCOX_CHANCE: Readonly<Record<number, number>> = {
   [0]: 0.33,
 };
 
-export const LUTEAL_DAYS = 13;
-/** Within-person luteal variation, in days. */
-const LUTEAL_SD = 1.5;
-/** Cycle-to-cycle variation assumed until three cycles are logged. */
-const DEFAULT_CYCLE_SD = 3;
+/** Bull 2019: [cycle length, mean luteal days]. */
+const LUTEAL_BY_LENGTH: readonly (readonly [number, number])[] = [
+  [18.4, 8],
+  [23.4, 11],
+  [27.6, 12.4],
+  [28, 12.6],
+  [32.4, 12.9],
+];
+/** Bull 2019: spread of the luteal phase within a cycle-length group. */
+const LUTEAL_SD = 2.2;
+/** Cycle-to-cycle variation assumed until three cycles are logged (Bull 2019, per woman). */
+const DEFAULT_CYCLE_SD = 2.6;
+const LH_SD = 0.8;
 /** A gap longer than this is a period that was not logged, not a cycle. */
-const MAX_CYCLE = 60;
+export const MAX_CYCLE = 60;
 const MIN_CYCLE = 15;
+/** Two starts closer than this are one period logged twice. */
+export const SAME_PERIOD_DAYS = 10;
+export const MAX_PERIOD_DAYS = 14;
+/** The calendar looks six months ahead. */
+const FORECAST_DAYS = 220;
+
+/** How many days before the next period ovulation falls, for this cycle length. */
+export function ovulationBeforeNext(length: number): number {
+  const t = LUTEAL_BY_LENGTH;
+  if (length <= t[0][0]) return t[0][1] + 1;
+  for (let i = 1; i < t.length; i++) {
+    const [x, y] = t[i];
+    if (length <= x) {
+      const [px, py] = t[i - 1];
+      return Math.round(py + ((length - px) / (x - px)) * (y - py) + 1);
+    }
+  }
+  return Math.round(t[t.length - 1][1] + 1);
+}
 
 const MS_DAY = 86_400_000;
 
@@ -121,6 +162,8 @@ export interface CycleStats {
   periodLength: number;
   /** null until three cycles are logged. */
   regular: boolean | null;
+  /** Cycles in the last 12 outside 26–32 days, gaps included. */
+  outside: number;
   /** 'history' once three cycles are logged, otherwise the typed setting. */
   basis: 'history' | 'blend' | 'setting';
 }
@@ -136,14 +179,18 @@ function stdev(values: readonly number[]): number {
   return Math.sqrt(values.reduce((a, v) => a + (v - mean) ** 2, 0) / Math.max(1, values.length - 1));
 }
 
-/** Starts, sorted and de-duplicated (two logs of the same day are one period). */
+/** Starts in order, with starts a few days apart read as the one period they are. */
 export function sortedPeriods(periods: readonly PeriodInput[]): PeriodInput[] {
-  const byStart = new Map<string, PeriodInput>();
-  for (const p of periods) {
-    const prev = byStart.get(p.startsOn);
-    if (!prev || (!prev.endsOn && p.endsOn)) byStart.set(p.startsOn, p);
+  const out: PeriodInput[] = [];
+  for (const p of [...periods].sort((a, b) => dayNumber(a.startsOn) - dayNumber(b.startsOn))) {
+    const prev = out[out.length - 1];
+    if (!prev || daysBetween(prev.startsOn, p.startsOn) >= SAME_PERIOD_DAYS) {
+      out.push({ startsOn: p.startsOn, endsOn: p.endsOn });
+    } else if (!prev.endsOn && p.endsOn) {
+      prev.endsOn = p.endsOn;
+    }
   }
-  return [...byStart.values()].sort((a, b) => dayNumber(a.startsOn) - dayNumber(b.startsOn));
+  return out;
 }
 
 export function cycleStats(periods: readonly PeriodInput[], settings: CycleSettings): CycleStats {
@@ -154,11 +201,16 @@ export function cycleStats(periods: readonly PeriodInput[], settings: CycleSetti
     if (len >= MIN_CYCLE && len <= MAX_CYCLE) lengths.push(len);
   }
   const recent = lengths.slice(-12);
+  // Gaps count here: a 70-day cycle is the last thing a calendar rule can cover.
+  const outside = sorted
+    .slice(-13)
+    .map((p, i, all) => (i ? daysBetween(all[i - 1].startsOn, p.startsOn) : null))
+    .filter((len) => len !== null && (len < 26 || len > 32)).length;
 
   const durations = sorted
     .filter((p) => p.endsOn)
     .map((p) => daysBetween(p.startsOn, p.endsOn as string) + 1)
-    .filter((d) => d >= 1 && d <= 12)
+    .filter((d) => d >= 1 && d <= MAX_PERIOD_DAYS)
     .slice(-6);
   const periodLength = durations.length ? Math.round(median(durations)) : settings.periodLength;
 
@@ -171,6 +223,7 @@ export function cycleStats(periods: readonly PeriodInput[], settings: CycleSetti
       longest: null,
       periodLength,
       regular: null,
+      outside,
       basis: 'setting',
     };
   }
@@ -181,7 +234,7 @@ export function cycleStats(periods: readonly PeriodInput[], settings: CycleSetti
     // One or two cycles say something, but not enough to trust over the setting.
     const n = recent.length;
     const estimate = Math.round((recent.reduce((a, b) => a + b, 0) + settings.cycleLength * (3 - n)) / 3);
-    return { lengths: recent, estimate, sd: DEFAULT_CYCLE_SD, shortest, longest, periodLength, regular: null, basis: 'blend' };
+    return { lengths: recent, estimate, sd: DEFAULT_CYCLE_SD, shortest, longest, periodLength, regular: null, outside, basis: 'blend' };
   }
 
   return {
@@ -195,6 +248,7 @@ export function cycleStats(periods: readonly PeriodInput[], settings: CycleSetti
     periodLength,
     // FIGO 2018: shortest-to-longest difference of more than 7–9 days is irregular.
     regular: longest - shortest <= 7,
+    outside,
     basis: 'history',
   };
 }
@@ -212,6 +266,10 @@ export interface CycleWindow {
   ovulation: number;
   /** How unsure that is, in days. */
   sd: number;
+  /** The estimate before any LH test — avoiding a pregnancy keeps both windows. */
+  base: { ovulation: number; sd: number };
+  /** How many cycles ahead of the current one; 0 for started cycles. */
+  ahead: number;
   /** What the ovulation estimate rests on. */
   source: 'lh' | 'completed' | 'history' | 'setting';
   /** Not started yet — a forecast. */
@@ -243,24 +301,42 @@ export function conceptionChance(n: number, window: Pick<CycleWindow, 'ovulation
   return chance;
 }
 
-export function levelOf(chance: number): Level {
-  if (chance >= 0.2) return 'peak';
-  if (chance >= 0.1) return 'high';
-  if (chance >= 0.03) return 'medium';
-  return 'low';
+// ─── The calendar rule, for avoiding a pregnancy ──────────────────────────────
+
+export interface CalendarRule {
+  /** Cycle days (1 = first day of bleeding) to treat as fertile; null = every day. */
+  days: { first: number; last: number } | null;
+  /** Why no rule fits. */
+  reason: 'irregular' | 'length' | null;
+}
+
+export function calendarRule(stats: CycleStats): CalendarRule {
+  if (stats.regular === false) return { days: null, reason: 'irregular' };
+  const standard = stats.estimate >= 26 && stats.estimate <= 32 && stats.outside < 2;
+  const ogino =
+    stats.shortest !== null && stats.longest !== null
+      ? { first: Math.max(1, stats.shortest - 18), last: stats.longest - 11 }
+      : null;
+  if (standard) {
+    return { days: { first: Math.min(8, ogino?.first ?? 8), last: Math.max(19, ogino?.last ?? 19) }, reason: null };
+  }
+  // Outside 26–32 days the rhythm rule needs at least six cycles on record.
+  if (ogino && stats.lengths.length >= 6) return { days: ogino, reason: null };
+  return { days: null, reason: 'length' };
 }
 
 // ─── The model ────────────────────────────────────────────────────────────────
 
 export interface DayInfo {
   day: string;
-  /** 1 = first day of the period. null before the first logged period. */
+  /** 1 = first day of the period. null when it cannot be known. */
   cycleDay: number | null;
   phase: Phase;
-  /** 0–0.33: chance of conceiving from intercourse on this day only. */
+  /** 0–0.33, smeared by the doubt. Not shown as a percentage: it is a population figure. */
   chance: number;
+  /** peak = the 3 best days; high = the rest of the fertile window; medium = might be fertile. */
   level: Level;
-  /** In the wider window someone avoiding a pregnancy should treat as fertile. */
+  /** Someone avoiding a pregnancy must treat this day as fertile. */
   caution: boolean;
   /** Worked out from a forecast rather than this cycle's own signals. */
   predicted: boolean;
@@ -270,19 +346,22 @@ export interface DayInfo {
 
 export interface CycleModel {
   stats: CycleStats;
+  calendar: CalendarRule;
   /** Completed, current and projected cycles, oldest first. */
   cycles: CycleWindow[];
-  /** The cycle today falls in, or null before any period is logged. */
+  /** The cycle that started last, or null before any period is logged. */
   current: CycleWindow | null;
-  /** Days past the expected start, when the period is late. */
+  /** Days past the expected start; 0 on the day it is due. */
   lateBy: number;
-  /** The next expected period start. */
+  /** When the current cycle's next period was expected, even if that has passed. */
+  expected: string | null;
+  /** The next expected start; null once late, when nobody can know. */
   nextPeriod: string | null;
+  /** Give or take this many days. */
+  periodSpread: number;
   info(day: string): DayInfo;
   today: DayInfo;
 }
-
-const PROJECTED_CYCLES = 6;
 
 export function buildCycleModel(input: {
   periods: readonly PeriodInput[];
@@ -291,93 +370,90 @@ export function buildCycleModel(input: {
   today: string;
 }): CycleModel {
   const { today, settings } = input;
-  const periods = sortedPeriods(input.periods).filter((p) => dayNumber(p.startsOn) <= dayNumber(today));
+  const t = dayNumber(today);
+  const periods = sortedPeriods(input.periods.filter((p) => dayNumber(p.startsOn) <= t));
   const stats = cycleStats(periods, settings);
-  const logs = input.logs ?? [];
-  const lhDays = logs.filter((l) => l.lh === 'positive').map((l) => dayNumber(l.day));
-  const eggWhite = new Set(logs.filter((l) => l.mucus === 'eggwhite').map((l) => l.day));
+  const calendar = calendarRule(stats);
+  // A note dated ahead of today is not evidence of anything.
+  const logs = (input.logs ?? []).filter((l) => dayNumber(l.day) <= t);
+  const lhDays = logs.filter((l) => l.lh === 'positive').map((l) => dayNumber(l.day)).sort((a, b) => a - b);
+  const eggWhite = new Set(logs.filter((l) => l.mucus === 'eggwhite').map((l) => dayNumber(l.day)));
+  const wetDays = logs.filter((l) => l.mucus === 'eggwhite' || l.mucus === 'watery').map((l) => dayNumber(l.day));
+  const ovSd = Math.min(6, Math.sqrt(stats.sd ** 2 + LUTEAL_SD ** 2));
 
-  const ovSd = Math.min(6, Math.max(1.2, Math.sqrt(stats.sd ** 2 + LUTEAL_SD ** 2)));
-  const periodEndOf = (p: PeriodInput) =>
-    p.endsOn ?? addDays(p.startsOn, Math.max(1, stats.periodLength) - 1);
-
-  /** The first positive LH test in [from, to), if any. */
-  const lhIn = (from: number, to: number) => lhDays.filter((d) => d >= from && d < to).sort((a, b) => a - b)[0];
-
-  const cycles: CycleWindow[] = [];
-  for (let i = 0; i < periods.length; i++) {
-    const p = periods[i];
-    const next = periods[i + 1];
-    const start = dayNumber(p.startsOn);
-    if (next) {
-      const length = daysBetween(p.startsOn, next.startsOn);
-      if (length > MAX_CYCLE) {
-        // A gap: probably a period nobody logged. Estimate the cycle as usual
-        // rather than smear one ovulation over two months.
-        cycles.push(window(p, stats.estimate, false));
-        continue;
-      }
-      const lh = lhIn(start, start + length);
-      cycles.push({
-        start: p.startsOn,
-        length,
-        periodEnd: periodEndOf(p),
-        // Looking back, the next period dates ovulation far better than any forecast.
-        ovulation: lh !== undefined ? lh + 1 : start + length - LUTEAL_DAYS,
-        sd: lh !== undefined ? 0.8 : LUTEAL_SD,
-        source: lh !== undefined ? 'lh' : 'completed',
-        projected: false,
-        periodPredicted: false,
-      });
-    } else {
-      cycles.push(window(p, stats.estimate, false));
+  /**
+   * The surge that counts in [from, to): the first day of the last run of
+   * positives. An early false positive (about 7% of cycles) is superseded.
+   */
+  function surgeIn(from: number, to: number): number | undefined {
+    let first: number | undefined;
+    let prev: number | undefined;
+    for (const d of lhDays) {
+      if (d < from || d >= to) continue;
+      if (prev === undefined || d - prev > 2) first = d;
+      prev = d;
     }
+    return first;
   }
 
-  function window(p: PeriodInput, length: number, projected: boolean): CycleWindow {
+  function periodEndOf(p: PeriodInput, next?: PeriodInput): string {
+    const end = p.endsOn ?? addDays(p.startsOn, Math.max(1, stats.periodLength) - 1);
+    return next && daysBetween(end, next.startsOn) <= 0 ? addDays(next.startsOn, -1) : end;
+  }
+
+  function startedCycle(p: PeriodInput, next?: PeriodInput): CycleWindow {
     const start = dayNumber(p.startsOn);
-    const lh = projected ? undefined : lhIn(start, start + Math.max(length, MAX_CYCLE));
+    const gap = next ? daysBetween(p.startsOn, next.startsOn) : null;
+    // Over 60 days is probably a period nobody logged: estimate it as usual.
+    const completed = gap !== null && gap <= MAX_CYCLE;
+    let length = completed ? gap : stats.estimate;
+    // Looking back, the next period dates ovulation far better than any forecast.
+    const base = { ovulation: start + length - ovulationBeforeNext(length), sd: completed ? LUTEAL_SD : ovSd };
+    // Day 5 at the earliest, and before the period is due: a test taken late
+    // can turn positive because of a pregnancy.
+    const lh = surgeIn(start + 4, start + (completed ? length - 5 : length));
+    if (lh !== undefined && !completed) length = lh + 1 + ovulationBeforeNext(length) - start;
     return {
       start: p.startsOn,
       length,
-      periodEnd: periodEndOf(p),
-      ovulation: lh !== undefined ? lh + 1 : start + length - LUTEAL_DAYS,
-      sd: lh !== undefined ? 0.8 : ovSd,
-      source: lh !== undefined ? 'lh' : stats.basis === 'history' ? 'history' : 'setting',
-      projected,
-      periodPredicted: projected,
+      periodEnd: periodEndOf(p, next),
+      ovulation: lh !== undefined ? lh + 1 : base.ovulation,
+      sd: lh !== undefined ? LH_SD : base.sd,
+      base,
+      ahead: 0,
+      source: lh !== undefined ? 'lh' : completed ? 'completed' : stats.basis === 'history' ? 'history' : 'setting',
+      projected: false,
+      periodPredicted: false,
     };
   }
 
-  // The current cycle runs until the next period. If that is overdue, the
-  // forecast moves with today rather than predicting a start in the past.
-  let lateBy = 0;
-  let nextPeriod: string | null = null;
-  const last = cycles[cycles.length - 1];
-  if (last) {
-    const expected = dayNumber(last.start) + last.length;
-    const t = dayNumber(today);
-    if (t >= expected) {
-      lateBy = t - expected + 1;
-      last.length = t - dayNumber(last.start) + 1;
-    }
-    nextPeriod = isoOf(dayNumber(last.start) + last.length);
-    let start = nextPeriod;
-    for (let k = 0; k < PROJECTED_CYCLES; k++) {
-      const w = window({ startsOn: start, endsOn: null }, stats.estimate, true);
+  const cycles = periods.map((p, i) => startedCycle(p, periods[i + 1]));
+  const current = cycles.length ? cycles[cycles.length - 1] : null;
+  const due = current ? dayNumber(current.start) + current.length : null;
+  const lateBy = due === null ? 0 : Math.max(0, t - due);
+  const expected = due === null ? null : isoOf(due);
+
+  // Nothing is projected from a date that has already been proved wrong.
+  if (due !== null && lateBy === 0) {
+    const length = Math.max(MIN_CYCLE, stats.estimate);
+    for (let start = due, ahead = 1; start <= t + FORECAST_DAYS; start += length, ahead++) {
+      const ovulation = start + length - ovulationBeforeNext(length);
       // Each cycle further out is less certain than the one before it.
-      w.sd = Math.min(6, Math.sqrt(ovSd ** 2 + (k + 1) * stats.sd ** 2 * 0.5));
-      cycles.push(w);
-      start = addDays(start, stats.estimate);
+      const sd = Math.min(6, Math.sqrt(ovSd ** 2 + ahead * stats.sd ** 2 * 0.5));
+      cycles.push({
+        start: isoOf(start),
+        length,
+        periodEnd: periodEndOf({ startsOn: isoOf(start), endsOn: null }),
+        ovulation,
+        sd,
+        base: { ovulation, sd },
+        ahead,
+        source: stats.basis === 'history' ? 'history' : 'setting',
+        projected: true,
+        periodPredicted: true,
+      });
     }
   }
-
-  const ogino =
-    stats.shortest !== null && stats.longest !== null && stats.lengths.length >= 3
-      ? { first: stats.shortest - 18, last: stats.longest - 11 }
-      : stats.estimate >= 26 && stats.estimate <= 32
-        ? { first: 8, last: 19 }
-        : null;
 
   function cycleFor(n: number): CycleWindow | null {
     for (let i = cycles.length - 1; i >= 0; i--) {
@@ -388,34 +464,93 @@ export function buildCycleModel(input: {
 
   function info(day: string): DayInfo {
     const n = dayNumber(day);
-    const c = cycleFor(n);
-    if (!c) {
-      return { day, cycleDay: null, phase: 'follicular', chance: 0, level: 'low', caution: false, predicted: true, ovulation: false };
+    const cannotTell = (phase: Phase, cycleDay: number | null = null): DayInfo => ({
+      day,
+      cycleDay,
+      phase,
+      chance: 0,
+      level: 'low',
+      caution: true,
+      predicted: true,
+      ovulation: false,
+    });
+
+    if (current && due !== null && n >= due) {
+      const sinceStart = n - dayNumber(current.start) + 1;
+      if (lateBy > 0) return n <= t ? cannotTell('late', sinceStart) : cannotTell('unknown');
+      // Due today and not logged yet: still this cycle, until it is logged.
+      if (n === t) return cannotTell('predicted-period', sinceStart);
     }
-    const cycleDay = n - dayNumber(c.start) + 1;
-    let chance = conceptionChance(n, c);
-    if (eggWhite.has(day)) chance = Math.max(chance, 0.2);
-    const level = levelOf(chance);
-    const ovulation = n === Math.round(c.ovulation);
+
+    const c = cycleFor(n);
+    if (!c) return cannotTell('unknown');
+    const start = dayNumber(c.start);
+    const cycleDay = n - start + 1;
     const inPeriod = n <= dayNumber(c.periodEnd);
-    const inOgino = ogino !== null && cycleDay >= Math.max(1, ogino.first) && cycleDay <= ogino.last;
-    const caution = chance >= 0.01 || inOgino;
+    const bleeding: Phase = c.periodPredicted ? 'predicted-period' : 'period';
+    if (c.length < MIN_CYCLE || n >= start + c.length) {
+      return inPeriod ? cannotTell(bleeding, cycleDay) : cannotTell('unknown');
+    }
+
+    const chance = conceptionChance(n, c);
+    const fromOvulation = n - c.ovulation;
+    const level: Level =
+      fromOvulation >= -2 && fromOvulation <= 0
+        ? 'peak'
+        : (fromOvulation >= -5 && fromOvulation <= 0) || eggWhite.has(n)
+          ? 'high'
+          : chance >= 0.03
+            ? 'medium'
+            : 'low';
+
+    // A cycle that has not started may start early or late: pad the rule by it.
+    const pad = Math.round(Math.sqrt(c.ahead) * stats.sd);
+    const caution =
+      calendar.days === null ||
+      (cycleDay >= calendar.days.first - pad && cycleDay <= calendar.days.last + pad) ||
+      level === 'high' ||
+      level === 'peak' ||
+      chance >= 0.01 ||
+      conceptionChance(n, c.base) >= 0.01 ||
+      (n >= c.base.ovulation - 5 && n <= c.base.ovulation) ||
+      // Wet mucus, and the three days after it.
+      wetDays.some((d) => n >= d && n <= d + 3);
+
+    const ovulation = fromOvulation === 0;
     const phase: Phase = inPeriod
-      ? c.periodPredicted
-        ? 'predicted-period'
-        : 'period'
+      ? bleeding
       : ovulation
         ? 'ovulation'
-        : level !== 'low'
+        : level === 'high' || level === 'peak'
           ? 'fertile'
-          : n < c.ovulation
+          : fromOvulation < 0
             ? 'follicular'
             : 'luteal';
     return { day, cycleDay, phase, chance, level, caution, predicted: c.projected || c.source !== 'lh', ovulation };
   }
 
-  const current = cycleFor(dayNumber(today));
-  return { stats, cycles, current, lateBy, nextPeriod, info, today: info(today) };
+  return {
+    stats,
+    calendar,
+    cycles,
+    current,
+    lateBy,
+    expected,
+    nextPeriod: lateBy > 0 ? null : expected,
+    periodSpread: Math.max(1, Math.min(7, Math.round(current?.source === 'lh' ? LUTEAL_SD : stats.sd))),
+    info,
+    today: info(today),
+  };
+}
+
+/** The period still running: started in the last 10 days with no end logged. */
+export function ongoingPeriod<P extends PeriodInput>(periods: readonly P[], today: string): P | null {
+  let last: P | null = null;
+  for (const p of periods) {
+    if (daysBetween(p.startsOn, today) < 0) continue;
+    if (!last || daysBetween(last.startsOn, p.startsOn) > 0) last = p;
+  }
+  return last && !last.endsOn && daysBetween(last.startsOn, today) < SAME_PERIOD_DAYS ? last : null;
 }
 
 // ─── Summaries the screens show ───────────────────────────────────────────────
@@ -437,8 +572,13 @@ export function nextRun(model: CycleModel, from: string, test: (d: DayInfo) => b
   return start ? { from: start, to: addDays(from, horizon - 1) } : null;
 }
 
-/** The days a couple trying should aim for: high or peak chance. */
+/** The three best days to try: the two before ovulation and the day itself. */
 export function bestDays(model: CycleModel, from: string): DayRange | null {
+  return nextRun(model, from, (d) => d.level === 'peak');
+}
+
+/** The fertile window: the six days ending on ovulation, and any egg-white day. */
+export function fertileDays(model: CycleModel, from: string): DayRange | null {
   return nextRun(model, from, (d) => d.level === 'high' || d.level === 'peak');
 }
 
@@ -448,24 +588,26 @@ export function cautionDays(model: CycleModel, from: string): DayRange | null {
   return nextRun(model, from, (d) => d.caution);
 }
 
-/** How sure the forecast is, in words, for the hero card. */
+/** How sure the forecast is, in words anyone can read. */
 export function confidence(model: CycleModel): { label: string; detail: string } {
   const { stats, current } = model;
   if (current?.source === 'lh') {
-    return { label: 'Sharper', detail: 'Based on the positive ovulation test you logged.' };
+    return { label: 'Closer guess', detail: 'Uses the positive ovulation test you logged. It is still an estimate.' };
   }
   if (stats.basis !== 'history') {
-    const more = 3 - stats.lengths.length;
+    const more = 3 - stats.lengths.length + (current ? 0 : 1);
+    const basis = stats.basis === 'blend' ? 'the few periods logged so far and the usual length you set' : 'the cycle length you set';
     return {
-      label: 'Rough',
-      detail: `Based on the cycle length you typed. Log ${more} more ${more === 1 ? 'period' : 'periods'} to make it personal.`,
+      label: 'Early guess',
+      detail: `Uses ${basis}. Log ${more} more ${more === 1 ? 'period' : 'periods'} to make it personal.`,
     };
   }
   if (stats.regular) {
-    return { label: 'Good', detail: `Based on ${stats.lengths.length} cycles of ${stats.shortest}–${stats.longest} days.` };
+    const range = stats.shortest === stats.longest ? `${stats.shortest}` : `${stats.shortest}–${stats.longest}`;
+    return { label: 'Good guess', detail: `Uses ${stats.lengths.length} logged cycles of ${range} days.` };
   }
   return {
-    label: 'Wide',
-    detail: `Cycles vary from ${stats.shortest} to ${stats.longest} days, so the window is wider. Ovulation tests help.`,
+    label: 'Rough guess',
+    detail: `Cycles vary from ${stats.shortest} to ${stats.longest} days, so dates can be a week or more out. Ovulation tests help.`,
   };
 }

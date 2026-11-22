@@ -6,6 +6,10 @@ import { BottomSheet, GradientButton, Text } from '~/shared/components/ui';
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { ImageUploader } from '~/shared/components/ImageUploader';
 import { useModalClose } from '~/shared/hooks/useModalClose';
+import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
+import { MonthPaymentChoice, useMonthPayments } from '~/features/fuel/components/MonthPaymentChoice';
+import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
+import { parseEnabled } from '~/shared/lib/miniApps';
 import { parseAmount } from '~/shared/lib/money';
 import { useAppStore } from '../../src/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
@@ -46,14 +50,25 @@ export default function AddOngoingTransaction() {
   const [imageUri, setImageUri] = useState<string | null>(null);
 
   const amountMinor = parseAmount(amount) ?? 0;
-  const canSave = Boolean(subcategoryId) && name.trim().length > 0 && amountMinor > 0;
+  const fuelForm = useFuelDraft();
+  const fuelPayment = isFuelLine(subcategory) && parseEnabled(state.miniApps).has('fuel');
+  const month = useMonthPayments(fuelPayment ? subcategory : null, date);
+  const canSave = !(fuelPayment && (fuelForm.error || month.unanswered)) && Boolean(subcategoryId) && name.trim().length > 0 && amountMinor > 0;
 
   function handleSave() {
     if (!canSave || !subcategoryId) return;
     // The chosen date decides the month this counts toward (the store derives
     // the period from it), so an entry back-dated into last month lands there
     // rather than being forced into whichever month is on screen.
-    state.addTransaction({ subcategoryId, name: name.trim(), amountMinor, date, imageUri });
+    state.addTransaction({
+      subcategoryId,
+      name: name.trim(),
+      amountMinor,
+      date,
+      imageUri,
+      fuel: fuelPayment ? fuelForm.choice : undefined,
+      keepOthers: fuelPayment && month.keepOthers,
+    });
     closeModal();
   }
 
@@ -85,6 +100,9 @@ export default function AddOngoingTransaction() {
       />
 
       <DatePickerField label="Date" value={date} onChange={setDate} />
+
+      {fuelPayment ? <MonthPaymentChoice month={month} /> : null}
+      {fuelPayment ? <FuelChargeFields form={fuelForm} amountMinor={amountMinor} date={date} /> : null}
 
       {/* Nothing is saved until "Add entry", so a picked-then-replaced photo
           has no stored row pointing at it yet — deleting the old file on

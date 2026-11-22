@@ -13,7 +13,9 @@ import {
   withMaintenanceCheck,
 } from '~/features/fuel/services/maintenanceReminders';
 import { formatAmountInput, parseAmount } from '~/shared/lib/money';
-import { fuelEntryRepo } from '~/db/repositories';
+import { fuelEntryRepo, transactionRepo } from '~/db/repositories';
+import { stationIn } from '~/features/fuel/logic/fuelCharge';
+import { applyFuelChoice, fuelAmountOf, syncFuelNote } from '~/features/fuel/services/fuelCharges';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { useAppActions, useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
@@ -36,10 +38,12 @@ export default function FuelEntryScreen() {
   const router = useRouter();
   const vehicles = useAppSelector((s) => s.vehicles);
   const currency = useAppSelector((s) => s.currency);
-  const { refreshMiniAppData } = useAppActions();
-  const { vehicle: vehicleId, id: entryId } = useLocalSearchParams<{
+  const { refreshBoard, refreshMiniAppData } = useAppActions();
+  const { vehicle: vehicleId, id: entryId, txn: transactionId } = useLocalSearchParams<{
     vehicle?: string;
     id?: string;
+    /** The fuel payment this fill-up completes. */
+    txn?: string;
   }>();
 
   /*
@@ -50,17 +54,28 @@ export default function FuelEntryScreen() {
    * user is in the middle of replacing.
    */
   const existing = useMemo(
-    () => (entryId ? fuelEntryRepo.byId(entryId) : null),
-    [entryId],
+    () => (entryId ? fuelEntryRepo.byId(entryId) : transactionId ? fuelEntryRepo.byTransaction(transactionId) : null),
+    [entryId, transactionId],
   );
   const editing = existing !== null;
+  const payment = useMemo(() => {
+    if (existing || !transactionId) return null;
+    const row = transactionRepo.byId(transactionId);
+    return row ? { row, amountMinor: fuelAmountOf(row) } : null;
+  }, [existing, transactionId]);
+  // A payment with no vehicle yet makes the user choose: a guess would put the bike's fuel on the car.
+  const [chosenVehicleId, setChosenVehicleId] = useState<string | null>(
+    () => payment?.row.vehicleId ?? (vehicles.length === 1 ? vehicles[0].id : null),
+  );
 
   // When editing, the row's OWN vehicle wins over the query param — the entry
   // being corrected belongs where it was logged, not wherever the list was.
   const vehicle = useMemo(
     () =>
-      vehicles.find((v) => v.id === (existing?.vehicleId ?? vehicleId)) ?? vehicles[0],
-    [vehicles, vehicleId, existing],
+      payment
+        ? vehicles.find((v) => v.id === chosenVehicleId)
+        : (vehicles.find((v) => v.id === (existing?.vehicleId ?? vehicleId)) ?? vehicles[0]),
+    [vehicles, vehicleId, existing, payment, chosenVehicleId],
   );
 
   const [odometer, setOdometer] = useState(() =>
@@ -70,9 +85,13 @@ export default function FuelEntryScreen() {
   const [amount, setAmount] = useState(() =>
     existing?.totalMinor != null
       ? formatAmountInput(String(existing.totalMinor / 100))
-      : '',
+      : payment
+        ? formatAmountInput(String(payment.amountMinor / 100))
+        : '',
   );
-  const [station, setStation] = useState(existing?.station ?? '');
+  const [station, setStation] = useState(
+    existing?.station ?? (payment ? (stationIn(`${payment.row.name} ${payment.row.note ?? ''}`) ?? '') : ''),
+  );
   const [isFullTank, setIsFullTank] = useState(existing?.isFullTank ?? true);
   const [missedPrevious, setMissedPrevious] = useState(existing?.missedPrevious ?? false);
   const [imageUri, setImageUri] = useState<string | null>(existing?.imageUri ?? null);
@@ -81,7 +100,7 @@ export default function FuelEntryScreen() {
    * logged later from the slip, and every "km a day" and "due in ~8 weeks" is
    * worked out from these dates.
    */
-  const [filledAt, setFilledAt] = useState<Date>(() => existing?.filledAt ?? new Date());
+  const [filledAt, setFilledAt] = useState<Date>(() => existing?.filledAt ?? payment?.row.date ?? new Date());
 
   /** Fill only what the photo shows; leave what the user typed for the rest. */
   async function readPhoto(uri: string): Promise<ReadOutcome> {
@@ -166,9 +185,14 @@ export default function FuelEntryScreen() {
         // count does not reorder the log.
         fuelEntryRepo.update(existing.id, { ...fields, filledAt });
       } else {
-        fuelEntryRepo.create({ ...fields, filledAt });
+        fuelEntryRepo.create({ ...fields, filledAt, transactionId: payment?.row.id ?? null });
       }
     });
+    const paidBy = payment?.row.id ?? existing?.transactionId;
+    if (paidBy) {
+      applyFuelChoice(paidBy, { vehicleId: vehicle.id });
+      refreshBoard();
+    }
 
     refreshMiniAppData();
     router.back();
@@ -189,6 +213,11 @@ export default function FuelEntryScreen() {
           style: 'destructive',
           onPress: () => {
             fuelEntryRepo.remove(existing.id);
+            if (existing.transactionId) {
+              // The payment is back to waiting for its reading.
+              syncFuelNote(existing.transactionId);
+              refreshBoard();
+            }
             refreshMiniAppData();
             // The odometer may have just gone back down — the reminders move with it.
             void syncAllMaintenanceReminders(vehicles);
@@ -220,6 +249,15 @@ export default function FuelEntryScreen() {
         />
       }
     >
+      {payment ? (
+        <PillSelect
+          label="Which vehicle"
+          options={vehicles.map((v) => ({ key: v.id, label: v.name }))}
+          selectedKey={chosenVehicleId ?? ''}
+          onSelect={setChosenVehicleId}
+        />
+      ) : null}
+
       {/*
         The photo comes first: one shot of the pump, the receipt or the dash
         fills the fields below it (AI, when switched on). Without AI it is still
@@ -248,7 +286,7 @@ export default function FuelEntryScreen() {
         onChangeText={setOdometer}
         keyboardType="numeric"
         // The keyboard would cover the scan card; only jump to typing when AI is off.
-        autoFocus={!editing && aiFillBlocked() !== null}
+        autoFocus={!editing && !payment && aiFillBlocked() !== null}
         // Last reading, so the number to beat is in view while typing.
         placeholder={
           neighbours.before ? `Last: ${neighbours.before.odometer.toLocaleString()}` : 'e.g. 47310'

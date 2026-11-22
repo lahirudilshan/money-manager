@@ -5,7 +5,7 @@
  * (a new kind of data leaves the phone, a new AI use) asks everyone to read
  * and agree again, instead of quietly assuming the old "yes" covers it.
  */
-export const TERMS_VERSION = 9;
+export const TERMS_VERSION = 10;
 
 export const TERMS_SETTING = 'terms_accepted';
 
@@ -62,7 +62,7 @@ export const TERMS: TermsSection[] = [
       'A garage invoice or fill-up photo is sent only when AI is on and you attach one, to fill in the form, with your vehicle type and its maintenance list.',
       'Matching the maintenance schedule to your model sends only the make, model, year and engine you typed, with the maintenance list.',
       'A trip plan is made only when you ask, in the Trip planner. It sends the trip\'s place, dates, how many are going and how you like to travel, and the titles, captions, addresses and your notes of the links in the collections you add to it.',
-      'In Periods & best days, Ask AI sends only cycle numbers — lengths, days and test results — never a name or notes. Importing past periods sends the screenshot or notes you choose, only to read the dates; the screenshot is then deleted from the phone. Cycle lengths and predictions are worked out on your phone.',
+      'In Periods & best days, Ask AI sends only cycle numbers — lengths, days and test results — never a name or notes. Adding past periods with AI sends only the text you paste, to read the dates. It takes no images or files. Cycle lengths and predictions are worked out on your phone.',
       'Some questions are also searched on Google.',
       'It is free. Dayly never turns on billing.',
       'You can get your own free Gemini with your Google email.',

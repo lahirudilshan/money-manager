@@ -372,6 +372,11 @@ export default function SyncSettings() {
                       {result.pulled} received · {result.pushed} sent
                       {result.conflicts > 0 ? ` · ${result.conflicts} both had` : ''}
                     </Text>
+                    {result.heldBack?.length ? (
+                      <Text variant="caption" tone="secondary">
+                        {`${result.heldBack.length} old Drive ${result.heldBack.length === 1 ? 'record' : 'records'} not brought back, as they were removed from this phone. They are still in Drive.`}
+                      </Text>
+                    ) : null}
                   </View>
                 </Row>
               ) : (

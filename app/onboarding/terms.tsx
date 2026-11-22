@@ -24,19 +24,20 @@ import { Reveal, RevealProvider } from '~/features/tour/components/ScrollReveal'
 import { TOUR } from '~/features/tour/logic/featureTour';
 
 /** Height of the gradient hero, before the safe-area inset. */
-const HERO = 300;
+const HERO = 210;
 /** Room the pinned footer takes at the bottom of the window. */
 const FOOTER = 96;
 
 /**
  * The first screen anyone sees — one page that reads top to bottom:
  *
- *   1. what Dayly is (the hero),
- *   2. everything it does, each feature with a small example,
- *   3. five plain things to know (the terms),
+ *   1. what Dayly is (a short hero),
+ *   2. what it does — main features as one compact list, add-ons as chips,
+ *   3. the plain things to know (the terms; detail behind each row),
  *   4. one question: turn AI on or not — then "I agree".
  *
- * Everything is on the page; nothing hides in a carousel. Each block rises
+ * Kept short on purpose: only what someone needs before agreeing, about two
+ * screens of scrolling. Nothing hides in a carousel. Each block rises
  * into view as it scrolls in (see ScrollReveal), the hero drifts away with a
  * little parallax, and a compact title bar fades in once it is gone.
  *
@@ -72,19 +73,12 @@ export default function TermsScreen() {
       { scale: interpolate(scrollY.value, [-120, 0], [1.08, 1], Extrapolation.CLAMP) },
     ],
   }));
-  // Gentle loops: the icon floats, the light drifts, the arrow nudges down.
+  // Gentle loops: the icon floats, the light drifts.
   const loop = useSharedValue(0);
-  const nudge = useSharedValue(0);
   useEffect(() => {
     if (still) return;
     loop.value = withRepeat(withTiming(1, { duration: 2600, easing: Easing.inOut(Easing.sin) }), -1, true);
-    // One continuous sine glide down and back up — no jumps, no pauses.
-    nudge.value = withRepeat(
-      withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
-      -1,
-      true,
-    );
-  }, [still, loop, nudge]);
+  }, [still, loop]);
   const floatStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: interpolate(loop.value, [0, 1], [0, -6]) }],
   }));
@@ -93,13 +87,6 @@ export default function TermsScreen() {
       { translateX: interpolate(loop.value, [0, 1], [0, -14]) },
       { translateY: interpolate(loop.value, [0, 1], [0, 10]) },
     ],
-  }));
-  const bounceStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: interpolate(nudge.value, [0, 1], [-3, 4]) }],
-    opacity: interpolate(nudge.value, [0, 1], [1, 0.75]),
-  }));
-  const hintStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollY.value, [0, 90], [1, 0], Extrapolation.CLAMP),
   }));
   const barStyle = useAnimatedStyle(() => ({
     opacity: interpolate(scrollY.value, [HERO - 120, HERO - 40], [0, 1], Extrapolation.CLAMP),
@@ -130,12 +117,12 @@ export default function TermsScreen() {
               end={{ x: 1, y: 1 }}
               style={{
                 minHeight: heroTop,
-                paddingTop: insets.top + space.xxl,
+                paddingTop: insets.top + space.lg,
                 paddingHorizontal: space.xl,
-                paddingBottom: space.xxl,
+                paddingBottom: space.xl,
                 borderBottomLeftRadius: radius.xl,
                 borderBottomRightRadius: radius.xl,
-                gap: space.lg,
+                gap: space.md,
                 justifyContent: 'flex-end',
                 overflow: 'hidden',
               }}
@@ -184,9 +171,9 @@ export default function TermsScreen() {
               <Animated.View style={floatStyle}>
                 <View
                   style={{
-                    width: 92,
-                    height: 92,
-                    borderRadius: 30,
+                    width: 68,
+                    height: 68,
+                    borderRadius: 22,
                     alignItems: 'center',
                     justifyContent: 'center',
                     backgroundColor: 'rgba(255,255,255,0.18)',
@@ -195,10 +182,10 @@ export default function TermsScreen() {
                   <View
                     style={[
                       {
-                        width: 76,
-                        height: 76,
-                        borderRadius: 24,
-                        padding: 4,
+                        width: 56,
+                        height: 56,
+                        borderRadius: 18,
+                        padding: 3,
                         backgroundColor: '#FFFFFF',
                       },
                       shadow.lifted,
@@ -206,19 +193,19 @@ export default function TermsScreen() {
                   >
                     <Image
                       source={require('../../assets/icon.png')}
-                      style={{ width: 68, height: 68, borderRadius: 20 }}
+                      style={{ width: 50, height: 50, borderRadius: 15 }}
                     />
                   </View>
                 </View>
               </Animated.View>
               <View style={{ gap: space.xs }}>
-                <Text variant="hero" color="#FFFFFF">
+                <Text variant="display" color="#FFFFFF">
                   {existingUser ? 'What’s new' : 'Welcome to Dayly'}
                 </Text>
                 <Text variant="body" color="rgba(255,255,255,0.92)">
                   {existingUser
-                    ? `${newCount} new ${newCount === 1 ? 'feature' : 'features'}, and Dayly can now use AI — only if you want it.`
-                    : 'Your money and health in one calm app. Kept private on your phone.'}
+                    ? `${newCount} new ${newCount === 1 ? 'feature' : 'features'}. AI only if you want it.`
+                    : 'Your money and health in one calm app, private on your phone.'}
                 </Text>
               </View>
               <Row gap={space.sm} style={{ flexWrap: 'wrap' }}>
@@ -226,53 +213,20 @@ export default function TermsScreen() {
                 <HeroChip icon="sparkles-outline" text="AI if you want" />
                 <HeroChip icon="pricetag-outline" text="Free" />
               </Row>
-              <Animated.View style={[{ alignSelf: 'flex-start' }, hintStyle]}>
-                <Row
-                  gap={space.sm}
-                  style={{
-                    paddingLeft: space.md,
-                    paddingRight: 6,
-                    paddingVertical: 6,
-                    borderRadius: radius.pill,
-                    backgroundColor: 'rgba(255,255,255,0.18)',
-                    borderWidth: 1,
-                    borderColor: 'rgba(255,255,255,0.28)',
-                  }}
-                >
-                  <Text variant="caption" color="#FFFFFF" style={{ fontWeight: '700' }}>
-                    Scroll to see everything
-                  </Text>
-                  <View
-                    style={{
-                      width: 26,
-                      height: 26,
-                      borderRadius: 13,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      backgroundColor: '#FFFFFF',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <Animated.View style={bounceStyle}>
-                      <Ionicons name="arrow-down" size={15} color={colors.gradientStart} />
-                    </Animated.View>
-                  </View>
-                </Row>
-              </Animated.View>
             </LinearGradient>
           </Animated.View>
 
-          <View style={{ padding: space.lg, gap: space.xxl }}>
+          <View style={{ padding: space.lg, gap: space.xl }}>
             {/* 2. Everything Dayly does */}
             <FeatureList newFirst={existingUser} />
 
             {/* 3. The terms */}
             <View style={{ gap: space.sm }}>
               <Reveal>
-                <Label>FIVE THINGS TO KNOW</Label>
+                <Label>GOOD TO KNOW · TAP FOR DETAIL</Label>
               </Reveal>
               <Reveal>
-                <TermsContent />
+                <TermsContent compact />
               </Reveal>
             </View>
 
@@ -288,7 +242,7 @@ export default function TermsScreen() {
                     onPress={() => setAi('on')}
                     icon="sparkles"
                     title="Yes, use AI"
-                    body="Explain my lab reports in simple words"
+                    body="Only when I ask"
                     brand
                   />
                   <AiChoice
@@ -296,7 +250,7 @@ export default function TermsScreen() {
                     onPress={() => setAi('off')}
                     icon="eye-off-outline"
                     title="Keep AI off"
-                    body="Nothing is sent. The rest works the same"
+                    body="Nothing is sent"
                   />
                 </Row>
               </Reveal>
@@ -304,7 +258,7 @@ export default function TermsScreen() {
                 <Row gap={space.sm} style={{ alignItems: 'flex-start', paddingHorizontal: space.xs, marginTop: space.xs }}>
                   <Ionicons name="settings-outline" size={15} color={colors.inkSecondary} style={{ marginTop: 1 }} />
                   <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
-                    You can read this again, and turn AI on or off, any time in Settings.
+                    Change this any time in Settings.
                   </Text>
                 </Row>
               </Reveal>
@@ -398,7 +352,7 @@ function AiChoice({
   brand?: boolean;
 }) {
   const { colors, radius, space } = useTheme();
-  const tile = 44;
+  const tile = 36;
   return (
     <Pressable
       onPress={onPress}
@@ -406,8 +360,8 @@ function AiChoice({
       accessibilityState={{ selected }}
       style={({ pressed }) => ({
         flex: 1,
-        gap: space.sm,
-        padding: space.lg,
+        gap: space.xs,
+        padding: space.md,
         borderRadius: radius.lg,
         backgroundColor: selected ? colors.accentSoft : colors.surface,
         borderWidth: 2,
@@ -423,7 +377,7 @@ function AiChoice({
             end={{ x: 1, y: 1 }}
             style={{ width: tile, height: tile, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' }}
           >
-            <Ionicons name={icon} size={22} color="#FFFFFF" />
+            <Ionicons name={icon} size={18} color="#FFFFFF" />
           </LinearGradient>
         ) : (
           <View
@@ -436,7 +390,7 @@ function AiChoice({
               backgroundColor: colors.surfaceSunken,
             }}
           >
-            <Ionicons name={icon} size={22} color={colors.inkSecondary} />
+            <Ionicons name={icon} size={18} color={colors.inkSecondary} />
           </View>
         )}
         <Ionicons

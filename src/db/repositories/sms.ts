@@ -181,7 +181,8 @@ export const smsInboxRepo = {
    * Every confirmed message with the line the user filed it under.
    *
    * The line is recovered from what the confirmation wrote: a transaction
-   * carries the message as its note, a dated bill's month carries
+   * carries the message as its note
+   * (under a "Vehicle: …" line for fuel), and a dated bill's month carries
    * "From SMS: <message>". Messages whose record has since been deleted come
    * back with no line and are skipped by callers.
    */
@@ -189,7 +190,10 @@ export const smsInboxRepo = {
     return expoDb.getAllSync(
       `SELECT i.raw AS raw,
               COALESCE(
-                (SELECT t.subcategory_id FROM transactions t WHERE t.note = i.raw LIMIT 1),
+                (SELECT t.subcategory_id FROM transactions t
+                  WHERE t.note = i.raw
+                     OR (t.note LIKE 'Vehicle: %' AND substr(t.note, instr(t.note, char(10)) + 1) = i.raw)
+                  LIMIT 1),
                 (SELECT s.subcategory_id FROM subcategory_states s WHERE s.note = 'From SMS: ' || i.raw LIMIT 1)
               ) AS subcategoryId
          FROM sms_inbox i

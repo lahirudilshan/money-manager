@@ -4,7 +4,7 @@
  * The screens here are built around history — a timeline and a trend chart —
  * and both are blank or meaningless with one day's data. An empty record shows
  * "no readings yet" everywhere and reads as broken rather than as new, which is
- * the same problem `seedFuel` solves for the fuel app.
+ * so a labelled example is written.
  *
  * The sample is deliberately ONE person with a handful of records, so it is
  * obviously a demo and takes seconds to delete. Deleting that person cascades

@@ -9,7 +9,8 @@
  */
 
 import { DELETION_LOGGED_TABLES, expoDb, forgetDeletions } from '~/db/client';
-import { TOMBSTONE_TTL_MS } from '~/features/sync/logic/merge';
+import { NATURAL_KEYS } from '~/features/sync/logic/collisions';
+import { rowTime, TOMBSTONE_TTL_MS } from '~/features/sync/logic/merge';
 import { missingRows, onlyColumns } from './recoverRows';
 import {
   ALL_PARTS,
@@ -280,80 +281,69 @@ function normalise(value: unknown): string | number | null {
  * So this only ever writes. Deletions travel as tombstones (see `deletedAt` in
  * schema.ts), which arrive as ordinary rows with a date in them.
  *
- * Foreign keys stay ON, unlike a restore: the merged set is a superset of both
- * devices' rows, so a child's parent is either already present or arriving in
- * the same pass, and a genuine violation here means the merge produced
- * something wrong that should fail loudly rather than be forced in.
+ * Rows are updated IN PLACE, never `INSERT OR REPLACE`: a REPLACE is a delete
+ * and an insert, so rewriting one category cascaded through its lines and
+ * payments and logged every one of them as deleted.
+ *
+ * Foreign keys stay ON, checked at commit: an edit and a delete of related
+ * rows can arrive together, in an order no table list gets right. What still
+ * points at nothing afterwards (a payment added on a line the other phone
+ * deleted) follows that reference's own ON DELETE rule, rather than failing
+ * the sync on every later attempt.
  */
 export function applyMerged(
   tables: Readonly<Record<string, Record<string, unknown>[]>>,
 ): RestoreResult {
   const written: Record<string, number> = {};
   const skipped: string[] = [];
-  const deletions: { table: string; id: string }[] = [];
 
   try {
     expoDb.execSync('BEGIN TRANSACTION;');
+    expoDb.execSync('PRAGMA defer_foreign_keys = ON;');
+    // Orphans already here (a setup-only restore leaves some) are not this merge's to delete.
+    const orphansBefore = new Set(violations().map(violationKey));
 
     /*
      * Dependency order, reusing the snapshot's own list.
      *
-     * A merged set arrives as an unordered object, and inserting a transaction
-     * before the subcategory it points at fails the foreign key. Tables the
-     * list does not name are written afterwards, so a newer device's unknown
-     * table is still stored rather than dropped.
+     * Tables the list does not name are written afterwards, so a newer
+     * device's table is still stored rather than dropped.
      */
-    const ordered = [
-      ...SNAPSHOT_TABLES.filter((table) => table in tables),
-      ...Object.keys(tables).filter(
-        (table) => !(SNAPSHOT_TABLES as readonly string[]).includes(table),
-      ),
-    ];
+    const ordered: string[] = [];
+    for (const table of [
+      ...SNAPSHOT_TABLES.filter((name) => name in tables),
+      ...Object.keys(tables).filter((name) => !(SNAPSHOT_TABLES as readonly string[]).includes(name)),
+    ]) {
+      if (!tables[table]?.length) continue;
+      if (tableExists(table)) ordered.push(table);
+      else skipped.push(table);
+    }
+
+    /*
+     * A tombstone that won the merge is a DELETE, not a row to store.
+     * Stored, it showed again: most repositories read without a
+     * `deleted_at` filter.
+     */
+    const deletions = ordered.flatMap((table) =>
+      tables[table]
+        .filter((row) => row.deleted_at != null && typeof row.id === 'string')
+        .map((row) => ({ table, id: row.id as string, at: rowTime(row) })),
+    );
+    const remove = ({ table, id }: { table: string; id: string }) =>
+      expoDb.runSync(`DELETE FROM ${table} WHERE id = ?`, [id]);
+
+    // The losing copy of a one-per-month row goes first, or the winner cannot be written.
+    for (const deletion of deletions) if (deletion.table in NATURAL_KEYS) remove(deletion);
 
     for (const table of ordered) {
-      const rows = tables[table];
-      if (!rows || rows.length === 0) continue;
-
-      if (!tableExists(table)) {
-        skipped.push(table);
-        continue;
-      }
-
-      const liveColumns = new Set(
-        (expoDb.getAllSync(`PRAGMA table_info(${table})`) as { name: string }[]).map((c) => c.name),
-      );
-
-      let count = 0;
-      for (const row of rows) {
-        /*
-         * A tombstone that won the merge is a DELETE, not a row to store.
-         * Stored, it showed again: most repositories read without a
-         * `deleted_at` filter. Deleted after every insert (below), in reverse
-         * dependency order, so a child goes before its parent.
-         */
-        if (row.deleted_at != null && typeof row.id === 'string') {
-          deletions.push({ table, id: row.id });
-          continue;
-        }
-        const columns = Object.keys(row).filter((column) => liveColumns.has(column));
-        if (columns.length === 0) continue;
-
-        const placeholders = columns.map(() => '?').join(', ');
-        const values = columns.map((column) => normalise(migrateValue(table, column, row[column])));
-
-        expoDb.runSync(
-          `INSERT OR REPLACE INTO ${table} (${quoteColumns(columns)}) VALUES (${placeholders})`,
-          values,
-        );
-        count += 1;
-      }
-
-      written[table] = count;
+      written[table] = upsertRows(table, tables[table].filter((row) => row.deleted_at == null));
     }
 
-    for (const { table, id } of deletions.reverse()) {
-      expoDb.runSync(`DELETE FROM ${table} WHERE id = ?`, [id]);
-    }
+    // Children first, and only now: a row moved to another parent has moved by this point.
+    for (const deletion of [...deletions].reverse()) if (!(deletion.table in NATURAL_KEYS)) remove(deletion);
+
+    repairOrphans(orphansBefore);
+    settleDeletionLog(ordered, deletions);
 
     expoDb.execSync('COMMIT;');
     return { ok: true, written, skipped };
@@ -364,6 +354,97 @@ export function applyMerged(
       // The failure was opening the transaction; there is nothing to roll back.
     }
     return { ok: false, written: {}, skipped, error: String(error) };
+  }
+}
+
+/** Insert, or update the row already there. A column the row lacks keeps its local value. */
+function upsertRows(table: string, rows: readonly Record<string, unknown>[]): number {
+  const info = expoDb.getAllSync(`PRAGMA table_info(${table})`) as {
+    name: string;
+    notnull: number;
+    dflt_value: string | null;
+    pk: number;
+  }[];
+  const byName = new Map(info.map((column) => [column.name, column]));
+  const key = info.filter((column) => column.pk > 0).map((column) => column.name);
+  if (key.length === 0) return 0;
+
+  let count = 0;
+  for (const row of rows) {
+    if (key.some((column) => row[column] == null)) continue;
+    const columns: string[] = [];
+    const values: (string | number | null)[] = [];
+    for (const [name, raw] of Object.entries(row)) {
+      const column = byName.get(name);
+      if (!column) continue;
+      const value = normalise(migrateValue(table, name, raw));
+      // An older build's null in a column that now has a default takes the default.
+      if (value === null && column.notnull && column.dflt_value !== null) continue;
+      columns.push(name);
+      values.push(value);
+    }
+    const changed = columns.filter((column) => !key.includes(column));
+    const update = changed.length
+      ? `DO UPDATE SET ${changed.map((column) => `${quoteColumns([column])} = excluded.${quoteColumns([column])}`).join(', ')}`
+      : 'DO NOTHING';
+    expoDb.runSync(
+      `INSERT INTO ${table} (${quoteColumns(columns)}) VALUES (${columns.map(() => '?').join(', ')}) ` +
+        `ON CONFLICT (${quoteColumns(key)}) ${update}`,
+      values,
+    );
+    count += 1;
+  }
+  return count;
+}
+
+interface Violation {
+  table: string;
+  rowid: number;
+  fkid: number;
+}
+
+function violations(): Violation[] {
+  return expoDb.getAllSync('PRAGMA foreign_key_check') as Violation[];
+}
+
+function violationKey(v: Violation): string {
+  return `${v.table}:${v.rowid}:${v.fkid}`;
+}
+
+/** Settle what the merge left pointing at nothing, by each reference's ON DELETE rule. */
+function repairOrphans(before: ReadonlySet<string>): void {
+  // One pass a level: removing a line can orphan its payments, then their parts.
+  for (let pass = 0; pass < 10; pass++) {
+    const fresh = violations().filter((v) => !before.has(violationKey(v)));
+    if (fresh.length === 0) return;
+    for (const { table, rowid, fkid } of fresh) {
+      const reference = (
+        expoDb.getAllSync(`PRAGMA foreign_key_list(${table})`) as { id: number; from: string; on_delete: string }[]
+      ).find((fk) => fk.id === fkid);
+      if (!reference) continue;
+      if (reference.on_delete === 'CASCADE') {
+        expoDb.runSync(`DELETE FROM ${table} WHERE rowid = ?`, [rowid]);
+      } else {
+        expoDb.runSync(`UPDATE ${table} SET ${quoteColumns([reference.from])} = NULL WHERE rowid = ?`, [rowid]);
+      }
+    }
+  }
+}
+
+/**
+ * A delete from the other phone keeps the time it was made, or it would beat
+ * an edit made after it; and a row that is live again is no longer deleted.
+ */
+function settleDeletionLog(tables: readonly string[], deletions: readonly { table: string; id: string; at: number }[]): void {
+  if (!tableExists('sync_deletions')) return;
+  for (const { table, id, at } of deletions) {
+    if (at > 0) {
+      expoDb.runSync('UPDATE sync_deletions SET deleted_at = ? WHERE table_name = ? AND row_id = ?', [at, table, id]);
+    }
+  }
+  for (const table of tables) {
+    if (!(DELETION_LOGGED_TABLES as readonly string[]).includes(table)) continue;
+    expoDb.runSync(`DELETE FROM sync_deletions WHERE table_name = ? AND row_id IN (SELECT id FROM ${table})`, [table]);
   }
 }
 

@@ -188,7 +188,7 @@ const VOCABULARY: [SpendCategory, RegExp[]][] = [
     /\bfood\s*delivery\b/i, /\boutside\s*food\b/i, /\bmeal\b/i, /\bbuffet\b/i, /\bcanteen\b/i,
     /\bhotel\s*food\b/i, /\bshort\s*eats?\b/i, /\bfast\s*food\b/i,
   ]],
-  ['fuel', [/\bfuel\b/i, /\bpetrol\b/i, /\bdiesel\b/i, /\bfilling\s*station\b/i, /\bgas\s*station\b/i]],
+  ['fuel', [/\bfuel\b/i, /\bfuel\s*(?:mart|station)\b/i, /\bpetrol\b/i, /\bdiesel\b/i, /\bfilling\s*station\b/i, /\bgas\s*station\b/i]],
   ['transport', [/\btaxi\b/i, /\buber\b/i, /\bpickme\b/i, /\brailway\b/i, /\bbus\b/i, /\bparking\b/i, /\btoll\b/i]],
   ['clothing', [/\bfashion\b/i, /\bapparel\b/i, /\bclothing\b/i, /\bgarment/i, /\bshoes?\b/i, /\btextile/i]],
   ['education', [/\bschool\b/i, /\btuition\b/i, /\beducation\b/i, /\bclasses\b/i, /\bcourse\b/i]],

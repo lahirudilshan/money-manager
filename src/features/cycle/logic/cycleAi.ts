@@ -7,7 +7,8 @@
  * field that could carry new ones.
  */
 
-import { bestDays, cautionDays, type CycleModel, type Goal } from './cycle';
+import { bestDays, cautionDays, fertileDays, type CycleModel, type Goal } from './cycle';
+import { dayKind, KIND_WORD } from './guide';
 
 export interface CycleInsight {
   headline: string;
@@ -30,10 +31,10 @@ export const CYCLE_AI_SCHEMA = {
 
 export const CYCLE_AI_SYSTEM = [
   'You explain a menstrual-cycle forecast to a couple, kindly and briefly, at a 12-year-old reading level.',
-  'The dates were already computed from Wilcox 1995 conception probabilities and the logged cycles. Do not invent other dates or change them; explain them.',
+  'The dates were already computed from published fertility research and the logged cycles. Do not invent other dates or change them; explain them.',
   'Never call any day "safe". Calendar methods are not birth control: when the goal is avoiding pregnancy, say protection is the sure way.',
   'When trying to conceive: sex every 1–2 days in the fertile window, or every 2–3 days all cycle, folic acid 400 mcg daily; see a doctor after 12 months of trying (6 if 35 or older).',
-  'Flag for a doctor: cycles under 21 or over 35 days, cycle lengths varying by more than 9 days, a period over 7 days, or a period late by 7+ days when pregnancy is possible.',
+  'Flag for a doctor: cycles under 21 or over 35 days, cycle lengths varying by more than 7 days, a period over 7 days, or a period late by 7+ days. A home pregnancy test is reliable from the first day of a missed period, or 21 days after sex if the date is not known.',
   'No emoji, no exclamation marks. Not medical advice.',
 ].join('\n');
 
@@ -41,14 +42,15 @@ export function cycleAiPrompt(model: CycleModel, goal: Goal, today: string): str
   const s = model.stats;
   const t = model.today;
   const best = bestDays(model, today);
-  const care = cautionDays(model, today);
+  const care = model.calendar.days && model.lateBy === 0 ? cautionDays(model, today) : null;
+  const fertile = fertileDays(model, today);
   return [
     `Goal: ${goal === 'conceive' ? 'trying to conceive' : goal === 'avoid' ? 'avoiding pregnancy' : 'just tracking'}.`,
     `Logged cycle lengths (days, oldest first): ${s.lengths.length ? s.lengths.join(', ') : 'none yet — using a typical length'}.`,
     `Cycle length used: ${s.estimate} days. Period length: ${s.periodLength} days. Regular: ${s.regular === null ? 'not enough data' : s.regular ? 'yes' : 'no'}.`,
-    `Today: cycle day ${t.cycleDay ?? 'unknown'}, ${Math.round(t.chance * 100)}% chance from intercourse today.`,
+    `Today: cycle day ${t.cycleDay ?? 'unknown'}, shown as "${KIND_WORD[dayKind(model, goal, t)]}".`,
     model.lateBy > 0 ? `The period is ${model.lateBy} days late.` : `Next period expected ${model.nextPeriod ?? 'unknown'}.`,
-    `Today is ${today}. Best days ahead: ${best ? `${best.from} to ${best.to}` : 'none found'}. Wider fertile window ahead: ${care ? `${care.from} to ${care.to}` : 'none found'}.`,
+    `Today is ${today}. Fertile days ahead: ${fertile ? `${fertile.from} to ${fertile.to}` : 'none found'}. Best days ahead: ${best ? `${best.from} to ${best.to}` : 'none found'}. For avoiding pregnancy: ${care ? `protection from ${care.from} to ${care.to}, other days lower but not zero` : 'protection every day, no day can be ruled out'}.`,
     `Ovulation estimate rests on: ${model.current?.source ?? 'nothing yet'}${model.current?.source === 'lh' ? ' (a positive LH test)' : ''}.`,
     'Explain what this means for the goal and give tips.',
   ].join('\n');

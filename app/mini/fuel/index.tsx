@@ -5,6 +5,7 @@ import { Image, Pressable, ScrollView, View } from 'react-native';
 import { Divider, Empty, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { Screen } from '~/shared/components/Screen';
 import { fuelStats, litresPer100, tankWindows, type FuelFill } from '~/features/fuel/logic/fuel';
+import { FuelToComplete } from '~/features/fuel/components/FuelToComplete';
 import { countdown, describeDueShort } from '~/features/fuel/logic/maintenance';
 import { vehicleMaintenancePlan } from '~/features/fuel/services/maintenanceReminders';
 import { formatMoney } from '~/shared/lib/money';
@@ -102,6 +103,7 @@ export default function FuelHome() {
   if (vehicles.length === 0) {
     return (
       <Screen title="Fuel & vehicles" onBack={() => router.back()}>
+        <FuelToComplete />
         <Empty
           icon="car-sport-outline"
           title="No vehicles yet"
@@ -169,6 +171,8 @@ export default function FuelHome() {
           })}
         </ScrollView>
       ) : null}
+
+      <FuelToComplete />
 
       {/*
         The headline: what this tank actually did.

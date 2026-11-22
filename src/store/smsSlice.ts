@@ -79,6 +79,9 @@ import {
   SETTINGS_KEYS,
 } from '~/db/repositories';
 import type { AppState } from '~/store/useAppStore';
+import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
+import { applyFuelChoice } from '~/features/fuel/services/fuelCharges';
+import { parseEnabled } from '~/shared/lib/miniApps';
 import {
   billAccumulatesPerHouse,
   fileUnderHouseLine,
@@ -1567,6 +1570,14 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       }
     }
 
+    /*
+     * A fuel payment is an entry while Fuel & vehicles is on: the month's
+     * single figure has no row a vehicle or a fill-up could point at.
+     */
+    const fuelOn = !reversed && parseEnabled(get().miniApps).has('fuel');
+    const fuel = fuelOn ? overrides?.fuel : undefined;
+    let entryId: string | null = null;
+
     if (splits) {
       const created = transactionRepo.create({
         subcategoryId: splits[0].subcategoryId,
@@ -1583,6 +1594,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         cardLeg,
       });
 
+      entryId = created.id;
       transactionSplitRepo.replace(
         created.id,
         splits.map((part) => ({
@@ -1608,6 +1620,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
          */
         transactionRepo.bySubcategoryPeriod(target.id, occurredPeriod).length > 0 ||
         target.frequency === 'ongoing' ||
+        fuel !== undefined ||
+        (fuelOn && isFuelLine(target)) ||
         /*
          * A house-scoped bill on a multi-house board accumulates too.
          *
@@ -1621,7 +1635,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     ) {
       // An accumulating line records individual entries, so a confirmed SMS
       // becomes one transaction rather than the month's single "actual".
-      transactionRepo.create({
+      entryId = transactionRepo.create({
         subcategoryId,
         period: occurredPeriod,
         // The user's own words win over the bank's merchant string, which is
@@ -1634,7 +1648,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         houseId: overrides?.houseId ?? null,
         cardId: paymentCardId,
         cardLeg,
-      });
+      }).id;
     } else {
       /*
        * `occurredPeriod`, not the browsed `period`.
@@ -1652,6 +1666,11 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         note: overrides?.note ?? `From SMS: ${draft.parsed.raw}`,
         houseId: overrides?.houseId ?? null,
       });
+    }
+
+    if (fuel && entryId) {
+      applyFuelChoice(entryId, fuel);
+      get().refreshMiniAppData();
     }
 
     // Learn from the resolution. Whether the user accepted our guess or picked

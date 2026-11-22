@@ -12,7 +12,7 @@ describe('feature tour', () => {
   it('keeps every slide short enough to read at a glance', () => {
     for (const slide of TOUR) {
       expect(slide.title.length, slide.key).toBeLessThanOrEqual(24);
-      expect(slide.line.length, slide.key).toBeLessThanOrEqual(70);
+      expect(slide.line.length, slide.key).toBeLessThanOrEqual(45);
       expect(slide.example.length, slide.key).toBeLessThanOrEqual(45);
     }
   });
