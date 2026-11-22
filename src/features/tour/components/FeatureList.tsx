@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
 import { View } from 'react-native';
-import { Divider, Label, Row, Surface, Text } from '~/shared/components/ui';
+import { Divider, Glyph, Label, Row, Surface, Text } from '~/shared/components/ui';
+import type { ThemeColors } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { TOUR, type TourSlide } from '~/features/tour/logic/featureTour';
 import { Reveal } from './ScrollReveal';
@@ -56,32 +56,12 @@ export function FeatureList({ newFirst = false }: { newFirst?: boolean }) {
   );
 }
 
+/** The app's usual tinted tile; the sparkle alone marks AI. */
 function Tile({ slide, size }: { slide: TourSlide; size: number }) {
-  const { colors, radius } = useTheme();
-  const icon = slide.icon as keyof typeof Ionicons.glyphMap;
-  const glyph = Math.round(size * 0.5);
-  return slide.ai ? (
-    <LinearGradient
-      colors={[colors.gradientStart, colors.gradientEnd]}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 1 }}
-      style={{ width: size, height: size, borderRadius: size > 30 ? radius.md : radius.sm, alignItems: 'center', justifyContent: 'center' }}
-    >
-      <Ionicons name={icon} size={glyph} color="#FFFFFF" />
-    </LinearGradient>
-  ) : (
-    <View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size > 30 ? radius.md : radius.sm,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: `${slide.color}22`,
-      }}
-    >
-      <Ionicons name={icon} size={glyph} color={slide.color} />
-    </View>
+  const { colors } = useTheme();
+  const color = colors[slide.color as keyof ThemeColors] ?? slide.color;
+  return (
+    <Glyph icon={slide.icon as keyof typeof Ionicons.glyphMap} color={color} size={size} />
   );
 }
 

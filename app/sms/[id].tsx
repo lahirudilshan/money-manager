@@ -606,6 +606,27 @@ export default function SmsDraftModal() {
     closeModal();
   };
 
+  /*
+   * The hint had no home on the board. Rather than leave the user to back out,
+   * build the line by hand and lose the draft, offer the onboarding-catalog line
+   * this hint maps to — one tap creates it, logs the message against it, and
+   * teaches the merchant rule.
+   *
+   * That tap closes the sheet, so on a fuel message it sits below the vehicle
+   * question: above it, the payment would be saved before the question was seen.
+   */
+  const createBelowVehicle = askVehicle && hint === 'fuel';
+  const createOffer = createTarget ? (
+    <CreateLineOption
+      disabled={fuelBlocked}
+      categoryName={createTarget.category.name}
+      lineName={createTarget.subcategory.name}
+      icon={createTarget.subcategory.icon}
+      existingGroup={createTargetGroupExists}
+      onPress={createAndLog}
+    />
+  ) : null;
+
   return (
     <BottomSheet
       visible
@@ -813,8 +834,6 @@ export default function SmsDraftModal() {
           />
         ) : null}
 
-        {askVehicle ? <FuelChargeFields form={fuelForm} amountMinor={fuelAmountMinor} date={date} /> : null}
-
         {/*
           SPLIT THIS PAYMENT.
 
@@ -930,22 +949,7 @@ export default function SmsDraftModal() {
             </Text>
           ) : null}
 
-          {/*
-            The hint had no home on the board. Rather than leave the user to
-            back out, build the line by hand and lose the draft, offer the
-            onboarding-catalog line this hint maps to — one tap creates it,
-            logs the message against it, and teaches the merchant rule.
-          */}
-          {createTarget ? (
-            <CreateLineOption
-              disabled={fuelBlocked}
-              categoryName={createTarget.category.name}
-              lineName={createTarget.subcategory.name}
-              icon={createTarget.subcategory.icon}
-              existingGroup={createTargetGroupExists}
-              onPress={createAndLog}
-            />
-          ) : null}
+          {createBelowVehicle ? null : createOffer}
 
           {destinations.length === 0 ? (
             /*
@@ -996,6 +1000,12 @@ export default function SmsDraftModal() {
           )}
         </View>
         ) : null}
+
+        {/* Follows the category, split or picker: which vehicle depends on what
+            the payment was filed as. */}
+        {askVehicle ? <FuelChargeFields form={fuelForm} amountMinor={fuelAmountMinor} date={date} /> : null}
+
+        {picking && createBelowVehicle ? createOffer : null}
 
         {/* Which property this bill was for. Renders nothing unless the user
             keeps more than one house AND this line is house-scoped, so the

@@ -14,7 +14,7 @@ import Animated, {
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
-import { GradientButton, Label, Row, Text } from '~/shared/components/ui';
+import { Glyph, GradientButton, Label, Row, Text } from '~/shared/components/ui';
 import { setAiEnabled } from '~/features/health/services/aiSettings';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { TermsContent } from '~/features/terms/components/TermsContent';
@@ -241,14 +241,15 @@ export default function TermsScreen() {
                     selected={ai === 'on'}
                     onPress={() => setAi('on')}
                     icon="sparkles"
+                    color={colors.accent}
                     title="Yes, use AI"
                     body="Only when I ask"
-                    brand
                   />
                   <AiChoice
                     selected={ai === 'off'}
                     onPress={() => setAi('off')}
                     icon="eye-off-outline"
+                    color={colors.inkSecondary}
                     title="Keep AI off"
                     body="Nothing is sent"
                   />
@@ -340,19 +341,18 @@ function AiChoice({
   selected,
   onPress,
   icon,
+  color,
   title,
   body,
-  brand = false,
 }: {
   selected: boolean;
   onPress: () => void;
   icon: keyof typeof Ionicons.glyphMap;
+  color: string;
   title: string;
   body: string;
-  brand?: boolean;
 }) {
   const { colors, radius, space } = useTheme();
-  const tile = 36;
   return (
     <Pressable
       onPress={onPress}
@@ -370,29 +370,7 @@ function AiChoice({
       })}
     >
       <Row style={{ alignItems: 'flex-start', justifyContent: 'space-between' }}>
-        {brand ? (
-          <LinearGradient
-            colors={[colors.gradientStart, colors.gradientEnd]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={{ width: tile, height: tile, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' }}
-          >
-            <Ionicons name={icon} size={18} color="#FFFFFF" />
-          </LinearGradient>
-        ) : (
-          <View
-            style={{
-              width: tile,
-              height: tile,
-              borderRadius: radius.md,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: colors.surfaceSunken,
-            }}
-          >
-            <Ionicons name={icon} size={18} color={colors.inkSecondary} />
-          </View>
-        )}
+        <Glyph icon={icon} color={color} size={36} />
         <Ionicons
           name={selected ? 'checkmark-circle' : 'ellipse-outline'}
           size={24}

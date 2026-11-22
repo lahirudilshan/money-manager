@@ -1,8 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import React, { useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { Divider, Row, Surface, Text } from '~/shared/components/ui';
+import { Divider, Glyph, Row, Surface, Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { TERMS, type TermsSection } from '~/features/terms/logic/terms';
 
@@ -29,18 +28,13 @@ export function TermsContent({ compact = false }: { compact?: boolean }) {
  * the whole sentence and the detail open on tap.
  */
 function TermRow({ section, compact }: { section: TermsSection; compact: boolean }) {
-  const { colors, radius, space } = useTheme();
+  const { colors, space } = useTheme();
   const [open, setOpen] = useState(false);
-  const ai = section.key === 'ai';
   const icon = section.icon as keyof typeof Ionicons.glyphMap;
   const tile = compact ? 34 : 42;
-  // One colour family per point, so the list scans as five different things.
-  const tone = {
-    data: { fg: colors.accent, bg: colors.accentSoft },
-    advice: { fg: colors.pending, bg: colors.pendingSoft },
-    care: { fg: colors.completed, bg: colors.completedSoft },
-    use: { fg: colors.inkSecondary, bg: colors.surfaceSunken },
-  }[section.key] ?? { fg: colors.accent, bg: colors.accentSoft };
+  // The colours Settings gives the same subjects.
+  const color =
+    { advice: colors.pending, care: colors.completed, use: colors.inkSecondary }[section.key] ?? colors.accent;
 
   return (
     <Pressable
@@ -54,29 +48,7 @@ function TermRow({ section, compact }: { section: TermsSection; compact: boolean
         backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
       })}
     >
-      {ai ? (
-        <LinearGradient
-          colors={[colors.gradientStart, colors.gradientEnd]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ width: tile, height: tile, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' }}
-        >
-          <Ionicons name={icon} size={compact ? 17 : 20} color="#FFFFFF" />
-        </LinearGradient>
-      ) : (
-        <View
-          style={{
-            width: tile,
-            height: tile,
-            borderRadius: radius.md,
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: tone.bg,
-          }}
-        >
-          <Ionicons name={icon} size={compact ? 17 : 20} color={tone.fg} />
-        </View>
-      )}
+      <Glyph icon={icon} color={color} size={tile} />
       <View style={{ flex: 1, gap: 2 }}>
         <Text variant="bodyStrong">{section.title}</Text>
         <Text variant={compact ? 'caption' : 'small'} tone="secondary" numberOfLines={compact && !open ? 1 : undefined}>
@@ -89,7 +61,7 @@ function TermRow({ section, compact }: { section: TermsSection; compact: boolean
                 <Ionicons
                   name="checkmark"
                   size={14}
-                  color={ai ? colors.gradientStart : tone.fg}
+                  color={color}
                   style={{ marginTop: 2 }}
                 />
                 <Text variant="small" style={{ flex: 1 }}>
