@@ -13,7 +13,7 @@ export const FUEL_PHOTO_FORM = {
     { min: 1, max: 2_000_000 },
   ),
   litres: field.number('Litres of fuel pumped, from the pump display or receipt.', { min: 0.1, max: 500 }),
-  total: field.number('The amount paid for the fuel, from the pump display or receipt.', { min: 0 }),
+  total: field.number('The total paid for this fill, from the pump display or receipt. Not a price per litre or a price board: null when only those show.', { min: 0 }),
   station: field.choice(
     'The fuel company, from the receipt header or the pump branding.',
     FUEL_STATIONS.map((s) => s.name),

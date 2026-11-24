@@ -397,6 +397,9 @@ CREATE TABLE IF NOT EXISTS category_states (
     total_minor INTEGER,
     transaction_id TEXT REFERENCES transactions(id) ON DELETE SET NULL,
     station TEXT,
+    topped_up INTEGER,
+    top_up_litres REAL,
+    odometer_reset INTEGER,
     note TEXT,
     image_uri TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
@@ -1591,7 +1594,13 @@ function ensureAdditiveColumns(): void {
   const hasFuelEntries = expoDb.getFirstSync(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='fuel_entries'`,
   );
-  if (hasFuelEntries) ensureColumn('fuel_entries', 'image_uri', 'image_uri TEXT');
+  if (hasFuelEntries) {
+    ensureColumn('fuel_entries', 'image_uri', 'image_uri TEXT');
+    // How full "full" was — see `fuelEntries` in schema.ts.
+    ensureColumn('fuel_entries', 'topped_up', 'topped_up INTEGER');
+    ensureColumn('fuel_entries', 'top_up_litres', 'top_up_litres REAL');
+    ensureColumn('fuel_entries', 'odometer_reset', 'odometer_reset INTEGER');
+  }
 
   const hasSubcategoryStates = expoDb.getFirstSync(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='subcategory_states'`,

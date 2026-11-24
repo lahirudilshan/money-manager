@@ -9,7 +9,7 @@ import { dayTitle } from '~/features/cycle/components/CycleCalendar';
 import { ChipSet, KindDot, PinkButton, SoftButton } from '~/features/cycle/components/CycleParts';
 import { useCyclePalette } from '~/features/cycle/components/cycleVisual';
 import { buildCycleModel, dayNumber, daysBetween, MAX_PERIOD_DAYS, SAME_PERIOD_DAYS, toIso, type Goal } from '~/features/cycle/logic/cycle';
-import { dayKind, dayMark, dayMeaning, KIND_WORD } from '~/features/cycle/logic/guide';
+import { dayMark, dayMeaning, dayWord, shownKind } from '~/features/cycle/logic/guide';
 import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
 
 const LH = [
@@ -84,7 +84,7 @@ export default function CycleDay() {
   if (!profile || !model) return null;
   const goal = profile.goal as Goal;
   const info = model.info(day);
-  const kind = dayKind(model, goal, info);
+  const kind = shownKind(model, goal, info);
   const future = dayNumber(day) > dayNumber(today);
   const { hero: wash, protect: careWash } = palette;
 
@@ -141,7 +141,7 @@ export default function CycleDay() {
         <KindDot kind={kind} goal={goal} mark={dayMark(model, goal, info)} size={46} />
         <View style={{ flex: 1, gap: 2 }}>
           <Text variant="heading" color={palette.accent}>
-            {KIND_WORD[kind]}
+            {dayWord(model, goal, info)}
           </Text>
           <Text variant="small">{dayMeaning(model, goal, info)}</Text>
         </View>

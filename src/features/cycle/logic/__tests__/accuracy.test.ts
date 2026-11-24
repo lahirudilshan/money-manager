@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addDays, bestDays, buildCycleModel, dayNumber, fertileDays, ongoingPeriod, type Goal } from '../cycle';
-import { comingUp, dayKind, dayMark, dayMeaning, headline, legendKinds, nextStep } from '../guide';
+import { comingUp, dayKind, dayMark, dayMeaning, dayWord, headline, kindWord, legendKinds, nextStep, shownKind } from '../guide';
 import { checkPeriod } from '../periodEntry';
 import { cycleReminders } from '../reminders';
 
@@ -166,8 +166,8 @@ describe('icons follow the goal', () => {
   const model = on(start, regular);
   const at = (cycleDay: number) => model.info(addDays(start, cycleDay - 1));
 
-  it('avoiding: a lock to protect, an outlined heart only on a lower-chance day', () => {
-    expect(dayMark(model, 'avoid', at(13))).toBe('lock');
+  it('avoiding: a shield to protect, an outlined heart only on a lower-chance day', () => {
+    expect(dayMark(model, 'avoid', at(13))).toBe('shield');
     expect(dayMark(model, 'avoid', at(26))).toBe('heartOutline');
     expect(dayMark(model, 'avoid', at(2))).toBe('drop');
   });
@@ -180,16 +180,55 @@ describe('icons follow the goal', () => {
     }
   });
 
-  it('avoiding: late, and the days after it, are locked', () => {
+  it('avoiding: late, and the days after it, get a shield', () => {
     const late = on('2026-12-05');
-    for (const day of ['2026-12-05', '2026-12-20']) expect(dayMark(late, 'avoid', late.info(day))).toBe('lock');
+    for (const day of ['2026-12-05', '2026-12-20']) expect(dayMark(late, 'avoid', late.info(day))).toBe('shield');
   });
 
-  it('avoiding never shows the filled heart, and every caution day after bleeding is locked', () => {
+  it('avoiding never shows the filled heart, and every caution day after bleeding gets a shield', () => {
     for (let d = 1; d <= 28; d++) {
       const mark = dayMark(model, 'avoid', at(d));
       expect(mark).not.toBe('heart');
-      if (d > 5 && at(d).caution) expect(mark).toMatch(/lock/);
+      // Egg release is the one flower, and asks for protection in words.
+      if (at(d).ovulation) expect(dayWord(model, 'avoid', at(d))).toMatch(/use protection/);
+      else if (d > 5 && at(d).caution) expect(mark).toMatch(/shield/);
+    }
+  });
+
+  it('egg release has a flower for every goal, and it is the only flower', () => {
+    for (const goal of ['avoid', 'conceive', 'track'] as Goal[]) {
+      for (let d = 1; d <= 28; d++) {
+        const flower = dayMark(model, goal, at(d)) === 'flower';
+        expect(shownKind(model, goal, at(d)) === 'ovulation').toBe(flower);
+        expect(flower, `${goal} day ${d}`).toBe(d === 15);
+      }
+      expect(legendKinds(model, goal)).toContain('ovulation');
+      expect(comingUp(model, goal, start).find((u) => u.kind === 'ovulation')?.from).toBe(addDays(start, 14));
+    }
+  });
+
+  it('avoiding: the flower stands alone, and still asks for protection', () => {
+    expect(dayKind(model, 'avoid', at(15))).toBe('care');
+    expect(kindWord('ovulation', 'avoid')).toMatch(/use protection/);
+    expect(headline(on(addDays(start, 14), regular), 'avoid', addDays(start, 14)).title).toBe('Use protection');
+    expect(dayMeaning(model, 'avoid', at(15))).toMatch(/Use protection.*egg/);
+    expect(comingUp(model, 'avoid', start).find((u) => u.kind === 'ovulation')?.note).toMatch(/Protect before and after/);
+  });
+
+  it('a period does not hide egg release in a short cycle', () => {
+    const short = buildCycleModel({ periods: [period('2026-11-01')], settings: { cycleLength: 18, periodLength: 10 }, today: '2026-11-02' });
+    const egg = short.info('2026-11-10');
+    for (const goal of ['avoid', 'conceive', 'track'] as Goal[]) {
+      expect(dayMark(short, goal, egg)).toBe('flower');
+      expect(dayWord(short, goal, egg)).toBe('Period and egg release');
+      expect(dayMeaning(short, goal, egg)).toMatch(/bleeding.*egg/);
+    }
+  });
+
+  it('egg release follows Bull 2019 for each cycle length', () => {
+    for (const [length, cycleDay] of [[18, 10], [23, 12], [28, 15], [32, 19], [40, 27]]) {
+      const m = on('2026-11-02', one, [], length);
+      expect(m.info(addDays('2026-11-01', cycleDay - 1)).ovulation, `${length}`).toBe(true);
     }
   });
 

@@ -4,14 +4,17 @@ import React, { useMemo } from 'react';
 import { Pressable, View } from 'react-native';
 import { Divider, Empty, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { Screen } from '~/shared/components/Screen';
-import { tankWindows, type FuelFill } from '~/features/fuel/logic/fuel';
+import { doubtfulTanks, efficiencyBand, fillProblems, fuelStats, openTank, tankFills, tankWindows, travelOrder } from '~/features/fuel/logic/fuel';
+import { bandInk } from '~/features/fuel/components/efficiencyColor';
+import { formatLitres } from '~/features/fuel/logic/fuelCharge';
 import { formatMoney } from '~/shared/lib/money';
-import { fuelEntryRepo } from '../../../src/db/repositories';
+import { fuelEntryRepo } from '~/db/repositories';
 import { useAppSelector } from '~/store/useAppStore';
+import { readableOn } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
- * Every fill-up for one vehicle, newest first, each one tappable to correct.
+ * Every fill-up for one vehicle, newest first, each one opening in full.
  *
  * ## Why the order flips
  *
@@ -25,8 +28,8 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
  * The number is what makes a row worth checking: a tank reading 6 km/L next to
  * a column of 14s is how a mistyped odometer announces itself, and that is the
  * whole reason to open this list. It comes from `tankWindows`, keyed by the fill
- * that CLOSED the window — so the rows showing a dash are not broken, they are
- * the part-fills and chain-breaks that cannot close one.
+ * that CLOSED the window. A row without one says where its litres are counted:
+ * in a later tank, waiting for the next full one, or outside any measured tank.
  */
 export default function FuelHistoryScreen() {
   const { colors, space } = useTheme();
@@ -47,25 +50,21 @@ export default function FuelHistoryScreen() {
   );
 
   /** Measured efficiency per closing fill, so a row can show its own figure. */
-  const efficiencyById = useMemo(() => {
-    const windows = tankWindows(
-      fills.map(
-        (row): FuelFill => ({
-          id: row.id,
-          odometer: row.odometer,
-          litres: row.litres,
-          isFullTank: row.isFullTank,
-          missedPrevious: row.missedPrevious,
-          filledAt: row.filledAt,
-          totalMinor: row.totalMinor,
-        }),
-      ),
-    );
-    return new Map(windows.map((w) => [w.id, w]));
-  }, [fills]);
+  const { efficiencyById, countedIn, waiting, doubts, problems, average } = useMemo(() => {
+    const windows = tankWindows(fills);
+    return {
+      efficiencyById: new Map(windows.map((w) => [w.id, w])),
+      countedIn: new Map(windows.flatMap((w) => w.includedIds.map((id) => [id, w] as const))),
+      waiting: new Set(openTank(fills)?.fillIds),
+      doubts: doubtfulTanks(windows),
+      average: fuelStats(fills).averageEfficiency,
+      problems: fillProblems(fills, vehicle?.tankLitres),
+    };
+  }, [fills, vehicle]);
 
   const unit = vehicle?.odometerUnit ?? 'km';
-  const newestFirst = useMemo(() => [...fills].reverse(), [fills]);
+  // Travel order, so a replaced odometer's low readings still list as the newest.
+  const newestFirst = useMemo(() => travelOrder(fills).reverse(), [fills]);
 
   return (
     <Screen
@@ -93,13 +92,28 @@ export default function FuelHistoryScreen() {
           <Surface padded={false}>
             {newestFirst.map((row, index) => {
               const window = efficiencyById.get(row.id);
+              const counted = countedIn.get(row.id);
+              const tank = window ?? counted;
+              // By tank, not row: a part-fill inside an impossible tank is just as doubtful.
+              const problem = problems.get(row.id);
+              const doubtful = problem !== undefined || (tank !== undefined && doubts.has(tank.id));
+              // A part-fill carries the km/L of the tank it is counted in, so it never reads as ignored.
+              const outcome = problem === 'duplicate'
+                ? 'Logged twice'
+                : tank
+                ? `${doubtful ? 'Check · ' : tank.approximate ? 'About ' : ''}${tank.efficiency.toFixed(1)} ${unit}/L`
+                : waiting.has(row.id)
+                    ? 'At next full tank'
+                    : row.isFullTank
+                      ? 'Starting point'
+                      : 'Not measured';
               return (
                 <View key={row.id}>
                   {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
                   <Pressable
-                    onPress={() => router.push(`/mini/fuel/entry?id=${row.id}`)}
+                    onPress={() => router.push(`/mini/fuel/fill?id=${row.id}`)}
                     accessibilityRole="button"
-                    accessibilityLabel={`Edit fill-up, ${row.litres} litres at ${row.odometer} ${unit}`}
+                    accessibilityLabel={`Fill-up details, ${row.litres} litres at ${row.odometer} ${unit}`}
                     style={({ pressed }) => ({
                       flexDirection: 'row',
                       alignItems: 'center',
@@ -112,15 +126,20 @@ export default function FuelHistoryScreen() {
                     <View style={{ flex: 1, gap: 2 }}>
                       <Row gap={6} align="center">
                         <Text variant="small" style={{ fontWeight: '600' }} numberOfLines={1}>
-                          {row.litres.toFixed(2)} L
+                          {formatLitres(row.litres)} L
                         </Text>
                         {/* A part-fill is why a row has no figure, so it says so
                             rather than leaving an unexplained dash. */}
                         {row.isFullTank ? null : (
                           <Text variant="caption" tone="muted">
-                            part-fill
+                            some fuel
                           </Text>
                         )}
+                        {row.toppedUp ? (
+                          <Text variant="caption" tone="muted">
+                            topped up
+                          </Text>
+                        ) : null}
                         {row.missedPrevious ? (
                           <Ionicons name="unlink-outline" size={12} color={colors.inkMuted} />
                         ) : null}
@@ -141,6 +160,16 @@ export default function FuelHistoryScreen() {
                         {row.odometer.toLocaleString()} {unit}
                         {row.station ? ` · ${row.station}` : ''}
                       </Text>
+                      {/* The sum behind the figure, so it can be checked by eye. */}
+                      {window ? (
+                        <Text variant="caption" tone="secondary" numberOfLines={1}>
+                          {`${window.distance.toLocaleString()} ${unit} on ${tankFills(fills, window).map((f) => formatLitres(f.litres)).join(' + ')}${window.startExtra ? ` + ${formatLitres(window.startExtra)}` : ''}${window.endExtra ? ` - ${formatLitres(window.endExtra)}` : ''} L`}
+                        </Text>
+                      ) : counted ? (
+                        <Text variant="caption" tone="secondary" numberOfLines={1}>
+                          {`Counted with the ${(counted.fromOdometer + counted.distance).toLocaleString()} fill`}
+                        </Text>
+                      ) : null}
                     </View>
 
                     <View style={{ alignItems: 'flex-end' }}>
@@ -149,9 +178,9 @@ export default function FuelHistoryScreen() {
                       </Text>
                       <Text
                         variant="caption"
-                        color={window ? colors.completed : colors.inkMuted}
+                        color={doubtful ? readableOn(colors.pending, colors.surface) : tank ? bandInk(efficiencyBand(tank.efficiency, average), colors) : colors.inkSecondary}
                       >
-                        {window ? `${window.efficiency.toFixed(1)} ${unit}/L` : '—'}
+                        {outcome}
                       </Text>
                     </View>
                     <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />

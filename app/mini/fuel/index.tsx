@@ -2,10 +2,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Image, Pressable, ScrollView, View } from 'react-native';
+import Svg, { Line } from 'react-native-svg';
 import { Divider, Empty, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { Screen } from '~/shared/components/Screen';
-import { fuelStats, litresPer100, tankWindows, type FuelFill } from '~/features/fuel/logic/fuel';
+import { againstAverage, chartScale, doubtfulTanks, efficiencyBand, fuelStats, litresPer100, openTank, fillProblems, isImpossible, tankFills, tankWindows, type FuelFill } from '~/features/fuel/logic/fuel';
 import { FuelToComplete } from '~/features/fuel/components/FuelToComplete';
+import { formatLitres } from '~/features/fuel/logic/fuelCharge';
+import { BAND_LABEL, bandColor, bandInk } from '~/features/fuel/components/efficiencyColor';
+import { PROBLEM_TEXT } from '~/features/fuel/components/fillProblemText';
 import { countdown, describeDueShort } from '~/features/fuel/logic/maintenance';
 import { vehicleMaintenancePlan } from '~/features/fuel/services/maintenanceReminders';
 import { formatMoney } from '~/shared/lib/money';
@@ -13,6 +17,12 @@ import { fuelEntryRepo } from '~/db/repositories';
 import { useAppSelector } from '~/store/useAppStore';
 import { resolveImageUri } from '~/shared/lib/imageCache';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+
+/** Points of bar for each percent of the scale. */
+const BAR_SCALE = 0.72;
+/** The tallest bar, with room for the figure above it. */
+const PLOT_HEIGHT = 92;
+const COLUMN_GAP = 6;
 
 /**
  * The fuel mini app's home: one vehicle at a time, with its real numbers.
@@ -22,7 +32,9 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
  * together produce a number describing neither (see core/fuel.ts).
  */
 export default function FuelHome() {
-  const { colors, space } = useTheme();
+  const { colors, mode, radius, space } = useTheme();
+  // A light grey in both themes: the faint ink reads as dark grey on the dark card.
+  const averageColor = mode === 'dark' ? colors.inkSecondary : colors.inkFaint;
   const router = useRouter();
   // Only the vehicle list: a bare store subscription re-rendered this screen on
   // every write anywhere in the app.
@@ -47,6 +59,10 @@ export default function FuelHome() {
       missedPrevious: row.missedPrevious,
       filledAt: row.filledAt,
       totalMinor: row.totalMinor,
+      transactionId: row.transactionId,
+      toppedUp: row.toppedUp,
+      topUpLitres: row.topUpLitres,
+      odometerReset: row.odometerReset,
     }));
   }, [vehicle, vehicles]);
 
@@ -61,15 +77,19 @@ export default function FuelHome() {
 
   const stats = useMemo(() => fuelStats(fills), [fills]);
   const windows = useMemo(() => tankWindows(fills), [fills]);
+  const problems = useMemo(() => fillProblems(fills, vehicle?.tankLitres), [fills, vehicle]);
+  const open = useMemo(() => openTank(fills), [fills]);
+  const doubts = useMemo(() => doubtfulTanks(windows), [windows]);
   const unit = vehicle?.odometerUnit ?? 'km';
+  const odometerNow = maintenance?.currentOdometer ?? stats.latestOdometer;
+
+  // The same green, amber and red as its bar.
+  const latestColor = bandInk(efficiencyBand(stats.latestEfficiency ?? 0, stats.averageEfficiency), colors);
 
   const num = (value: number | null, digits = 1) => (value === null ? '—' : value.toFixed(digits));
 
   /** How far the latest tank sits from this vehicle's own average. */
-  const vsAverage =
-    stats.latestEfficiency !== null && stats.averageEfficiency !== null
-      ? stats.latestEfficiency - stats.averageEfficiency
-      : null;
+  const vsAverage = againstAverage(stats.latestEfficiency, stats.averageEfficiency);
 
   /**
    * Columns for the trend chart — at most the last eight tanks, oldest first.
@@ -81,24 +101,25 @@ export default function FuelHome() {
    * rather than implied.
    */
   const chart = useMemo(() => {
-    const recent = windows.slice(-8);
-    if (recent.length === 0) return [];
+    const recent = windows.filter((w) => !isImpossible(w)).slice(-8);
+    if (recent.length === 0) return { columns: [], averageHeight: null };
 
-    const values = recent.map((w) => w.efficiency);
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    // A flat history would divide by zero; render it as a level mid-height row.
-    const span = max - min || 1;
-
-    return recent.map((w, index) => ({
+    const scale = chartScale(recent.map((w) => w.efficiency), stats.averageEfficiency);
+    const columns = recent.map((w, index) => ({
       id: w.id,
       efficiency: w.efficiency,
-      // 18% floor so the worst tank is still a visible column rather than a line.
-      heightPct: max === min ? 60 : 18 + ((w.efficiency - min) / span) * 82,
+      height: scale(w.efficiency) * BAR_SCALE,
       label: w.to.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
+      doubtful: doubts.has(w.id),
+      band: efficiencyBand(w.efficiency, stats.averageEfficiency),
+      isBest: w.efficiency === stats.bestEfficiency,
       isLatest: index === recent.length - 1,
     }));
-  }, [windows]);
+    const averageHeight = stats.averageEfficiency === null ? null : scale(stats.averageEfficiency) * BAR_SCALE;
+    return { columns, averageHeight };
+  }, [windows, doubts, stats.averageEfficiency]);
+  // The chart is scaled to the tanks it shows, not to lifetime best and worst.
+  const shown = chart.columns.map((c) => c.efficiency);
 
   if (vehicles.length === 0) {
     return (
@@ -204,36 +225,45 @@ export default function FuelHome() {
           */}
           {stats.windowCount === 0 ? (
             <Text variant="caption" tone="muted">
-              Log a second full tank to measure consumption
+              {fills.some((f) => f.isFullTank)
+                ? 'Log another full tank to measure consumption'
+                : `${unit}/L starts from a full tank. Fill to the brim once, then again later.`}
             </Text>
           ) : (
             <Row gap={6} align="center">
-              {vsAverage !== null && Math.abs(vsAverage) >= 0.05 ? (
+              {vsAverage ? (
                 <>
                   <Ionicons
                     name={vsAverage > 0 ? 'trending-up' : 'trending-down'}
                     size={13}
-                    color={vsAverage > 0 ? colors.completed : colors.danger}
+                    color={latestColor}
                   />
                   <Text
                     variant="caption"
-                    color={vsAverage > 0 ? colors.completed : colors.danger}
+                    color={latestColor}
                     style={{ fontWeight: '700' }}
                   >
-                    {Math.abs(vsAverage).toFixed(1)} {vsAverage > 0 ? 'better' : 'worse'} than usual
+                    {Math.abs(vsAverage).toFixed(1)} {vsAverage > 0 ? 'better' : 'worse'} than average
                   </Text>
                 </>
               ) : (
                 <Text variant="caption" tone="muted">
-                  About usual for this vehicle
+                  {stats.windowCount === 1 ? 'The first measured tank' : 'Same as the average'}
                 </Text>
               )}
             </Row>
           )}
-          <Text variant="caption" tone="muted">
-            {num(litresPer100(stats.latestEfficiency))} L per 100 {unit} ·{' '}
-            {stats.windowCount} measured tank{stats.windowCount === 1 ? '' : 's'}
-          </Text>
+          {stats.windowCount > 0 ? (
+            <Text variant="caption" tone="muted">
+              {num(litresPer100(stats.latestEfficiency))} L per 100 {unit} ·{' '}
+              {stats.windowCount} measured tank{stats.windowCount === 1 ? '' : 's'}
+            </Text>
+          ) : null}
+          {open ? (
+            <Text variant="caption" tone="secondary">
+              {`Since the full tank at ${open.fromOdometer.toLocaleString()}: ${open.distance.toLocaleString()} ${unit}, ${formatLitres(open.litres)} L added. Counted at the next full tank.`}
+            </Text>
+          ) : null}
         </View>
 
         <Divider />
@@ -260,6 +290,56 @@ export default function FuelHome() {
           />
         </Row>
       </Surface>
+
+      {windows
+        .filter((w) => doubts.has(w.id))
+        .map((w) => {
+          const low = doubts.get(w.id) === 'low';
+          const end = w.fromOdometer + w.distance;
+          return (
+            <Pressable
+              key={w.id}
+              // Open the fill at fault: the opening one when low, the closing one when high.
+              onPress={() => router.push(`/mini/fuel/fill?id=${low ? w.fromId : w.id}`)}
+              accessibilityRole="button"
+              accessibilityLabel="Check the fill-up behind an unlikely tank"
+            >
+              <Surface style={{ gap: 2, borderWidth: 1, borderColor: colors.pending }}>
+                <Row gap={space.sm} align="center">
+                  <Ionicons name="alert-circle-outline" size={17} color={colors.pending} />
+                  <Text variant="bodyStrong" style={{ flex: 1 }}>
+                    {`Check ${w.efficiency.toFixed(1)} ${unit}/L at ${end.toLocaleString()} ${unit}`}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
+                </Row>
+                <Text variant="caption" tone="secondary">
+                  {low
+                    ? `The fill at ${w.fromOdometer.toLocaleString()} was probably not to the brim, or a reading is wrong.`
+                    : `The fill at ${end.toLocaleString()} was probably not to the brim, or one went unlogged.`}{' '}
+                  {isImpossible(w) ? 'It is left out of the average.' : 'It counts in the average until corrected.'}
+                </Text>
+              </Surface>
+            </Pressable>
+          );
+        })}
+
+      {fills
+        .filter((f) => problems.has(f.id))
+        .map((f) => (
+          <Surface
+            key={f.id}
+            onPress={() => router.push(`/mini/fuel/fill?id=${f.id}`)}
+            style={{ borderColor: colors.pending }}
+          >
+            <Row gap={space.sm} align="center">
+              <Ionicons name="alert-circle-outline" size={17} color={colors.pending} />
+              <Text variant="small" style={{ flex: 1 }}>
+                {`${f.odometer.toLocaleString()} ${unit}: ${PROBLEM_TEXT[problems.get(f.id)!]}`}
+              </Text>
+              <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
+            </Row>
+          </Surface>
+        ))}
 
       {/*
         Maintenance, right under the headline — but only the items that need
@@ -335,8 +415,9 @@ export default function FuelHome() {
             <View style={{ flex: 1 }}>
               <Text variant="body">Cost per {unit}</Text>
               <Text variant="caption" tone="muted">
-                Fuel only — across {stats.windowCount} measured tank
-                {stats.windowCount === 1 ? '' : 's'}
+                {stats.pricedWindowCount && stats.pricedWindowCount < stats.windowCount
+                  ? `Fuel only — from the ${stats.pricedWindowCount} of ${stats.windowCount} tanks with a cost`
+                  : `Fuel only — across ${stats.windowCount} measured tank${stats.windowCount === 1 ? '' : 's'}`}
               </Text>
             </View>
             <Text variant="figureLarge" color={vehicle?.color ?? colors.ink}>
@@ -361,8 +442,54 @@ export default function FuelHome() {
               label="DISTANCE"
               value={`${Math.round(stats.totalDistance).toLocaleString()} ${unit}`}
             />
-            <MiniStat label="FUEL" value={`${stats.litresLogged.toFixed(0)} L`} />
+            <MiniStat label="FUEL" value={`${stats.totalLitres.toFixed(1)} L`} />
           </Row>
+
+          {/* The tiles share the measured tanks, so distance ÷ fuel is the average; this is everything bought. */}
+          {stats.litresLogged > stats.totalLitres ? (
+            <Text variant="caption" tone="muted">
+              {`All ${stats.fillCount} fill-ups: ${stats.litresLogged.toFixed(1)} L`}
+              {stats.costLoggedMinor === null ? '' : ` · ${formatMoney(stats.costLoggedMinor)}`}
+            </Text>
+          ) : null}
+
+          {/* Last in the card, because it is worked out from the costs above it. Tinted, not gradient: that is the footer's. */}
+          <Pressable
+            onPress={() => router.push(`/mini/fuel/trip-cost?vehicle=${vehicle?.id}`)}
+            accessibilityRole="button"
+            accessibilityLabel="Plan trip fuel cost"
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: space.md,
+              padding: space.md,
+              borderRadius: radius.md,
+              backgroundColor: colors.accentSoft,
+              opacity: pressed ? 0.75 : 1,
+            })}
+          >
+            <View
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: radius.sm,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: colors.accent,
+              }}
+            >
+              <Ionicons name="navigate" size={18} color={colors.inkInverse} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text variant="bodyStrong" color={colors.accentInk}>
+                Plan trip fuel cost
+              </Text>
+              <Text variant="caption" tone="secondary">
+                Know the cost before you go
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={colors.accentInk} />
+          </Pressable>
         </Surface>
 
         {/* The odometer is a fact about the vehicle, not a cost, so it sits
@@ -370,13 +497,13 @@ export default function FuelHome() {
         <Text variant="caption" tone="muted">
           {/* Every reading counts — a service or a part marked done can be newer than the last fill. */}
           Odometer now{' '}
-          {(maintenance?.currentOdometer ?? stats.latestOdometer) != null
-            ? `${Math.round(maintenance?.currentOdometer ?? stats.latestOdometer!).toLocaleString()} ${unit}`
+          {odometerNow != null
+            ? `${Math.round(odometerNow).toLocaleString()} ${unit}`
             : 'not logged yet'}
         </Text>
       </View>
 
-      {windows.length > 0 ? (
+      {chart.columns.length > 0 ? (
         <View style={{ gap: space.sm }}>
           <Label>TANK HISTORY</Label>
           <Surface style={{ gap: space.md }}>
@@ -391,40 +518,98 @@ export default function FuelHome() {
               variation the chart exists to show. A little headroom above and
               below keeps the best and worst from touching the edges.
             */}
-            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 6, height: 108 }}>
-              {chart.map((c) => (
-                <View key={c.id} style={{ flex: 1, alignItems: 'center', gap: 4 }}>
-                  <Text variant="caption" tone={c.isLatest ? 'ink' : 'muted'} style={{ fontSize: 10 }}>
-                    {c.efficiency.toFixed(1)}
-                  </Text>
+            <View style={{ gap: space.xs }}>
+              {/* Three layers, so the average crosses the bars but never strikes through a figure. */}
+              <View style={{ height: PLOT_HEIGHT }}>
+                <View
+                  pointerEvents="none"
+                  style={{ position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'flex-end', gap: COLUMN_GAP }}
+                >
+                  {chart.columns.map((c) => (
+                    <View
+                      key={c.id}
+                      style={{
+                        flex: 1,
+                        height: c.height,
+                        borderRadius: 4,
+                        // Against the average; only the best is solid. One that cannot be real is grey, not judged.
+                        backgroundColor: c.doubtful ? colors.inkFaint : bandColor(c.band, colors),
+                        opacity: c.isBest ? 1 : 0.6,
+                      }}
+                    />
+                  ))}
+                </View>
+                {chart.averageHeight !== null ? (
                   <View
+                    pointerEvents="none"
                     style={{
-                      width: '100%',
-                      height: Math.max(4, c.heightPct * 0.72),
-                      borderRadius: 4,
-                      // The most recent tank is the one being judged, so it is
-                      // solid while the rest recede into context.
-                      backgroundColor: c.isLatest
-                        ? (vehicle?.color ?? colors.accent)
-                        : `${vehicle?.color ?? colors.accent}55`,
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      bottom: chart.averageHeight,
+                      height: 1,
                     }}
-                  />
-                  <Text variant="caption" tone="muted" style={{ fontSize: 9 }}>
+                  >
+                    <DashedLine color={averageColor} />
+                  </View>
+                ) : null}
+                <View style={{ flex: 1, flexDirection: 'row', gap: COLUMN_GAP }}>
+                  {chart.columns.map((c) => (
+                    <Pressable
+                      key={c.id}
+                      onPress={() => router.push(`/mini/fuel/fill?id=${c.id}`)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${c.label}, ${c.efficiency.toFixed(1)} ${unit} per litre, ${c.doubtful ? 'needs a check' : BAND_LABEL[c.band]}. Show details`}
+                      style={{ flex: 1, alignItems: 'center', justifyContent: 'flex-end', paddingBottom: c.height + 3 }}
+                    >
+                      <Text
+                        variant="caption"
+                        tone={c.isLatest ? 'ink' : 'muted'}
+                        // On the card's own ground, so the line passes behind the figure.
+                        style={{ fontSize: 10, paddingHorizontal: 2, backgroundColor: colors.surface }}
+                      >
+                        {c.efficiency.toFixed(1)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', gap: COLUMN_GAP }}>
+                {chart.columns.map((c) => (
+                  <Text key={c.id} variant="caption" tone="muted" style={{ flex: 1, fontSize: 9, textAlign: 'center' }}>
                     {c.label}
                   </Text>
-                </View>
-              ))}
+                ))}
+              </View>
             </View>
 
             {/* The axis the columns are scaled against, stated plainly — an
                 unlabelled non-zero baseline is how charts mislead. */}
-            <Row justify="space-between">
+            <Row justify="space-between" align="center">
               <Text variant="caption" tone="muted">
-                Worst {num(stats.worstEfficiency)} {unit}/L
+                Lowest {num(Math.min(...shown))}
               </Text>
+              <Row gap={space.xs} align="center">
+                <View style={{ width: 16, height: 1 }}>
+                  <DashedLine color={averageColor} />
+                </View>
+                <Text variant="caption" tone="secondary">
+                  Avg {num(stats.averageEfficiency)} {unit}/L
+                </Text>
+              </Row>
               <Text variant="caption" tone="muted">
-                Best {num(stats.bestEfficiency)} {unit}/L
+                Highest {num(Math.max(...shown))}
               </Text>
+            </Row>
+            <Row justify="center" gap={space.md} align="center">
+              {(['above', 'around', 'below'] as const).map((band) => (
+                <Row key={band} gap={space.xs} align="center">
+                  <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: bandColor(band, colors) }} />
+                  <Text variant="caption" tone="secondary">
+                    {BAND_LABEL[band]}
+                  </Text>
+                </Row>
+              ))}
             </Row>
           </Surface>
 
@@ -433,17 +618,30 @@ export default function FuelHome() {
             {[...windows].reverse().slice(0, 5).map((w, index) => (
               <View key={w.id}>
                 {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
-                <Row
-                  justify="space-between"
-                  align="center"
-                  style={{ paddingHorizontal: space.lg, paddingVertical: space.sm + 2 }}
+                <Pressable
+                  onPress={() => router.push(`/mini/fuel/fill?id=${w.id}`)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Tank of ${w.distance} ${unit}, ${w.efficiency.toFixed(1)} ${unit} per litre. Show details`}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: space.md,
+                    paddingHorizontal: space.lg,
+                    paddingVertical: space.sm + 2,
+                    backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+                  })}
                 >
                   <View style={{ flex: 1 }}>
-                    <Text variant="body">
+                    <Text
+                      variant="body"
+                      color={doubts.has(w.id) ? undefined : bandInk(efficiencyBand(w.efficiency, stats.averageEfficiency), colors)}
+                    >
                       {w.efficiency.toFixed(1)} {unit}/L
                     </Text>
                     <Text variant="caption" tone="muted">
-                      {Math.round(w.distance).toLocaleString()} {unit} · {w.litres.toFixed(1)} L
+                      {Math.round(w.distance).toLocaleString()} {unit} · {tankFills(fills, w).map((f) => formatLitres(f.litres)).join(' + ')}
+                      {w.startExtra ? ` + ${formatLitres(w.startExtra)}` : ''}
+                      {w.endExtra ? ` - ${formatLitres(w.endExtra)}` : ''} L
                     </Text>
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
@@ -454,7 +652,8 @@ export default function FuelHome() {
                       {w.to.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
                     </Text>
                   </View>
-                </Row>
+                  <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
+                </Pressable>
               </View>
             ))}
           </Surface>
@@ -537,6 +736,15 @@ function StatCell({
         </Text>
       ) : null}
     </View>
+  );
+}
+
+/** Drawn, because iOS cannot dash a single border. */
+function DashedLine({ color }: { color: string }) {
+  return (
+    <Svg width="100%" height={1}>
+      <Line x1="0" y1="0.5" x2="100%" y2="0.5" stroke={color} strokeWidth={1} strokeDasharray="3 5" strokeOpacity={0.35} />
+    </Svg>
   );
 }
 

@@ -7,7 +7,7 @@ import { Label, Surface, Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { HowToSteps, KindDot, useCycleData } from '~/features/cycle/components/CycleParts';
 import { useCyclePalette } from '~/features/cycle/components/cycleVisual';
-import { KIND_WORD, legendKinds, type DayKind } from '~/features/cycle/logic/guide';
+import { kindWord, legendKinds, type DayKind } from '~/features/cycle/logic/guide';
 import { confidence, type Goal } from '~/features/cycle/logic/cycle';
 import { CYCLE_TERMS, NOT_RELIABLE_WHEN, RESEARCH } from '~/features/cycle/logic/research';
 
@@ -18,7 +18,7 @@ const KIND_HELP: Record<DayKind, string> = {
   period: 'Bleeding days you logged.',
   expected: 'When bleeding will probably start and last. It can move.',
   best: 'The 2 days before ovulation. The best chance.',
-  ovulation: 'When an egg is probably released. An estimate.',
+  ovulation: 'The gold flower is the day an egg is probably released (ovulation). Pregnancy can happen on it and the days before. An estimate, often a few days out.',
   fertile: 'Pregnancy can happen on these days.',
   maybe: 'Less likely, but ovulation can move onto these days.',
   care: 'Treat as fertile. Use protection or do not have sex.',
@@ -54,7 +54,7 @@ export default function CycleLearn() {
               <View key={kind} style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
                 <KindDot kind={kind} goal={profile.goal as Goal} size={30} />
                 <View style={{ flex: 1 }}>
-                  <Text variant="bodyStrong">{KIND_WORD[kind]}</Text>
+                  <Text variant="bodyStrong">{kindWord(kind, profile.goal as Goal)}</Text>
                   <Text variant="small" tone="secondary">
                     {KIND_HELP[kind]}
                   </Text>
@@ -107,7 +107,7 @@ export default function CycleLearn() {
         <Label>HOW DAYLY WORKS IT OUT</Label>
         <Surface style={{ gap: space.sm }}>
           <Text variant="body">
-            Ovulation usually comes 11–14 days before the next period, sooner in short cycles. The 6 days ending on it are fertile and the last 3 are the best. The less regular the cycles, the more days might be fertile. A positive ovulation test moves the estimate.
+            Egg release (ovulation) is counted back from the next period: usually 12–14 days before it, and as few as 9 in very short cycles. That is about day 15 of a 28-day cycle. The 6 days ending on it are fertile and the last 3 are the best. The less regular the cycles, the more days might be fertile. A positive ovulation test moves the estimate.
           </Text>
           <Text variant="body" tone="secondary">
             For avoiding a pregnancy the window is wider on purpose, and every day needs protection when cycles are irregular, the period is late, or too little is logged. This is all worked out on your phone; AI only explains it when you ask.

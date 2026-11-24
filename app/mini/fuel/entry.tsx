@@ -1,23 +1,26 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, Switch, View } from 'react-native';
 import { BottomSheet, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { AmountField, Field, PillSelect } from '~/shared/components/forms';
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { AiScanCard, type ReadOutcome } from '~/features/ai/components/AiScanCard';
 import { aiFill, aiFillBlocked } from '~/features/ai/services/aiFill';
+import { FillAmountChoice } from '~/features/fuel/components/FillAmountChoice';
 import { describeFuelRead, FUEL_PHOTO_FORM } from '~/features/fuel/logic/fuelPhoto';
-import { FUEL_STATIONS } from '~/features/fuel/logic/fuelStations';
+import { doubtfulTanks, lastReadingBy, odometerConflict, tankWindows } from '~/features/fuel/logic/fuel';
+import { StationFields } from '~/features/fuel/components/StationFields';
 import {
   syncAllMaintenanceReminders,
   withMaintenanceCheck,
 } from '~/features/fuel/services/maintenanceReminders';
 import { formatAmountInput, parseAmount } from '~/shared/lib/money';
 import { fuelEntryRepo, transactionRepo } from '~/db/repositories';
-import { stationIn } from '~/features/fuel/logic/fuelCharge';
+import { parseLitres, parseOdometer, readFillAmount, stationIn, type FillAmount } from '~/features/fuel/logic/fuelCharge';
 import { applyFuelChoice, fuelAmountOf, syncFuelNote } from '~/features/fuel/services/fuelCharges';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { useAppActions, useAppSelector } from '~/store/useAppStore';
+import { readableOn } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
@@ -92,7 +95,12 @@ export default function FuelEntryScreen() {
   const [station, setStation] = useState(
     existing?.station ?? (payment ? (stationIn(`${payment.row.name} ${payment.row.note ?? ''}`) ?? '') : ''),
   );
-  const [isFullTank, setIsFullTank] = useState(existing?.isFullTank ?? true);
+  const [fillAmount, setFillAmount] = useState<FillAmount>(() => ({
+    isFullTank: existing?.isFullTank ?? null,
+    toppedUp: existing?.toppedUp ?? false,
+    extra: existing?.topUpLitres != null ? String(existing.topUpLitres) : '',
+  }));
+  const [odometerReset, setOdometerReset] = useState(existing?.odometerReset ?? false);
   const [missedPrevious, setMissedPrevious] = useState(existing?.missedPrevious ?? false);
   const [imageUri, setImageUri] = useState<string | null>(existing?.imageUri ?? null);
   /*
@@ -123,55 +131,88 @@ export default function FuelEntryScreen() {
     if (!result.ok) return result;
     const v = result.values;
     if (v.odometer != null) setOdometer(String(Math.round(v.odometer)));
-    if (v.litres != null) setLitres(String(Math.round(v.litres * 100) / 100));
-    if (v.total != null) setAmount(formatAmountInput(String(v.total)));
+    if (v.litres != null) setLitres(String(Math.round(v.litres * 1000) / 1000));
+    // The bank's figure is exact; a photo never overrides a payment's amount.
+    if (v.total != null && !payment) setAmount(formatAmountInput(String(v.total)));
     if (v.station) setStation(v.station);
     if (v.date) setFilledAt(v.date);
     return { ok: true, note: describeFuelRead(v) };
   }
 
-  const odometerValue = Number.parseFloat(odometer.replace(/,/g, ''));
-  // A decimal comma ("33,8") is how many keyboards type litres; parseFloat would read 33.
-  const litresValue = Number.parseFloat(litres.replace(',', '.'));
+  const odometerValue = parseOdometer(odometer);
+  const litresValue = parseLitres(litres);
 
+  const others = useMemo(
+    () => (vehicle ? fuelEntryRepo.byVehicle(vehicle.id).filter((f) => f.id !== existing?.id) : []),
+    [vehicle, existing],
+  );
   /*
-   * The readings either side of this fill, by date. An odometer only goes up,
-   * so a reading below an earlier fill (or above a later one) is a typo — and
-   * one wrong odometer corrupts the km/L of the tanks on both sides of it.
+   * An odometer only goes up, so a reading below an earlier day's (or above a
+   * later one) is a typo — and one wrong odometer corrupts the km/L of the
+   * tanks on both sides of it.
    */
-  const neighbours = useMemo(() => {
-    if (!vehicle) return { before: null, after: null };
-    const others = fuelEntryRepo.byVehicle(vehicle.id).filter((f) => f.id !== existing?.id);
-    const before = others
-      .filter((f) => f.filledAt.getTime() <= filledAt.getTime())
-      .reduce<(typeof others)[number] | null>((best, f) => (!best || f.odometer > best.odometer ? f : best), null);
-    const after = others
-      .filter((f) => f.filledAt.getTime() > filledAt.getTime())
-      .reduce<(typeof others)[number] | null>((best, f) => (!best || f.odometer < best.odometer ? f : best), null);
-    return { before, after };
-  }, [vehicle, existing, filledAt]);
+  const lastReading = lastReadingBy(others, filledAt);
+  // A new odometer is meant to read lower.
+  const conflict = odometerValue === null || odometerReset ? null : odometerConflict(others, odometerValue, filledAt);
   const shortDate = (d: Date) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-  const odometerWarning = !Number.isFinite(odometerValue)
+  const odometerWarning = !conflict
     ? null
-    : neighbours.before && odometerValue < neighbours.before.odometer
-      ? `Lower than ${neighbours.before.odometer.toLocaleString()} on ${shortDate(neighbours.before.filledAt)} — an odometer only goes up. Check the reading or the date.`
-      : neighbours.after && odometerValue > neighbours.after.odometer
-        ? `Higher than ${neighbours.after.odometer.toLocaleString()} logged later, on ${shortDate(neighbours.after.filledAt)}. Check the reading or the date.`
-        : null;
-  const canSave =
-    Boolean(vehicle) && Number.isFinite(odometerValue) && Number.isFinite(litresValue) && litresValue > 0;
+    : conflict.kind === 'below'
+      ? `Lower than ${conflict.fill.odometer.toLocaleString()} on ${shortDate(conflict.fill.filledAt)} — an odometer only goes up. Check the reading or the date.`
+      : `Higher than ${conflict.fill.odometer.toLocaleString()} logged later, on ${shortDate(conflict.fill.filledAt)}. Check the reading or the date.`;
+
+  const filled = readFillAmount(fillAmount, litresValue);
+  const { isFullTank } = fillAmount;
+
+  /* What saving this would measure, said while it can still be corrected. */
+  const tankWarning = useMemo(() => {
+    if (odometerValue === null || litresValue === null || isFullTank === null) return null;
+    const windows = tankWindows([
+      ...others,
+      {
+        id: existing?.id ?? 'draft',
+        odometer: odometerValue,
+        litres: litresValue,
+        isFullTank,
+        toppedUp: filled.value?.toppedUp,
+        topUpLitres: filled.value?.topUpLitres,
+        odometerReset,
+        missedPrevious,
+        filledAt,
+      },
+    ]);
+    const doubts = doubtfulTanks(windows);
+    const bad = windows.find(
+      (w) => doubts.has(w.id) && odometerValue >= w.fromOdometer && odometerValue <= w.fromOdometer + w.distance,
+    );
+    if (!bad) return null;
+    const cause =
+      doubts.get(bad.id) === 'low'
+        ? `If the fill at ${bad.fromOdometer.toLocaleString()} was not to the brim, choose "Some fuel" on that one.`
+        : `If the fill at ${(bad.fromOdometer + bad.distance).toLocaleString()} was not to the brim, choose "Some fuel" on it. If one went unlogged, switch on "I missed logging one".`;
+    return `That tank works out to ${bad.efficiency.toFixed(1)} ${vehicle?.odometerUnit ?? 'km'}/L, far from normal. Check the odometer and litres. ${cause}`;
+  }, [others, existing, odometerValue, litresValue, isFullTank, filled.value?.toppedUp, filled.value?.topUpLitres, odometerReset, missedPrevious, filledAt, vehicle]);
+
+  const canSave = Boolean(vehicle) && odometerValue !== null && litresValue !== null && filled.value !== null;
+
+  // The sheet takes a moment to leave; a second tap in it would log the fill twice.
+  const saved = useRef(false);
 
   function handleSave() {
-    if (!vehicle || !canSave) return;
-    const totalMinor = parseAmount(amount);
+    if (saved.current) return;
+    if (!vehicle || odometerValue === null || litresValue === null || filled.value === null) return;
+    saved.current = true;
+    const typedTotal = parseAmount(amount);
+    const totalMinor = typedTotal && typedTotal > 0 ? typedTotal : null;
 
     const fields = {
       vehicleId: vehicle.id,
       odometer: odometerValue,
       litres: litresValue,
-      isFullTank,
+      ...filled.value,
+      odometerReset,
       missedPrevious,
-      totalMinor: totalMinor ?? null,
+      totalMinor,
       pricePerLitreMinor: totalMinor ? Math.round(totalMinor / litresValue) : null,
       station: station.trim() || null,
       imageUri,
@@ -289,7 +330,7 @@ export default function FuelEntryScreen() {
         autoFocus={!editing && !payment && aiFillBlocked() !== null}
         // Last reading, so the number to beat is in view while typing.
         placeholder={
-          neighbours.before ? `Last: ${neighbours.before.odometer.toLocaleString()}` : 'e.g. 47310'
+          lastReading ? `Last: ${lastReading.odometer.toLocaleString()}` : 'e.g. 47310'
         }
       />
       {odometerWarning ? (
@@ -306,6 +347,23 @@ export default function FuelEntryScreen() {
         keyboardType="decimal-pad"
       />
 
+      <FillAmountChoice value={fillAmount} onChange={setFillAmount} />
+      {isFullTank !== null && filled.error ? (
+        <Text variant="caption" color={readableOn(colors.danger, colors.canvas)}>
+          {filled.error}
+        </Text>
+      ) : null}
+      {litresValue !== null && vehicle?.tankLitres && litresValue > vehicle.tankLitres * 1.15 ? (
+        <Text variant="caption" color={readableOn(colors.pending, colors.canvas)} style={{ fontWeight: '700' }}>
+          {`The tank holds about ${vehicle.tankLitres} L. Check the litres.`}
+        </Text>
+      ) : null}
+      {tankWarning ? (
+        <Text variant="caption" color={readableOn(colors.pending, colors.canvas)} style={{ fontWeight: '700' }}>
+          {tankWarning}
+        </Text>
+      ) : null}
+
       <AmountField
         label="What it cost"
         value={amount}
@@ -314,29 +372,9 @@ export default function FuelEntryScreen() {
         hero={false}
       />
 
-      {/* A fixed list rather than free text: the station is only useful if it
-          is spelled the same way every time, and a typed field accumulates
-          "Ceypetco"/"CEYPETCO"/"ceypetco " over a year of fill-ups. */}
-      <PillSelect
-        label="Station"
-        options={FUEL_STATIONS.map((s) => ({ key: s.name, label: s.name }))}
-        selectedKey={station}
-        onSelect={(key) => setStation(key === station ? '' : key)}
-      />
-
+      <StationFields station={station} onChange={setStation} />
 
       <Surface style={{ gap: space.md }}>
-        <Row justify="space-between" align="center">
-          <View style={{ flex: 1, paddingRight: space.md }}>
-            <Text variant="body">Filled the tank</Text>
-            <Text variant="caption" tone="muted">
-              Consumption can only be measured between two brim-full tanks. A part-fill still counts
-              toward the next one.
-            </Text>
-          </View>
-          <Switch value={isFullTank} onValueChange={setIsFullTank} accessibilityLabel="Filled the tank" />
-        </Row>
-
         <Row justify="space-between" align="center">
           <View style={{ flex: 1, paddingRight: space.md }}>
             <Text variant="body">I missed logging one</Text>
@@ -348,6 +386,20 @@ export default function FuelEntryScreen() {
             value={missedPrevious}
             onValueChange={setMissedPrevious}
             accessibilityLabel="Missed a previous fill-up"
+          />
+        </Row>
+
+        <Row justify="space-between" align="center">
+          <View style={{ flex: 1, paddingRight: space.md }}>
+            <Text variant="body">Odometer was replaced or reset</Text>
+            <Text variant="caption" tone="muted">
+              Measuring starts again from this reading, and older readings stay as they are.
+            </Text>
+          </View>
+          <Switch
+            value={odometerReset}
+            onValueChange={setOdometerReset}
+            accessibilityLabel="Odometer was replaced or reset"
           />
         </Row>
       </Surface>

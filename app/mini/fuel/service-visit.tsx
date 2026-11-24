@@ -166,7 +166,7 @@ export default function ServiceVisitSheet() {
   );
   const aiLines = lines.filter((l) => l.fromAi).length;
   const paperwork = kind === 'insurance' || kind === 'licence';
-  const odoNumber = Number.parseFloat(odometer.replace(/,/g, ''));
+  const odoNumber = Number.parseFloat(odometer.replace(/[,\s]/g, ''));
   const suggestedTitle = autoTitle(
     kind,
     covered.map((k) => schedule.find((i) => i.key === k)).filter((i) => !!i),
@@ -205,7 +205,7 @@ export default function ServiceVisitSheet() {
 
   function confirmAdding() {
     if (!vehicle || !adding) return;
-    const km = Number.parseFloat(adding.km.replace(/,/g, ''));
+    const km = Number.parseFloat(adding.km.replace(/[,\s]/g, ''));
     const months = Number.parseInt(adding.months, 10);
     const everyKm = Number.isFinite(km) && km > 0 ? km : null;
     const everyMonths = Number.isFinite(months) && months > 0 ? months : null;
@@ -256,7 +256,7 @@ export default function ServiceVisitSheet() {
 
   function save() {
     if (!vehicle) return;
-    const odo = Number.parseFloat(odometer.replace(/,/g, ''));
+    const odo = Number.parseFloat(odometer.replace(/[,\s]/g, ''));
     const clean: DraftLine[] = lines
       .filter((l) => l.name.trim())
       .map((l) => ({

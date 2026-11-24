@@ -31,6 +31,9 @@ export const CYCLE_PALETTE = {
     periodEdge: '#E489AB',
     best: '#7C5CBA',
     onBest: '#FFFFFF',
+    /** Egg release only: the one gold day, so it stands out from pink, purple and peach. */
+    egg: '#F2C230',
+    onEgg: '#4A3200',
     fertile: '#DCCDF3',
     onFertile: '#4B2E86',
     maybe: '#F1EAFB',
@@ -62,6 +65,8 @@ export const CYCLE_PALETTE = {
     periodEdge: '#C9759A',
     best: '#BBA2EE',
     onBest: '#23153F',
+    egg: '#F7D04F',
+    onEgg: '#3D2A00',
     fertile: '#5A4886',
     onFertile: '#EEE6FF',
     maybe: '#342C50',

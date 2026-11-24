@@ -78,43 +78,50 @@ export function fertileDuringPeriod(model: CycleModel, goal: Goal, info: DayInfo
   return goal === 'avoid' ? likelyFertile(model, info) : info.level === 'high' || info.level === 'peak';
 }
 
+/**
+ * What a day is drawn as. Egg release is highlighted with the one flower for
+ * every goal, over bleeding and protection; dayWord and dayMeaning still say those.
+ */
+export function shownKind(model: CycleModel, goal: Goal, info: DayInfo): DayKind {
+  return info.ovulation ? 'ovulation' : dayKind(model, goal, info);
+}
+
 export type DayMark =
   | 'drop'
   | 'dropOutline'
-  | 'lock'
-  | 'lockOutline'
+  | 'shield'
+  | 'shieldOutline'
   | 'heart'
   | 'heartOutline'
   | 'flower'
-  | 'flowerOutline'
   | 'leaf'
+  | 'leafOutline'
   | 'clock';
 
 /**
  * The icon on a day, by what the person chose:
- * - avoiding: a lock to protect, an outlined heart for a lower chance;
+ * - avoiding: a shield to protect, an outlined heart for a lower chance;
  * - trying: a heart on the good days for sex;
- * - tracking: flowers for fertility, no advice.
- * Bleeding is always a drop.
+ * - tracking: leaves for fertility, no advice.
+ * Bleeding is always a drop. The flower is egg release and nothing else, for every goal.
  */
 export function kindMark(kind: DayKind, goal: Goal): DayMark | null {
   if (kind === 'period') return 'drop';
   if (kind === 'expected') return 'dropOutline';
+  if (kind === 'ovulation') return 'flower';
   if (goal === 'avoid') {
-    if (kind === 'care' || kind === 'late') return 'lock';
-    if (kind === 'protect') return 'lockOutline';
+    if (kind === 'care' || kind === 'late') return 'shield';
+    if (kind === 'protect') return 'shieldOutline';
     // Never the filled heart of a best day.
     return kind === 'low' ? 'heartOutline' : null;
   }
   switch (kind) {
     case 'best':
       return 'heart';
-    case 'ovulation':
-      return 'flower';
     case 'fertile':
-      return goal === 'conceive' ? 'heartOutline' : 'flowerOutline';
+      return goal === 'conceive' ? 'heartOutline' : 'leaf';
     case 'maybe':
-      return 'leaf';
+      return 'leafOutline';
     case 'late':
       return 'clock';
     default:
@@ -122,10 +129,10 @@ export function kindMark(kind: DayKind, goal: Goal): DayMark | null {
   }
 }
 
-/** A day's own icon. An unknown day still ahead needs a lock when avoiding. */
+/** A day's own icon. An unknown day still ahead needs a shield when avoiding. */
 export function dayMark(model: CycleModel, goal: Goal, info: DayInfo): DayMark | null {
-  const kind = dayKind(model, goal, info);
-  if (kind === 'unknown' && goal === 'avoid' && isAhead(model, info)) return 'lock';
+  const kind = shownKind(model, goal, info);
+  if (kind === 'unknown' && goal === 'avoid' && isAhead(model, info)) return 'shield';
   return kindMark(kind, goal);
 }
 
@@ -133,7 +140,7 @@ export const KIND_WORD: Record<DayKind, string> = {
   period: 'Period',
   expected: 'Period expected',
   best: 'Best day to try',
-  ovulation: 'Ovulation, likely',
+  ovulation: 'Egg release, likely',
   fertile: 'Fertile day',
   maybe: 'Might be fertile',
   care: 'Fertile: use protection',
@@ -143,8 +150,26 @@ export const KIND_WORD: Record<DayKind, string> = {
   unknown: 'Cannot tell yet',
 };
 
+/** A kind's name. The flower stands where a shield would, so when avoiding its name asks for protection. */
+export function kindWord(kind: DayKind, goal: Goal): string {
+  return kind === 'ovulation' && goal === 'avoid' ? 'Egg release: use protection' : KIND_WORD[kind];
+}
+
+/** A day's name, with whatever the flower covers. */
+export function dayWord(model: CycleModel, goal: Goal, info: DayInfo): string {
+  const kind = dayKind(model, goal, info);
+  if (info.ovulation && kind === 'period') return 'Period and egg release';
+  if (info.ovulation && kind === 'expected') return 'Period expected and egg release';
+  return kindWord(shownKind(model, goal, info), goal);
+}
+
 /** One sentence on what a day means for this goal. */
 export function dayMeaning(model: CycleModel, goal: Goal, info: DayInfo): string {
+  const meaning = kindMeaning(model, goal, info);
+  return info.ovulation && dayKind(model, goal, info) !== 'ovulation' ? `${meaning} An egg may be released around now, give or take a few days.` : meaning;
+}
+
+function kindMeaning(model: CycleModel, goal: Goal, info: DayInfo): string {
   const kind = dayKind(model, goal, info);
   const avoid = goal === 'avoid';
   switch (kind) {
@@ -187,7 +212,7 @@ export function legendKinds(model: CycleModel, goal: Goal): DayKind[] {
   if (model.lateBy > 0) kinds.push('late');
   else kinds.push('expected');
   if (goal === 'avoid') {
-    kinds.push('care', 'protect');
+    kinds.push('care', 'ovulation', 'protect');
     if (hasLowerDays(model)) kinds.push('low');
   }
   else if (goal === 'conceive') kinds.push('fertile', 'best', 'ovulation', 'maybe', 'low');
@@ -259,7 +284,7 @@ export function headline(model: CycleModel, goal: Goal, today: string): Headline
   if (model.nextPeriod) {
     return { eyebrow, title: `Period in ${plural(daysBetween(today, model.nextPeriod), 'day')}`, line: meaning };
   }
-  return { eyebrow, title: KIND_WORD[dayKind(model, goal, t)], line: meaning };
+  return { eyebrow, title: dayWord(model, goal, t), line: meaning };
 }
 
 // ─── What is coming ───────────────────────────────────────────────────────────
@@ -302,12 +327,13 @@ export function comingUp(model: CycleModel, goal: Goal, today: string): Upcoming
   } else {
     add('fertile', 'Fertile days', fertileDays(model, today), 'Pregnancy can happen');
     if (goal === 'conceive') add('best', 'Best days to try', bestDays(model, today), 'The highest chance');
-    const ov = model.cycles.find((c) => c.ovulation >= dayNumber(today) && model.info(isoOf(c.ovulation)).ovulation);
-    if (ov) {
-      const day = isoOf(ov.ovulation);
-      const doubt = ov.source === 'lh' ? 'From the ovulation test' : `Give or take ${plural(Math.max(1, Math.round(ov.sd)), 'day')}`;
-      add('ovulation', 'Ovulation', { from: day, to: day }, doubt);
-    }
+  }
+  const ov = model.cycles.find((c) => c.ovulation >= dayNumber(today) && model.info(isoOf(c.ovulation)).ovulation);
+  if (ov) {
+    const day = isoOf(ov.ovulation);
+    const doubt = ov.source === 'lh' ? 'From the ovulation test' : `Give or take ${plural(Math.max(1, Math.round(ov.sd)), 'day')}`;
+    // One date must not read as the only day to be careful.
+    add('ovulation', 'Egg release', { from: day, to: day }, goal === 'avoid' ? `${doubt}. Protect before and after too` : doubt);
   }
   return out.sort((a, b) => dayNumber(a.from) - dayNumber(b.from));
 }

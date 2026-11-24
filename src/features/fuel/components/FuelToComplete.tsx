@@ -94,7 +94,7 @@ export function FuelToComplete() {
                     size="sm"
                     style={{ flex: 1 }}
                     onPress={() =>
-                      router.push(vehicles.length ? `/mini/fuel/entry?txn=${transaction.id}` : '/mini/fuel/vehicle-edit')
+                      router.push(vehicles.length ? `/mini/fuel/entry?txn=${transaction.id}` : '/mini/fuel/vehicle')
                     }
                   />
                   <Button

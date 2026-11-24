@@ -349,7 +349,7 @@ export default function HealthHome() {
                     }}
                   >
                     {p.imageUri ? (
-                      <Image source={{ uri: p.imageUri }} style={{ width: 46, height: 46 }} />
+                      <Image source={{ uri: resolveImageUri(p.imageUri) ?? p.imageUri }} style={{ width: 46, height: 46 }} />
                     ) : (
                       /*
                         A monogram, not a generic person glyph.

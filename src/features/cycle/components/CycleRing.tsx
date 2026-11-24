@@ -5,7 +5,7 @@ import Svg, { Circle, Path } from 'react-native-svg';
 import { Text } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { addDays, type CycleModel, type Goal } from '../logic/cycle';
-import { dayKind, headline, kindMark, KIND_WORD, type DayKind } from '../logic/guide';
+import { dayKind, headline, kindMark, kindWord, type DayKind } from '../logic/guide';
 import { KindDot } from './CycleParts';
 import { kindLook, MARK_ICON, useCyclePalette } from './cycleVisual';
 
@@ -31,25 +31,34 @@ export function CycleRing({ model, goal, today }: { model: CycleModel; goal: Goa
   const length = Math.min(90, Math.max(current.length, cycleDay));
   const todayIndex = Math.min(cycleDay, length) - 1;
   const step = (2 * Math.PI) / length;
-  const kinds = Array.from({ length }, (_, i) => dayKind(model, goal, model.info(addDays(current.start, i))));
-  const shown: DayKind[] = [...new Set(kinds)].filter(
-    // Ovulation is the last best day, in the same colour.
-    (k) => k !== 'low' && k !== 'unknown' && !(k === 'ovulation' && kinds.includes('best')),
-  );
+  const days = Array.from({ length }, (_, i) => model.info(addDays(current.start, i)));
+  const kinds = days.map((d) => dayKind(model, goal, d));
+  const eggIndex = days.findIndex((d) => d.ovulation);
+  const hasEgg = eggIndex >= 0;
+  const shown: DayKind[] = [...new Set(kinds)].filter((k) => k !== 'low' && k !== 'unknown' && k !== 'ovulation');
+  if (hasEgg) shown.push('ovulation');
   const [beadX, beadY] = point((todayIndex + 0.5) * step);
   const head = headline(model, goal, today);
-  // One icon a band, clear of today's bead.
+  const eggToday = hasEgg && eggIndex === todayIndex;
+  const [eggX, eggY] = point((eggIndex + 0.5) * step);
+  // One icon a band, as near its middle as today's bead and the flower allow.
   const bandMarks = () =>
     runs.flatMap(({ kind, from, to }) => {
       const mark = kindMark(kind, goal);
-      const [x, y] = point(((from + to) / 2) * step);
-      if (!mark || Math.hypot(x - beadX, y - beadY) < 28 || (to - from) * step * R < 24) return [];
-      return [{ key: from, x, y, icon: MARK_ICON[mark], ink: kindLook(kind, colors, palette).ink }];
+      if (!mark || kind === 'ovulation' || (to - from) * step * R < 24) return [];
+      const mid = (from + to) / 2;
+      const spots = Array.from({ length: to - from }, (_, i) => from + i + 0.5).sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid));
+      for (const at of [mid, ...spots]) {
+        const [x, y] = point(at * step);
+        if (Math.hypot(x - beadX, y - beadY) < 23) continue;
+        if (hasEgg && Math.hypot(x - eggX, y - eggY) < 21) continue;
+        return [{ key: from, x, y, icon: MARK_ICON[mark], ink: kindLook(kind, colors, palette).ink }];
+      }
+      return [];
     });
   const band = (kind: DayKind) => kindLook(kind, colors, palette).fill ?? palette.track;
 
-  // Neighbouring days of one meaning are one smooth, round-ended band. Best and
-  // ovulation share a colour, so they join.
+  // Neighbouring days of one meaning are one smooth, round-ended band.
   const runs: { color: string; kind: DayKind; from: number; to: number }[] = [];
   kinds.forEach((kind, i) => {
     if (kind === 'low' || kind === 'unknown') return;
@@ -63,7 +72,7 @@ export function CycleRing({ model, goal, today }: { model: CycleModel; goal: Goa
     <View style={{ alignItems: 'center', gap: space.md }}>
       <View
         accessible
-        accessibilityLabel={`${head.eyebrow}. ${head.title}`}
+        accessibilityLabel={`${head.eyebrow}. ${head.title}${eggToday ? '. Egg release likely today' : ''}`}
         style={{ width: SIZE, height: SIZE, alignItems: 'center', justifyContent: 'center' }}
       >
         <Svg width={SIZE} height={SIZE} style={{ position: 'absolute' }}>
@@ -91,15 +100,25 @@ export function CycleRing({ model, goal, today }: { model: CycleModel; goal: Goa
               />
             );
           })}
-          <Circle cx={beadX} cy={beadY} r={15} fill={colors.surface} stroke={palette.primary} strokeWidth={2.5} />
+          {hasEgg ? <Circle cx={eggX} cy={eggY} r={13} fill={palette.egg} stroke={colors.surface} strokeWidth={1.5} /> : null}
+          <Circle cx={beadX} cy={beadY} r={15} fill={eggToday ? palette.egg : colors.surface} stroke={palette.primary} strokeWidth={2.5} />
         </Svg>
         {bandMarks().map(({ key, x, y, icon, ink }) => (
           <View key={key} pointerEvents="none" style={{ position: 'absolute', left: x - 7, top: y - 7 }}>
             <Ionicons name={icon} size={14} color={ink} />
           </View>
         ))}
+        {hasEgg && !eggToday ? (
+          <View pointerEvents="none" style={{ position: 'absolute', left: eggX - 8, top: eggY - 8 }}>
+            <Ionicons name={MARK_ICON.flower} size={16} color={palette.onEgg} />
+          </View>
+        ) : null}
         <View pointerEvents="none" style={{ position: 'absolute', left: beadX - 8, top: beadY - 8 }}>
-          <View style={{ width: 12, height: 12, margin: 2, borderRadius: 6, backgroundColor: palette.primary }} />
+          {eggToday ? (
+            <Ionicons name={MARK_ICON.flower} size={16} color={palette.onEgg} />
+          ) : (
+            <View style={{ width: 12, height: 12, margin: 2, borderRadius: 6, backgroundColor: palette.primary }} />
+          )}
         </View>
         <View style={{ width: 150, alignItems: 'center', gap: space.xs }}>
           <Text variant="small" tone="secondary" style={{ textAlign: 'center' }}>
@@ -118,7 +137,7 @@ export function CycleRing({ model, goal, today }: { model: CycleModel; goal: Goa
         {shown.map((kind) => (
           <View key={kind} style={{ flexDirection: 'row', alignItems: 'center', gap: space.xs }}>
             <KindDot kind={kind} goal={goal} size={20} />
-            <Text variant="caption">{KIND_WORD[kind]}</Text>
+            <Text variant="caption">{kindWord(kind, goal)}</Text>
           </View>
         ))}
       </View>

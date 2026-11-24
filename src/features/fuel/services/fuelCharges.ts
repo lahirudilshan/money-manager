@@ -6,6 +6,7 @@
 import { fuelEntryRepo, subcategoryRepo, transactionRepo, transactionSplitRepo, vehicleRepo } from '~/db/repositories';
 import type { FuelEntry, Transaction } from '~/db/schema';
 import {
+  dateWhenLinked,
   fuelShare,
   isFuelLine,
   matchFills,
@@ -14,14 +15,21 @@ import {
   withVehicleNote,
   type Reading,
 } from '~/features/fuel/logic/fuelCharge';
-import { withMaintenanceCheck } from '~/features/fuel/services/maintenanceReminders';
+import { syncAllMaintenanceReminders, withMaintenanceCheck } from '~/features/fuel/services/maintenanceReminders';
 
 /** What was chosen when the payment was logged or edited. */
 export interface FuelChoice {
   /** null clears the vehicle. */
   vehicleId: string | null;
   /** Set when the meter and litres were typed there and then. */
-  fill?: (Reading & { isFullTank: boolean }) | null;
+  fill?:
+    | (Reading & {
+        isFullTank: boolean;
+        toppedUp?: boolean;
+        topUpLitres?: number | null;
+        station?: string;
+      })
+    | null;
   /** An existing fill-up this payment paid for. */
   linkFillId?: string | null;
 }
@@ -96,13 +104,14 @@ export function applyFuelChoice(transactionId: string, choice: FuelChoice): void
     // Once there is a fill-up, it decides the vehicle.
     vehicleId = existing.vehicleId;
   } else if (linking && !linking.transactionId) {
-    fuelEntryRepo.update(linking.id, { transactionId });
+    fuelEntryRepo.update(linking.id, { transactionId, filledAt: dateWhenLinked(linking, transaction.date) });
+    void syncAllMaintenanceReminders(vehicleRepo.all());
     vehicleId = linking.vehicleId;
   } else if (vehicleId && choice.fill) {
     const vehicle = vehicleRepo.all().find((v) => v.id === vehicleId);
     if (vehicle) {
       const total = fuelAmountOf(transaction);
-      const { odometer, litres, isFullTank } = choice.fill;
+      const { odometer, litres, isFullTank, toppedUp, topUpLitres, station } = choice.fill;
       withMaintenanceCheck(vehicle, () => {
         fuelEntryRepo.create({
           vehicleId: vehicle.id,
@@ -111,9 +120,11 @@ export function applyFuelChoice(transactionId: string, choice: FuelChoice): void
           odometer,
           litres,
           isFullTank,
+          toppedUp: toppedUp ?? null,
+          topUpLitres: topUpLitres ?? null,
           totalMinor: total,
           pricePerLitreMinor: Math.round(total / litres),
-          station: stationIn(`${transaction.name} ${transaction.note ?? ''}`),
+          station: station?.trim() || stationIn(`${transaction.name} ${transaction.note ?? ''}`),
         });
       });
     }
@@ -134,18 +145,28 @@ export function skipFuelCharge(transactionId: string): void {
 }
 
 /**
- * Run an edit to a payment and carry a changed amount to its fill-up. A fill-up
- * whose total was typed differently (a slip rounded by a few rupees) is left.
+ * Run an edit to a payment and carry a changed amount or date to its fill-up.
+ * What was typed differently on the fill-up (a slip rounded by a few rupees, a
+ * corrected day) is left. True when the payment has a fill-up to refresh.
  */
-export function keepFillTotal(transactionId: string, write: () => void): void {
+export function keepFillInStep(transactionId: string, write: () => void): boolean {
   const fill = fuelEntryRepo.byTransaction(transactionId);
   const before = fill ? transactionRepo.byId(transactionId) : null;
-  const follows = Boolean(fill && before && fill.totalMinor === fuelAmountOf(before));
+  const totalFollows = Boolean(fill && before && fill.totalMinor === fuelAmountOf(before));
+  const dateFollows = Boolean(fill && before && fill.filledAt.getTime() === before.date.getTime());
   write();
-  if (!fill || !follows) return;
+  if (!fill) return false;
   const after = transactionRepo.byId(transactionId);
-  if (!after) return;
+  if (!after) return true;
+
+  const patch: Partial<FuelEntry> = {};
   const total = fuelAmountOf(after);
-  if (total <= 0 || total === fill.totalMinor) return;
-  fuelEntryRepo.update(fill.id, { totalMinor: total, pricePerLitreMinor: Math.round(total / fill.litres) });
+  if (totalFollows && total > 0 && total !== fill.totalMinor) {
+    patch.totalMinor = total;
+    patch.pricePerLitreMinor = Math.round(total / fill.litres);
+  }
+  if (dateFollows && after.date.getTime() !== fill.filledAt.getTime()) patch.filledAt = after.date;
+  if (Object.keys(patch).length) fuelEntryRepo.update(fill.id, patch);
+  if (patch.filledAt) void syncAllMaintenanceReminders(vehicleRepo.all());
+  return true;
 }

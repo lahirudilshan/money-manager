@@ -134,7 +134,7 @@ export const TOUR: TourSlide[] = [
     icon: 'car-outline',
     color: addOnColor('fuel'),
     title: 'Fuel & vehicles',
-    line: 'Fuel payments, mileage, service reminders.',
+    line: 'Mileage, trip costs, service reminders.',
     example: 'Engine oil · due in 300 km',
     ai: true,
     addOn: true,

@@ -83,6 +83,19 @@ export function formatImageRef(ref: ImageRef): string | null {
   return parts.length > 0 ? parts.join(SEPARATOR) : null;
 }
 
+/**
+ * A path saved by an earlier install, under this install's Documents folder.
+ *
+ * iOS moves the files along but renames the container around them, so a stored
+ * absolute path stops matching on the next install. What follows /Documents/
+ * still does. Null when the path is not one of ours.
+ */
+export function underDocuments(localUri: string, documentsUri: string): string | null {
+  const found = /\/Containers\/Data\/Application\/[^/]+\/Documents\/(.+)$/.exec(localUri);
+  if (!found || found[1].split('/').includes('..')) return null;
+  return `${documentsUri.replace(/\/$/, '')}/${found[1]}`;
+}
+
 /** A freshly picked photo, on this device and not yet uploaded. */
 export function localRef(uri: string): string | null {
   return formatImageRef({ driveId: null, localUri: uri });

@@ -33,6 +33,7 @@ import { describeDue, STATUS_LABEL } from '~/features/buddyloans/logic/format';
 import { formatAmountInput, formatMoney, parseAmount, toMajor, validateAmount } from '~/shared/lib/money';
 import { miniAppById } from '~/shared/lib/miniApps';
 import { useAppStore } from '~/store/useAppStore';
+import { resolveImageUri } from '~/shared/lib/imageCache';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /** The add-on's accent, from the registry — see the note in `edit.tsx`. */
@@ -221,7 +222,7 @@ export default function BuddyLoanDetail() {
         {loan.imageUri ? (
           <Pressable onPress={() => setViewingImage(loan.imageUri)} accessibilityRole="button" accessibilityLabel="View photo">
             <Image
-              source={{ uri: loan.imageUri }}
+              source={{ uri: resolveImageUri(loan.imageUri) ?? loan.imageUri }}
               style={{ width: '100%', height: 200, borderRadius: radius.lg, backgroundColor: colors.surfaceSunken }}
               resizeMode="cover"
             />

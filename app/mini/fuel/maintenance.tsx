@@ -129,7 +129,7 @@ export default function MaintenanceScreen() {
 
   function saveCondition() {
     if (!vehicle || !condition) return;
-    const odo = Number.parseFloat(boughtAt.replace(/,/g, ''));
+    const odo = Number.parseFloat(boughtAt.replace(/[,\s]/g, ''));
     updateVehicle(vehicle.id, {
       condition,
       acquiredOdometer: Number.isFinite(odo) ? odo : condition === 'new' ? 0 : null,

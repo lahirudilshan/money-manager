@@ -14,6 +14,7 @@ import {
 } from '~/db/schema';
 import { aiFillBlocked } from '~/features/ai/services/aiFill';
 import { ImageUploader } from '~/shared/components/ImageUploader';
+import { parseLitres, parseOdometer } from '~/features/fuel/logic/fuelCharge';
 import { fuelEntryRepo, maintenanceMarkRepo, vehicleServiceRepo } from '~/db/repositories';
 import { KIND_ICON, kindColor } from '~/features/fuel/components/vehicleVisual';
 import { useModalClose } from '~/shared/hooks/useModalClose';
@@ -55,6 +56,7 @@ export default function VehicleEditSheet() {
   const [gotAt, setGotAt] = useState(
     vehicle?.acquiredOdometer != null ? String(Math.round(vehicle.acquiredOdometer)) : '',
   );
+  const [tank, setTank] = useState(vehicle?.tankLitres != null ? String(vehicle.tankLitres) : '');
   const [imageUri, setImageUri] = useState<string | null>(vehicle?.imageUri ?? null);
 
   /*
@@ -66,8 +68,10 @@ export default function VehicleEditSheet() {
    */
   const records = useMemo(() => {
     if (!vehicle) return { earliest: null as Date | null, lowest: null as number | null };
+    const fills = fuelEntryRepo.byVehicle(vehicle.id);
+    const replaced = fills.filter((f) => f.odometerReset).map((f) => f.filledAt.getTime());
     const dated = [
-      ...fuelEntryRepo.byVehicle(vehicle.id).map((f) => ({ at: f.filledAt, odo: f.odometer as number | null })),
+      ...fills.map((f) => ({ at: f.filledAt, odo: f.odometer as number | null })),
       ...vehicleServiceRepo.byVehicle(vehicle.id).map((v) => ({ at: v.servicedAt, odo: v.odometer })),
       ...maintenanceMarkRepo
         .byVehicle(vehicle.id)
@@ -75,12 +79,14 @@ export default function VehicleEditSheet() {
         .map((m) => ({ at: m.doneAt, odo: m.odometer })),
     ];
     const earliest = dated.reduce<Date | null>((min, r) => (!min || r.at < min ? r.at : min), null);
-    const odos = dated.map((r) => r.odo).filter((o): o is number => o != null);
+    // Only the odometer it was got with can be compared to that day's reading.
+    const firstReset = replaced.length ? Math.min(...replaced) : Infinity;
+    const odos = dated.filter((r) => r.at.getTime() < firstReset).map((r) => r.odo).filter((o): o is number => o != null);
     return { earliest, lowest: odos.length ? Math.min(...odos) : null };
   }, [vehicle]);
-  const gotOdo = Number.parseFloat(gotAt.replace(/,/g, ''));
+  const gotOdo = parseOdometer(gotAt);
   const dateTooLate = records.earliest != null && gotOn.getTime() > records.earliest.getTime() + 86_400_000;
-  const odoTooHigh = records.lowest != null && Number.isFinite(gotOdo) && gotOdo > records.lowest;
+  const odoTooHigh = records.lowest != null && gotOdo !== null && gotOdo > records.lowest;
 
   if (!vehicle) {
     return (
@@ -95,7 +101,7 @@ export default function VehicleEditSheet() {
   function save(): boolean {
     if (!vehicle || !name.trim()) return false;
     const y = Number.parseInt(year, 10);
-    const odo = Number.parseFloat(gotAt.replace(/,/g, ''));
+    const odo = parseOdometer(gotAt);
     updateVehicle(vehicle.id, {
       name: name.trim(),
       registration: registration.trim() || null,
@@ -105,15 +111,16 @@ export default function VehicleEditSheet() {
       ...(kind !== vehicle.kind ? { icon: KIND_ICON[kind], color: kindColor(kind) } : {}),
       imageUri,
       make: make.trim() || null,
+      tankLitres: parseLitres(tank),
       model: model.trim() || null,
       year: Number.isFinite(y) && y > 1950 && y <= new Date().getFullYear() + 1 ? y : null,
       engine: engine.trim() || null,
       transmission: kind === 'bike' ? null : transmission,
       condition,
       acquiredAt: gotOn,
-      acquiredOdometer: Number.isFinite(odo) ? odo : condition === 'new' ? 0 : null,
+      acquiredOdometer: odo ?? (condition === 'new' ? 0 : null),
       serviceIntervalKm: (() => {
-        const km = Number.parseFloat(serviceKm.replace(/,/g, ''));
+        const km = Number.parseFloat(serviceKm.replace(/[,\s]/g, ''));
         return Number.isFinite(km) && km >= 500 ? km : null;
       })(),
       serviceIntervalMonths: serviceMonths,
@@ -150,6 +157,13 @@ export default function VehicleEditSheet() {
           value={registration}
           onChangeText={setRegistration}
           placeholder="e.g. CAR-1234"
+        />
+        <Field
+          label="Tank size in litres (optional)"
+          value={tank}
+          onChangeText={setTank}
+          placeholder="e.g. 45"
+          keyboardType="decimal-pad"
         />
         <PillSelect
           label="Type"

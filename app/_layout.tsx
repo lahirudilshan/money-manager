@@ -46,13 +46,15 @@ const DRIVE_PROMPT_SNOOZED_UNTIL = 'drive_attach_prompt_snoozed_until';
 
 /**
  * Drive catch-up work, run at launch and whenever the app comes back to the
- * foreground: fetch photos missing from this phone, then the daily backup if
+ * foreground: keep every photo both here and in Drive, then the daily backup if
  * one is due (see autoBackup.ts). Failure-swallowing — it is background work,
  * and the next launch or resume retries.
  */
 async function runDriveHousekeeping(): Promise<void> {
   const store = useAppStore.getState();
   await store.downloadMissingImages().catch(() => 0);
+  // On every return to the app, not only when a backup is due.
+  await store.uploadPendingImages().catch(() => undefined);
   await store
     .runAutoBackup(Constants.expoConfig?.version ?? '1.0.0')
     .catch(() => 'failed' as const);
@@ -794,6 +796,8 @@ function RootNavigator() {
           <Stack.Screen name="mini/fuel/entry" options={SHEET_ROUTE} />
           <Stack.Screen name="mini/fuel/vehicle" />
           <Stack.Screen name="mini/fuel/history" />
+          <Stack.Screen name="mini/fuel/fill" />
+          <Stack.Screen name="mini/fuel/trip-cost" options={SHEET_ROUTE} />
           <Stack.Screen name="mini/fuel/services" />
           <Stack.Screen name="mini/fuel/maintenance" />
           <Stack.Screen name="mini/fuel/maintenance-item" options={SHEET_ROUTE} />

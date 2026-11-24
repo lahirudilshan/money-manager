@@ -123,6 +123,14 @@ describe('with Fuel & vehicles on', () => {
     expect(repos.fuelEntryRepo.byTransaction(id)?.totalMinor).toBe(rs(5300));
   });
 
+  it('a corrected payment date carries into its fill-up and refreshes the fuel screens', () => {
+    const id = paid(5300).id;
+    const vehicles = S().vehicles;
+    S().updateTransaction(id, { date: new Date('2026-11-05T18:30:00') });
+    expect(repos.fuelEntryRepo.byTransaction(id)?.filledAt).toEqual(new Date('2026-11-05T18:30:00'));
+    expect(S().vehicles).not.toBe(vehicles);
+  });
+
   it('deleting the fill-up puts the payment back to complete', () => {
     const id = paid(5300).id;
     repos.fuelEntryRepo.remove(repos.fuelEntryRepo.byTransaction(id)!.id);

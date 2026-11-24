@@ -14,14 +14,14 @@ export function useCyclePalette(): CyclePalette {
 export const MARK_ICON: Record<DayMark, IconName> = {
   drop: 'water',
   dropOutline: 'water-outline',
-  lock: 'lock-closed',
-  // Closed as well: an open lock would say the day is safe.
-  lockOutline: 'lock-closed-outline',
+  // Plain shields: one with a tick would say the day is safe.
+  shield: 'shield',
+  shieldOutline: 'shield-outline',
   heart: 'heart',
   heartOutline: 'heart-outline',
   flower: 'flower',
-  flowerOutline: 'flower-outline',
-  leaf: 'leaf-outline',
+  leaf: 'leaf',
+  leafOutline: 'leaf-outline',
   clock: 'time',
 };
 
@@ -47,7 +47,7 @@ export function kindLook(kind: DayKind, colors: ThemeColors, palette: CyclePalet
     case 'best':
       return look(palette.best, palette.onBest);
     case 'ovulation':
-      return look(palette.best, palette.onBest);
+      return look(palette.egg, palette.onEgg);
     case 'fertile':
       return look(palette.fertile, palette.onFertile);
     case 'maybe':

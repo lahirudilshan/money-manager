@@ -36,7 +36,7 @@ export const MINI_APPS: MiniApp[] = [
   {
     id: 'fuel',
     name: 'Fuel & vehicles',
-    description: 'Track fill-ups, real tank-to-tank mileage, running costs and services.',
+    description: 'Track fill-ups, real tank-to-tank mileage, trip costs and services.',
     icon: 'car-sport-outline',
     color: '#0E9F6E',
     route: '/mini/fuel',

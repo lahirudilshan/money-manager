@@ -425,7 +425,7 @@ export function useSearchIndex(): {
           flow: 'out',
           kind: 'Fill-up',
           icon: 'water-outline',
-          route: `/mini/fuel/entry?id=${entry.id}`,
+          route: `/mini/fuel/fill?id=${entry.id}`,
           date: at,
         });
       }

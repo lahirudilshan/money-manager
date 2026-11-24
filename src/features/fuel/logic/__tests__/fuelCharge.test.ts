@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDistantMatch, isFuelLine, matchFills, namesFuel, readReading, stationIn, withVehicleNote } from '../fuelCharge';
+import { dateWhenLinked, formatLitres, parseLitres, parseOdometer, isDistantMatch, isFuelLine, matchFills, namesFuel, readReading, stationIn, withVehicleNote } from '../fuelCharge';
 
 const car = { name: 'Car', kind: 'car', fuelType: 'petrol', odometerUnit: 'km' };
 
@@ -43,5 +43,23 @@ describe('fuel charges', () => {
   it('reads the station', () => {
     expect(stationIn('L.I.O.C.FILLING STATION')).toBe('Lanka IOC');
     expect(stationIn('BIOCARE PHARMACY')).toBeNull();
+  });
+});
+
+describe('typed readings and dates', () => {
+  it('reads separators and pump decimals', () => {
+    expect([parseOdometer('47 310'), parseOdometer('47,310'), parseOdometer('12a'), parseOdometer('')]).toEqual([47310, 47310, null, null]);
+    expect([parseLitres('33,8'), parseLitres('0'), parseLitres('')]).toEqual([33.8, null, null]);
+    expect(formatLitres(12.65 + 25)).toBe('37.65');
+    expect(formatLitres(24.613)).toBe('24.613');
+  });
+
+  it('a fill typed later takes the payment day; a chosen day stays', () => {
+    const typed = new Date('2026-10-28T00:38:00');
+    const paidOn = new Date('2026-10-11T12:38:00');
+    const chosen = new Date('2026-10-12T00:00:00');
+    expect(dateWhenLinked({ filledAt: typed, createdAt: typed }, paidOn)).toBe(paidOn);
+    expect(dateWhenLinked({ filledAt: chosen, createdAt: typed }, paidOn)).toBe(chosen);
+    expect(dateWhenLinked({ filledAt: paidOn, createdAt: paidOn }, typed)).toBe(paidOn);
   });
 });

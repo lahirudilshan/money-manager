@@ -73,17 +73,60 @@ export interface Reading {
   litres: number;
 }
 
+/** "47,310" and "47 310" are 47310; anything that is not a reading is null. */
+export function parseOdometer(text: string): number | null {
+  const clean = text.replace(/[,\s]/g, '');
+  const value = Number(clean);
+  return clean && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** A decimal comma ("33,8") is how many keyboards type litres. */
+export function parseLitres(text: string): number | null {
+  const value = Number(text.trim().replace(',', '.'));
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** As pumped: pumps show three decimals, and 24.613 must not read 24.61. */
+export function formatLitres(litres: number): string {
+  return String(Math.round(litres * 1000) / 1000);
+}
+
+/** How full a fill-up was, as the form holds it. */
+export interface FillAmount {
+  /** null until chosen. */
+  isFullTank: boolean | null;
+  toppedUp: boolean;
+  /** Typed litres after the auto-stop. */
+  extra: string;
+}
+
+/** What to save for it, or what is still wrong. */
+export function readFillAmount(
+  amount: FillAmount,
+  litres: number | null,
+): { value: { isFullTank: boolean; toppedUp: boolean; topUpLitres: number | null } | null; error: string | null } {
+  if (amount.isFullTank === null) return { value: null, error: 'Choose some fuel, auto-stop or topped up.' };
+  const toppedUp = amount.isFullTank && amount.toppedUp;
+  let topUpLitres: number | null = null;
+  if (toppedUp && amount.extra.trim()) {
+    topUpLitres = parseLitres(amount.extra);
+    if (topUpLitres === null || (litres !== null && topUpLitres > litres)) {
+      return { value: null, error: 'The extra is part of the litres, so it cannot be more than them.' };
+    }
+  }
+  return { value: { isFullTank: amount.isFullTank, toppedUp, topUpLitres }, error: null };
+}
+
 /** Both or neither: a fill-up cannot be measured from half a reading. */
 export function readReading(odometerText: string, litresText: string): { reading: Reading | null; error: string | null } {
-  const odo = odometerText.replace(/[,\s]/g, '');
-  // A decimal comma ("33,8") is how many keyboards type litres.
-  const litre = litresText.trim().replace(',', '.');
+  const odo = odometerText.trim();
+  const litre = litresText.trim();
   if (!odo && !litre) return { reading: null, error: null };
   if (!odo || !litre) return { reading: null, error: 'Add both the meter and the litres, or leave both empty to finish later.' };
-  const odometer = Number(odo);
-  const litres = Number(litre);
-  if (!Number.isFinite(odometer) || odometer < 0) return { reading: null, error: 'Check the meter reading.' };
-  if (!Number.isFinite(litres) || litres <= 0) return { reading: null, error: 'Check the litres.' };
+  const odometer = parseOdometer(odo);
+  const litres = parseLitres(litre);
+  if (odometer === null) return { reading: null, error: 'Check the meter reading.' };
+  if (litres === null) return { reading: null, error: 'Check the litres.' };
   return { reading: { odometer, litres }, error: null };
 }
 
@@ -92,6 +135,9 @@ export function stationIn(text: string): string | null {
   if (/ceypetco/i.test(text)) return 'Ceypetco';
   if (/\bl\.?\s?i\.?o\.?c\b|\bioc\b/i.test(text)) return 'Lanka IOC';
   if (/sinopec/i.test(text)) return 'Sinopec';
+  if (/\brm parks\b|\bshell\b/i.test(text)) return 'Shell';
+  // Not LAUGFS Gas, which is the cooking cylinder.
+  if (/laugfs\s+(petroleum|filling)/i.test(text)) return 'LAUGFS';
   return null;
 }
 
@@ -124,6 +170,19 @@ function distance(charge: ChargeLike, fill: FillLike): number | null {
   if (off / charge.amountMinor <= 0.01 && days <= 3) return days + (off / charge.amountMinor) * 100;
   if (off === 0 && days <= 31) return 10 + days;
   return null;
+}
+
+/** Opening the form to saving it, at the very most. */
+const TYPING_MS = 30 * 60_000;
+
+/**
+ * The date a fill-up takes when a payment is linked to it. One nobody dated
+ * carries the moment it was typed, often days after the pump, so the payment
+ * says when it was. A date the user chose stays, as does one the payment follows.
+ */
+export function dateWhenLinked(fill: { filledAt: Date; createdAt: Date }, paidAt: Date): Date {
+  const untouched = Math.abs(fill.createdAt.getTime() - fill.filledAt.getTime()) <= TYPING_MS;
+  return untouched && paidAt.getTime() < fill.filledAt.getTime() ? paidAt : fill.filledAt;
 }
 
 /**

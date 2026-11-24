@@ -143,7 +143,7 @@ const STEP_ICON: Record<'end' | 'start' | 'history' | 'test' | 'none', IconName>
   start: 'water-outline',
   history: 'time-outline',
   test: 'flask-outline',
-  none: 'lock-closed',
+  none: 'shield',
 };
 
 function StepCard({ data, goal }: { data: CycleData; goal: Goal }) {

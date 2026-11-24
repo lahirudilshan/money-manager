@@ -1,12 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, Switch, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Field } from '~/shared/components/forms';
 import { Button, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { fuelEntryRepo } from '~/db/repositories';
 import type { FuelEntry } from '~/db/schema';
-import { isDistantMatch, matchFills, readReading, vehicleSummary } from '~/features/fuel/logic/fuelCharge';
+import { FillAmountChoice } from '~/features/fuel/components/FillAmountChoice';
+import { StationFields } from '~/features/fuel/components/StationFields';
+import { lastReadingBy, odometerConflict } from '~/features/fuel/logic/fuel';
+import { isDistantMatch, matchFills, parseOdometer, readFillAmount, readReading, vehicleSummary } from '~/features/fuel/logic/fuelCharge';
 import type { FuelChoice } from '~/features/fuel/services/fuelCharges';
 import { useAppSelector } from '~/store/useAppStore';
 import { readableOn, washFor } from '~/shared/theme';
@@ -17,7 +20,11 @@ export interface FuelDraft {
   linkFillId: string | null;
   odometer: string;
   litres: string;
-  isFullTank: boolean;
+  /** null until chosen. */
+  isFullTank: boolean | null;
+  toppedUp: boolean;
+  extra: string;
+  station: string;
   touched: boolean;
 }
 
@@ -26,7 +33,10 @@ const emptyDraft = (vehicleId: string | null = null): FuelDraft => ({
   linkFillId: null,
   odometer: '',
   litres: '',
-  isFullTank: true,
+  isFullTank: null,
+  toppedUp: false,
+  extra: '',
+  station: '',
   touched: false,
 });
 
@@ -34,15 +44,16 @@ const emptyDraft = (vehicleId: string | null = null): FuelDraft => ({
 export function useFuelDraft(initialVehicleId: string | null = null) {
   const [draft, setDraft] = useState<FuelDraft>(() => emptyDraft(initialVehicleId));
   const typed = draft.vehicleId && !draft.linkFillId ? readReading(draft.odometer, draft.litres) : { reading: null, error: null };
+  const filled = typed.reading ? readFillAmount(draft, typed.reading.litres) : null;
   /** undefined when untouched, so saving changes nothing about fuel. */
   const choice: FuelChoice | undefined = draft.touched
     ? {
         vehicleId: draft.vehicleId,
         linkFillId: draft.linkFillId,
-        fill: typed.reading ? { ...typed.reading, isFullTank: draft.isFullTank } : null,
+        fill: typed.reading && filled?.value ? { ...typed.reading, ...filled.value, station: draft.station } : null,
       }
     : undefined;
-  return { draft, setDraft, choice, error: typed.error, reset: () => setDraft(emptyDraft()) };
+  return { draft, setDraft, choice, error: typed.error ?? filled?.error ?? null, reset: () => setDraft(emptyDraft()) };
 }
 
 const shortDate = (date: Date) => date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
@@ -104,16 +115,18 @@ export function FuelChargeFields({
         <Text variant="small" tone="secondary">
           No vehicles yet. This still saves, and waits in Fuel & vehicles to complete.
         </Text>
-        <Button label="Add a vehicle" icon="add" variant="secondary" size="sm" onPress={() => router.push('/mini/fuel/vehicle-edit')} />
+        <Button label="Add a vehicle" icon="add" variant="secondary" size="sm" onPress={() => router.push('/mini/fuel/vehicle')} />
       </View>
     );
   }
 
   const linking = match !== null && draft.linkFillId === match.id;
   const matchOwner = match ? vehicles.find((v) => v.id === match.vehicleId) : undefined;
-  const last = vehicle
-    ? fills.filter((f) => f.vehicleId === vehicle.id).reduce<number | null>((max, f) => Math.max(max ?? 0, f.odometer), null)
-    : null;
+  // As of the payment's own day: completing an old payment is not a step backwards.
+  const own = vehicle ? fills.filter((f) => f.vehicleId === vehicle.id) : [];
+  const last = lastReadingBy(own, date)?.odometer;
+  const typedOdometer = parseOdometer(draft.odometer);
+  const conflict = typedOdometer === null ? null : odometerConflict(own, typedOdometer, date);
 
   return (
     <View style={{ gap: space.sm }}>
@@ -186,18 +199,18 @@ export function FuelChargeFields({
             </View>
           </Row>
           {draft.odometer || draft.litres ? (
-            <Row justify="space-between" align="center">
-              <Text variant="small">Filled the tank</Text>
-              <Switch value={draft.isFullTank} onValueChange={(isFullTank) => set({ isFullTank })} accessibilityLabel="Filled the tank" />
-            </Row>
+            <>
+              <FillAmountChoice value={draft} onChange={(amount) => set(amount)} />
+              <StationFields station={draft.station} onChange={(station) => set({ station })} />
+            </>
           ) : null}
           {error ? (
             <Text variant="caption" color={readableOn(colors.danger, colors.canvas)}>
               {error}
             </Text>
-          ) : last && Number(draft.odometer.replace(/,/g, '')) > 0 && Number(draft.odometer.replace(/,/g, '')) < last ? (
+          ) : conflict ? (
             <Text variant="caption" color={readableOn(colors.pending, colors.canvas)}>
-              {`Lower than the last reading, ${last.toLocaleString()}. Check it.`}
+              {`${conflict.kind === 'below' ? 'Lower' : 'Higher'} than ${conflict.fill.odometer.toLocaleString()} on ${shortDate(conflict.fill.filledAt)}. Check it.`}
             </Text>
           ) : null}
         </>

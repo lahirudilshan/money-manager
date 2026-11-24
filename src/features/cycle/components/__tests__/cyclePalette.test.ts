@@ -28,6 +28,7 @@ describe.each(['light', 'dark'] as const)('cycle palette, %s', (mode) => {
     ['period', p.onPeriod, p.period],
     ['expected', p.onPeriodSoft, p.periodSoft],
     ['best', p.onBest, p.best],
+    ['egg release', p.onEgg, p.egg],
     ['fertile', p.onFertile, p.fertile],
     ['maybe', p.onMaybe, p.maybe],
     ['care', p.onCare, p.care],

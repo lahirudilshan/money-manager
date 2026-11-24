@@ -8,7 +8,7 @@
  */
 
 import { bestDays, cautionDays, fertileDays, type CycleModel, type Goal } from './cycle';
-import { dayKind, KIND_WORD } from './guide';
+import { dayWord } from './guide';
 
 export interface CycleInsight {
   headline: string;
@@ -48,7 +48,7 @@ export function cycleAiPrompt(model: CycleModel, goal: Goal, today: string): str
     `Goal: ${goal === 'conceive' ? 'trying to conceive' : goal === 'avoid' ? 'avoiding pregnancy' : 'just tracking'}.`,
     `Logged cycle lengths (days, oldest first): ${s.lengths.length ? s.lengths.join(', ') : 'none yet — using a typical length'}.`,
     `Cycle length used: ${s.estimate} days. Period length: ${s.periodLength} days. Regular: ${s.regular === null ? 'not enough data' : s.regular ? 'yes' : 'no'}.`,
-    `Today: cycle day ${t.cycleDay ?? 'unknown'}, shown as "${KIND_WORD[dayKind(model, goal, t)]}".`,
+    `Today: cycle day ${t.cycleDay ?? 'unknown'}, shown as "${dayWord(model, goal, t)}".`,
     model.lateBy > 0 ? `The period is ${model.lateBy} days late.` : `Next period expected ${model.nextPeriod ?? 'unknown'}.`,
     `Today is ${today}. Fertile days ahead: ${fertile ? `${fertile.from} to ${fertile.to}` : 'none found'}. Best days ahead: ${best ? `${best.from} to ${best.to}` : 'none found'}. For avoiding pregnancy: ${care ? `protection from ${care.from} to ${care.to}, other days lower but not zero` : 'protection every day, no day can be ruled out'}.`,
     `Ovulation estimate rests on: ${model.current?.source ?? 'nothing yet'}${model.current?.source === 'lh' ? ' (a positive LH test)' : ''}.`,

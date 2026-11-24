@@ -29,7 +29,7 @@ import {
   isAutoBackupDue,
 } from '~/features/backup/logic/autoBackup';
 import { parseImageRef } from '~/shared/lib/imageRef';
-import { resolveImageUri } from '~/shared/lib/imageCache';
+import { isKeptLocally, localFile } from '~/shared/lib/imageCache';
 import type { RecoveryReport } from '~/features/backup/logic/recoverRows';
 import {
   applyUpload,
@@ -165,13 +165,14 @@ import {
   subcategoryRepo,
   vehicleRepo,
   maintenanceMarkRepo,
+  fuelEntryRepo,
   healthPersonRepo,
   transactionRepo,
   transactionSplitRepo,
   SETTINGS_KEYS,
 } from '../db/repositories';
 import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
-import { applyFuelChoice, keepFillTotal, syncFuelNote, type FuelChoice } from '~/features/fuel/services/fuelCharges';
+import { applyFuelChoice, keepFillInStep, syncFuelNote, type FuelChoice } from '~/features/fuel/services/fuelCharges';
 import { seedHealthSample } from '~/features/health/logic/seedHealth';
 import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanceReminders';
 import {
@@ -1128,10 +1129,14 @@ const IMAGE_DOWNLOAD_BATCH = 25;
 /** The pass `uploadPendingImages` is running, so a second call joins it. */
 let uploadInFlight: Promise<ImageSyncReport> | null = null;
 
+const MAX_UPLOAD_PASSES = 20;
+
 /** One bounded upload pass — see `uploadPendingImages`. */
 async function runUploadPass(get: () => AppState): Promise<ImageSyncReport> {
   const pending = pendingUploads(attachmentRepo.withImages());
-  const batch = nextBatch(pending);
+  // Only what this phone can send: a file that is gone held a place in every
+  // batch, and ten of them stopped every photo behind them for good.
+  const batch = nextBatch(pending.filter((item) => localFile(item.localUri) !== null));
   if (batch.length === 0) return { uploaded: 0, failed: 0, remaining: 0 };
 
   const outcomes: UploadOutcome[] = [];
@@ -1143,7 +1148,7 @@ async function runUploadPass(get: () => AppState): Promise<ImageSyncReport> {
       // Documents add-on files mirror the user's own folders in Drive.
       item.table === 'doc_files' ? attachmentRepo.docFileMeta(item.rowId) : undefined,
     );
-    const result = await uploadAttachment(item.localUri, placement.filename, placement.folders);
+    const result = await uploadAttachment(localFile(item.localUri) ?? item.localUri, placement.filename, placement.folders);
 
     if (!result.ok) {
       outcomes.push({
@@ -1169,6 +1174,20 @@ async function runUploadPass(get: () => AppState): Promise<ImageSyncReport> {
   const report = describeImageSync(outcomes, pending.length);
   if (report.uploaded > 0) get().refreshBoard();
   return report;
+}
+
+/**
+ * Batches, until every photo is in Drive or a batch gets nowhere (offline,
+ * signed out). The cap stops a Drive that keeps answering oddly from looping.
+ */
+async function uploadUntilDone(get: () => AppState): Promise<ImageSyncReport> {
+  let report = await runUploadPass(get);
+  let sent = report.uploaded;
+  for (let pass = 1; pass < MAX_UPLOAD_PASSES && report.uploaded > 0 && report.remaining > 0; pass += 1) {
+    report = await runUploadPass(get);
+    sent += report.uploaded;
+  }
+  return { ...report, uploaded: sent };
 }
 
 export const useAppStore = create<AppState>((set, get, api) => ({
@@ -1475,7 +1494,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * same file twice — leaving an orphan copy in the user's Drive.
      */
     if (uploadInFlight) return uploadInFlight;
-    uploadInFlight = runUploadPass(get).finally(() => {
+    uploadInFlight = uploadUntilDone(get).finally(() => {
       uploadInFlight = null;
     });
     return uploadInFlight;
@@ -1607,8 +1626,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
         const { driveId } = parseImageRef(row.image_uri);
         // A Documents file may be a .docx; it is cached under its own extension.
         const extension = table === 'doc_files' ? attachmentRepo.docFileExtension(row.id) : undefined;
-        // In Drive, and neither the original nor a cached copy is here.
-        if (!driveId || resolveImageUri(row.image_uri, extension)) continue;
+        // In Drive, and no lasting copy is here.
+        if (!driveId || isKeptLocally(row.image_uri, extension)) continue;
         if (tried >= IMAGE_DOWNLOAD_BATCH) break;
         tried += 1;
         if (await downloadAttachment(driveId, extension)) fetched += 1;
@@ -2776,7 +2795,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       // Correcting a tank edits it, so it keeps its vehicle and fill-up.
       if (paid.length === 1 && isFuelLine(line) && parseEnabled(get().miniApps).has('fuel')) {
         const { id } = paid[0];
-        keepFillTotal(id, () =>
+        keepFillInStep(id, () =>
           transactionRepo.update(id, {
             amountMinor: input.amountMinor,
             date: input.date,
@@ -2833,7 +2852,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
    * attributed, never a second copy of the money (see `transactionSplits`).
    */
   setTransactionSplits(transactionId, parts) {
-    keepFillTotal(transactionId, () =>
+    const hasFill = keepFillInStep(transactionId, () =>
       transactionSplitRepo.replace(
         transactionId,
         parts.map((part) => ({
@@ -2856,17 +2875,22 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
 
     get().refreshBoard();
+    // The fuel screens re-read fill-ups only when the mini-app data changes.
+    if (hasFill) get().refreshMiniAppData();
   },
 
   updateTransaction(id, patch) {
     // Keep the period in sync if the date moved to another month.
     const next = patch.date ? { ...patch, period: periodKey(patch.date) } : patch;
-    keepFillTotal(id, () => transactionRepo.update(id, next));
+    const hasFill = keepFillInStep(id, () => transactionRepo.update(id, next));
     get().refreshBoard();
+    if (hasFill) get().refreshMiniAppData();
   },
   deleteTransaction(id) {
+    const hasFill = fuelEntryRepo.byTransaction(id) !== null;
     transactionRepo.remove(id);
     get().refreshBoard();
+    if (hasFill) get().refreshMiniAppData();
   },
 
   addCard(input) {

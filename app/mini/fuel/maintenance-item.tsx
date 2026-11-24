@@ -150,7 +150,7 @@ export default function MaintenanceItemSheet() {
 
   function markDone() {
     if (!vehicle || !entry) return;
-    const odo = Number.parseFloat(odometer.replace(/,/g, ''));
+    const odo = Number.parseFloat(odometer.replace(/[,\s]/g, ''));
     addMaintenanceMark({
       vehicleId: vehicle.id,
       itemKey: entry.item.key,
@@ -187,7 +187,7 @@ export default function MaintenanceItemSheet() {
 
   function saveInterval() {
     if (!vehicle || !entry) return;
-    const km = Number.parseFloat(editKm.replace(/,/g, ''));
+    const km = Number.parseFloat(editKm.replace(/[,\s]/g, ''));
     const months = Number.parseInt(editMonths, 10);
     maintenanceOverrideRepo.put(vehicle.id, entry.item.key, {
       title: override?.title ?? null,

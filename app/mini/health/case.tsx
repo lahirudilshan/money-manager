@@ -21,6 +21,7 @@ import {
   type ReadingContext,
 } from '../../../src/db/schema';
 import { useAppStore } from '../../../src/store/useAppStore';
+import { resolveImageUri } from '~/shared/lib/imageCache';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
@@ -435,7 +436,7 @@ function LinkedRow({
     >
       {imageUri ? (
         <Image
-          source={{ uri: imageUri }}
+          source={{ uri: resolveImageUri(imageUri) ?? imageUri }}
           style={{
             width: 36,
             height: 36,

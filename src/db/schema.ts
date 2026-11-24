@@ -1017,6 +1017,12 @@ export const fuelEntries = sqliteTable(
      * window is not reported as a real one.
      */
     missedPrevious: integer('missed_previous', { mode: 'boolean' }).notNull().default(false),
+    /** Full, then more after the pump's auto-stop. Null is the auto-stop. */
+    toppedUp: integer('topped_up', { mode: 'boolean' }),
+    /** How much of `litres` went in after the stop; null when not noted. */
+    topUpLitres: real('top_up_litres'),
+    /** The odometer was replaced or reset before this reading. */
+    odometerReset: integer('odometer_reset', { mode: 'boolean' }),
     pricePerLitreMinor: integer('price_per_litre_minor'),
     totalMinor: integer('total_minor'),
     transactionId: text('transaction_id').references(() => transactions.id, {

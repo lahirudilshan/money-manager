@@ -8,6 +8,7 @@ import { Screen } from '~/shared/components/Screen';
 import { Field, PillSelect } from '~/shared/components/forms';
 import { ImageUploader } from '~/shared/components/ImageUploader';
 import { DatePickerField } from '~/shared/components/DatePickerField';
+import { parseOdometer } from '~/features/fuel/logic/fuelCharge';
 import { fuelEntryRepo } from '~/db/repositories';
 import {
   FUEL_TYPE_LABEL,
@@ -72,7 +73,7 @@ export default function VehiclesScreen() {
 
   function handleSave() {
     if (!finalName) return;
-    const odo = Number.parseFloat(odometerNow.replace(/,/g, ''));
+    const odo = parseOdometer(odometerNow);
     addVehicle({
       name: finalName,
       registration: registration.trim() || null,
@@ -84,7 +85,7 @@ export default function VehiclesScreen() {
       imageUri,
       // The maintenance schedule's baseline — see `vehicles.condition`.
       condition,
-      acquiredOdometer: Number.isFinite(odo) ? odo : condition === 'new' ? 0 : null,
+      acquiredOdometer: odo ?? (condition === 'new' ? 0 : null),
       acquiredAt: gotOn,
       // The exact model, for matching the schedule to its owner's manual.
       make: make.trim() || null,
@@ -95,7 +96,7 @@ export default function VehiclesScreen() {
       })(),
       // How often it is serviced — groups "Next services" into real visits.
       serviceIntervalKm: (() => {
-        const km = Number.parseFloat(serviceKm.replace(/,/g, ''));
+        const km = Number.parseFloat(serviceKm.replace(/[,\s]/g, ''));
         return Number.isFinite(km) && km >= 500 ? km : null;
       })(),
     });

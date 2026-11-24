@@ -26,6 +26,6 @@ export function Possessive(who: Who): string {
 
 export const GOALS: readonly { key: Goal; title: string; line: string; icon: string }[] = [
   { key: 'conceive', title: 'Trying for a baby', line: 'See the best days to try', icon: 'heart-outline' },
-  { key: 'avoid', title: 'Avoiding a pregnancy', line: 'See when to take extra care', icon: 'lock-closed-outline' },
+  { key: 'avoid', title: 'Avoiding a pregnancy', line: 'See when to take extra care', icon: 'shield-outline' },
   { key: 'track', title: 'Just keeping track', line: 'Know when the next period is coming', icon: 'calendar-outline' },
 ];

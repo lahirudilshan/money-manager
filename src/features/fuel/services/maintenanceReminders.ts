@@ -56,6 +56,7 @@ export function vehicleMaintenancePlan(vehicle: Vehicle, today = new Date()): Ma
   const marks = maintenanceMarkRepo.byVehicle(vehicle.id);
   const linked = new Set(marks.map((m) => m.serviceId).filter(Boolean));
 
+  const fills = fuelEntryRepo.byVehicle(vehicle.id);
   return maintenancePlan({
     vehicle,
     today,
@@ -71,9 +72,8 @@ export function vehicleMaintenancePlan(vehicle: Vehicle, today = new Date()): Ma
         confirmed: s.coverageConfirmed || linked.has(s.id) || lines.some((l) => l.itemKey !== null),
       };
     }),
-    readings: fuelEntryRepo
-      .byVehicle(vehicle.id)
-      .map((f) => ({ at: f.filledAt, odometer: f.odometer })),
+    readings: fills.map((f) => ({ at: f.filledAt, odometer: f.odometer })),
+    odometerResets: fills.filter((f) => f.odometerReset).map((f) => ({ at: f.filledAt, odometer: f.odometer })),
   });
 }
 

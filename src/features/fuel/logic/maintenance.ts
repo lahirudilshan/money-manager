@@ -965,6 +965,8 @@ export interface MaintenanceItemStatus {
   expectedDate: Date | null;
   /** When the DISTANCE limit is reached at the usual daily distance (null if unknown). */
   kmDate: Date | null;
+  /** The interval being counted, when there is a distance one. */
+  intervalKm?: number | null;
 }
 
 export interface MaintenancePlan {
@@ -1170,6 +1172,26 @@ function baselineFor(
 }
 
 /**
+ * A reading from any date as it would read on today's odometer.
+ *
+ * At each replacement the new one's first reading stands where the old one's
+ * last left off. The distance between those two is unknown, and taken as none.
+ */
+export function currentScale(
+  readings: readonly { at: Date; odometer: number }[],
+  resets: readonly { at: Date; odometer: number }[],
+): (at: Date, odometer: number) => number {
+  const ordered = [...resets].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const shifts = ordered.map((reset, i) => {
+    const since = i > 0 ? ordered[i - 1].at.getTime() : -Infinity;
+    const old = readings.filter((r) => r.at.getTime() >= since && r.at.getTime() < reset.at.getTime());
+    return old.length ? reset.odometer - Math.max(...old.map((r) => r.odometer)) : 0;
+  });
+  return (at, odometer) =>
+    ordered.reduce((value, reset, i) => (at.getTime() < reset.at.getTime() ? value + shifts[i] : value), odometer);
+}
+
+/**
  * The status of every item on a vehicle's schedule.
  *
  * Sorted most urgent first: overdue, then due soon, then by how soon it is
@@ -1180,6 +1202,8 @@ export function maintenancePlan(input: {
   marks: readonly MaintenanceMarkInput[];
   services: readonly ServiceHistoryInput[];
   readings: readonly { at: Date; odometer: number }[];
+  /** When the odometer was replaced, each time, with its first reading after. */
+  odometerResets?: readonly { at: Date; odometer: number }[];
   /** This vehicle's own schedule changes. */
   overrides?: readonly ScheduleOverrideInput[];
   today?: Date;
@@ -1196,20 +1220,23 @@ export function maintenancePlan(input: {
   ];
   // The reading it was got at counts too: a car added today at 64,000 km with
   // no fill-up yet is at 64,000, not "unknown".
+  const acquiredAt = vehicle.acquiredAt ?? vehicle.createdAt;
+  const onDash = currentScale(allReadings, input.odometerResets ?? []);
   const odometers = [
-    ...allReadings.map((r) => r.odometer),
-    ...(vehicle.acquiredOdometer != null ? [vehicle.acquiredOdometer] : []),
+    ...allReadings.map((r) => onDash(r.at, r.odometer)),
+    ...(vehicle.acquiredOdometer != null ? [onDash(acquiredAt, vehicle.acquiredOdometer)] : []),
   ];
   const currentOdometer = odometers.length > 0 ? Math.max(...odometers) : null;
   // Every reading off the dash: fill-ups, garage visits, things marked done,
   // and the odometer the vehicle was got at. Misdated ones are filtered out
   // inside (see `trustworthyReadings`).
-  const rate = drivingRate([
+  const dated = [
     ...allReadings,
-    ...(vehicle.acquiredOdometer != null
-      ? [{ at: vehicle.acquiredAt ?? vehicle.createdAt, odometer: vehicle.acquiredOdometer }]
-      : []),
-  ]);
+    ...(vehicle.acquiredOdometer != null ? [{ at: acquiredAt, odometer: vehicle.acquiredOdometer }] : []),
+  ].map((r) => ({ at: r.at, odometer: onDash(r.at, r.odometer) }));
+  // Lifted clear of zero: readings from before a replacement can land below it.
+  const lift = Math.max(0, ...dated.map((r) => -r.odometer));
+  const rate = drivingRate(dated.map((r) => ({ at: r.at, odometer: r.odometer + lift })));
   const perDay = rate?.perDay ?? null;
 
   const schedule = vehicleSchedule(vehicle.kind, vehicle.fuelType, input.overrides, {
@@ -1244,7 +1271,8 @@ export function maintenancePlan(input: {
     const months =
       base.source === 'factory' ? undefined : isFirst ? (item.firstMonths ?? item.everyMonths) : item.everyMonths;
 
-    const dueOdometer = km != null && base.odometer != null ? base.odometer + km : null;
+    // Due on today's dash; `lastDone` keeps the reading as it was written down.
+    const dueOdometer = km != null && base.odometer != null ? onDash(base.date, base.odometer) + km : null;
     const dueDate = months != null ? addMonths(base.date, months) : null;
     const remainingKm =
       dueOdometer != null && currentOdometer != null ? dueOdometer - currentOdometer : null;
@@ -1283,6 +1311,7 @@ export function maintenancePlan(input: {
       remainingDays,
       expectedDate: expected,
       kmDate: byDistance,
+      intervalKm: km ?? null,
     };
   });
 
@@ -1549,7 +1578,7 @@ export function progressOf(entry: MaintenanceItemStatus, today = new Date()): nu
   if (!base) return null;
   const fractions: number[] = [];
   if (entry.dueOdometer != null && base.odometer != null && entry.remainingKm != null) {
-    const span = entry.dueOdometer - base.odometer;
+    const span = entry.intervalKm ?? entry.dueOdometer - base.odometer;
     if (span > 0) fractions.push((span - entry.remainingKm) / span);
   }
   if (entry.dueDate) {

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { View } from 'react-native';
-import { WebView } from 'react-native-webview';
+import { Text } from '~/shared/components/ui';
+import { loadWebView } from '~/shared/lib/webView';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { PLACE_KINDS, scriptSafeJson, type PlanPlace } from '../logic/tripPlan';
 
@@ -37,6 +38,7 @@ export function PlanMap({
   focus?: number | null;
 }) {
   const { colors, radius } = useTheme();
+  const WebView = useMemo(loadWebView, []);
 
   const html = useMemo(() => {
     const data = pins.map((p) => ({
@@ -93,13 +95,14 @@ export function PlanMap({
         backgroundColor: colors.surfaceSunken,
       }}
     >
+      {WebView ? (
       <WebView
         originWhitelist={ALLOWED_ORIGINS}
         // The map never navigates: a tap on the OSM attribution or anything
         // injected must not turn this view into a browser.
-        onShouldStartLoadWithRequest={(req) => req.url === 'about:blank' || req.url.startsWith('https://localhost')}
+        onShouldStartLoadWithRequest={(req: { url: string }) => req.url === 'about:blank' || req.url.startsWith('https://localhost')}
         source={{ html, baseUrl: 'https://localhost/' }}
-        onMessage={(e) => {
+        onMessage={(e: { nativeEvent: { data: string } }) => {
           const i = Number(e.nativeEvent.data);
           if (Number.isInteger(i)) onSelect?.(i);
         }}
@@ -110,6 +113,13 @@ export function PlanMap({
         accessibilityLabel={`Map with ${pins.length} places`}
         style={{ backgroundColor: 'transparent' }}
       />
+      ) : (
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <Text variant="caption" tone="secondary">
+            The map needs the latest build of Dayly. Your places are still listed.
+          </Text>
+        </View>
+      )}
     </View>
   );
 }

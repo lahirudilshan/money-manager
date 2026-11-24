@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Label, Text } from '~/shared/components/ui';
 import { openAttachment } from '~/shared/lib/attachmentPicker';
 import { resolveImageUri } from '~/shared/lib/imageCache';
+import { hasWebView } from '~/shared/lib/webView';
 import { fileKindOf } from '~/shared/lib/fileKinds';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
@@ -25,7 +26,7 @@ export interface ViewableDocument {
 }
 
 /** Photos get the zoomable image reader; everything else goes to WebKit. */
-function isImagePath(path: string | null): boolean {
+export function isImagePath(path: string | null): boolean {
   return path !== null && fileKindOf(path) === 'image';
 }
 
@@ -38,7 +39,7 @@ function isImagePath(path: string | null): boolean {
  */
 export function canRenderPdf(): boolean {
   try {
-    return UIManager.hasViewManagerConfig?.('RNCWebView') ?? false;
+    return hasWebView() && (UIManager.hasViewManagerConfig?.('RNCWebView') ?? false);
   } catch {
     return false;
   }

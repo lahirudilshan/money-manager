@@ -5,7 +5,7 @@ import { Surface, Text } from '~/shared/components/ui';
 import { MONTH_NAMES } from '~/shared/lib/dates';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { dayNumber, fromIso, toIso, type CycleModel, type Goal } from '../logic/cycle';
-import { dayKind, dayMark, dayMeaning, fertileDuringPeriod, KIND_WORD, legendKinds } from '../logic/guide';
+import { dayMark, dayMeaning, dayWord, fertileDuringPeriod, kindWord, legendKinds, shownKind } from '../logic/guide';
 import { KindDot, SoftButton } from './CycleParts';
 import { kindLook, MARK_ICON, useCyclePalette } from './cycleVisual';
 
@@ -132,7 +132,7 @@ export function CycleCalendar({
   const palette = useCyclePalette();
   const [selected, setSelected] = useState(today);
   const info = model.info(selected);
-  const kind = dayKind(model, goal, info);
+  const kind = shownKind(model, goal, info);
   const future = dayNumber(selected) > dayNumber(today);
 
   return (
@@ -143,9 +143,12 @@ export function CycleCalendar({
         ahead={AHEAD_MONTHS}
         renderDay={(day) => {
           const d = model.info(day);
-          const k = dayKind(model, goal, d);
+          const k = shownKind(model, goal, d);
           const look = kindLook(k, colors, palette);
+          const egg = k === 'ovulation';
           const also = fertileDuringPeriod(model, goal, d);
+          // A little larger than the other days, and nothing else on it.
+          const dot = egg ? 42 : 40;
           const mark = dayMark(model, goal, d);
           const alsoColor = goal === 'avoid' ? palette.onProtect : palette.onMaybe;
           const isToday = day === today;
@@ -155,7 +158,7 @@ export function CycleCalendar({
               onPress={() => setSelected(day)}
               accessibilityRole="button"
               accessibilityState={{ selected: on }}
-              accessibilityLabel={`${dayTitle(day)}${isToday ? ', today' : ''}, ${KIND_WORD[k]}${also ? ', may also be fertile' : ''}`}
+              accessibilityLabel={`${dayTitle(day)}${isToday ? ', today' : ''}, ${dayWord(model, goal, d)}${also && !egg ? ', may also be fertile' : ''}`}
               style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
             >
               <View
@@ -171,9 +174,9 @@ export function CycleCalendar({
               >
                 <View
                   style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
+                    width: dot,
+                    height: dot,
+                    borderRadius: dot / 2,
                     backgroundColor: look.fill ?? 'transparent',
                     borderWidth: look.border ? 1.5 : 0,
                     borderStyle: look.border ? 'dashed' : 'solid',
@@ -182,12 +185,12 @@ export function CycleCalendar({
                     justifyContent: 'center',
                   }}
                 >
-                  {mark ? <Ionicons name={MARK_ICON[mark]} size={13} color={look.ink} /> : null}
+                  {mark ? <Ionicons name={MARK_ICON[mark]} size={egg ? 16 : 13} color={look.ink} /> : null}
                   <Text variant={mark ? 'caption' : 'small'} color={look.ink} style={{ fontWeight: isToday ? '800' : '700', fontVariant: ['tabular-nums'] }}>
                     {Number(day.slice(8))}
                   </Text>
                 </View>
-                {also ? (
+                {also && !egg ? (
                   // Bleeding and fertile at once: the drop inside, this on the corner.
                   <View
                     style={{
@@ -202,7 +205,7 @@ export function CycleCalendar({
                       justifyContent: 'center',
                     }}
                   >
-                    <Ionicons name={goal === 'avoid' ? 'lock-closed' : goal === 'conceive' ? 'heart' : 'flower'} size={12} color={alsoColor} />
+                    <Ionicons name={goal === 'avoid' ? MARK_ICON.shield : goal === 'conceive' ? MARK_ICON.heart : MARK_ICON.leaf} size={12} color={alsoColor} />
                   </View>
                 ) : null}
                 {loggedDays.has(day) ? (
@@ -221,7 +224,7 @@ export function CycleCalendar({
             <Text variant="caption" tone="secondary">
               {`${selected === today ? 'Today, ' : ''}${dayTitle(selected)}${info.cycleDay ? ` · day ${info.cycleDay}` : ''}`}
             </Text>
-            <Text variant="bodyStrong">{KIND_WORD[kind]}</Text>
+            <Text variant="bodyStrong">{dayWord(model, goal, info)}</Text>
           </View>
         </View>
         <Text variant="small" tone="secondary">
@@ -241,7 +244,7 @@ export function CycleCalendar({
             <View key={k} style={{ width: '50%', flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingRight: space.xs }}>
               <KindDot kind={k} goal={goal} size={28} />
               <Text variant="caption" style={{ flex: 1 }}>
-                {KIND_WORD[k]}
+                {kindWord(k, goal)}
               </Text>
             </View>
           ))}
