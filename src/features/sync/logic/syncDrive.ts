@@ -33,6 +33,8 @@ import {
   updateSyncFileRequest,
 } from '~/features/backup/logic/driveSync';
 import { applyMerged, exportForSync } from '~/features/backup/logic/backupRepo';
+import { decodeSyncContents, encodeSyncFile } from '~/features/backup/logic/backupCodec';
+import { hasBackupPassword } from '~/features/backup/logic/backupKey';
 import { resolveCollisions } from './collisions';
 import { holdBack, type HeldRow } from './holdBack';
 import { describeMerge, mergeTables, pruneTombstones } from './merge';
@@ -51,6 +53,11 @@ export interface SyncResult {
   error?: string;
   /** True when the Google account needs reconnecting. */
   signedOut?: boolean;
+  /**
+   * True when sync is waiting on the backup password: none is set on this
+   * phone, or the shared file is sealed with one this phone has not been given.
+   */
+  needsPassword?: boolean;
   /** Old Drive rows left out on this phone — see holdBack.ts. Store it with `at`. */
   heldBack?: HeldRow[];
 }
@@ -101,6 +108,11 @@ export async function runSync(
 ): Promise<SyncResult & { fileId?: string }> {
   const empty = { pulled: 0, pushed: 0, conflicts: 0 };
 
+  // The shared file is always encrypted; without a key there is nothing to write with.
+  if (!hasBackupPassword()) {
+    return { ok: false, ...empty, needsPassword: true, error: 'Set your backup password to sync.' };
+  }
+
   const token = await drive.token();
   if (!token) {
     return {
@@ -133,7 +145,7 @@ export async function runSync(
    */
   if (!fileId) {
     const mine = exportForSync();
-    const contents = JSON.stringify(pruneTombstones(mine, now));
+    const contents = encodeSyncFile(pruneTombstones(mine, now));
     const created = await drive.send(createSyncFileRequest(token, folder, contents));
     const newId = parseSyncFileId({ files: [created] }) ?? idOf(created);
     if (!newId) {
@@ -155,7 +167,13 @@ export async function runSync(
     return { ok: false, ...empty, error: downloaded.error ?? 'Could not read the sync file.' };
   }
 
-  const theirs = parseSyncFile(downloaded.contents);
+  const decoded = decodeSyncContents(downloaded.contents, parseSyncFile);
+  if (!decoded.ok && decoded.needsPassword) {
+    // Another phone set (or changed) the backup password. Nothing is touched
+    // until this phone is given it.
+    return { ok: false, ...empty, needsPassword: true, error: 'Enter the backup password to keep syncing.' };
+  }
+  const theirs = decoded.ok ? decoded.value : null;
   if (!theirs) {
     /*
      * A corrupt file is NOT overwritten.
@@ -190,7 +208,7 @@ export async function runSync(
   const shared = { ...merged };
   // Held rows are only left out here; Drive keeps them as they were.
   for (const [table, rows] of Object.entries(incoming.rows)) shared[table] = [...(shared[table] ?? []), ...rows];
-  const contents = JSON.stringify(pruneTombstones(shared, now));
+  const contents = encodeSyncFile(pruneTombstones(shared, now));
   const uploaded = await drive.send(updateSyncFileRequest(token, fileId, contents));
   if (!uploaded) {
     return {

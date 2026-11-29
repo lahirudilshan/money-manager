@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 /*
  * `backupRepo` reaches for expo-sqlite, which does not exist under node. The
@@ -14,6 +14,13 @@ vi.mock('~/features/backup/logic/backupRepo', () => ({
 }));
 
 import { countRows, parseSyncFile, runSync, type DriveGateway } from '~/features/sync/logic/syncDrive';
+import { deriveBackupKey, readEnvelopeHeader, sealEnvelope } from '~/features/backup/logic/backupEnvelope';
+import { forgetBackupKeys, rememberKey } from '~/features/backup/logic/backupKey';
+
+// Sync only ever writes encrypted; give the suite a (fast) backup key.
+beforeAll(async () => {
+  rememberKey(await deriveBackupKey('suite-password', undefined, 100_000), true);
+});
 
 /** A gateway that succeeds, with overridable pieces per test. */
 function gateway(over: Partial<DriveGateway> = {}): DriveGateway {
@@ -135,5 +142,38 @@ describe('countRows', () => {
   it('totals rows across tables', () => {
     expect(countRows({ a: [1, 2], b: [3] })).toBe(3);
     expect(countRows({})).toBe(0);
+  });
+});
+
+describe('runSync encryption', () => {
+  it('uploads only ciphertext', async () => {
+    const bodies: string[] = [];
+    const send = vi.fn(async (request: { body?: string }) => {
+      if (request.body) bodies.push(request.body);
+      return { id: 'file-1' };
+    });
+    await runSync(gateway({ send }), { fileId: 'file-1' });
+    const upload = bodies.find((b) => b.includes('dayly-encrypted'));
+    expect(upload).toBeDefined();
+    expect(upload).not.toContain('"mine"');
+  });
+
+  it('touches nothing when the shared file uses a password this phone lacks', async () => {
+    const foreign = await deriveBackupKey('their-password', undefined, 100_000);
+    const contents = sealEnvelope(JSON.stringify({ t: [] }), foreign, { kind: 'sync' });
+    expect(readEnvelopeHeader(contents)).not.toBeNull();
+    const send = vi.fn(async () => ({ id: 'file-1' }));
+    applyMerged.mockClear();
+    const result = await runSync(gateway({ send, download: async () => ({ ok: true, contents }) }), { fileId: 'file-1' });
+    expect(result).toMatchObject({ ok: false, needsPassword: true });
+    expect(applyMerged).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses to sync at all without a backup password', async () => {
+    forgetBackupKeys();
+    const result = await runSync(gateway(), { fileId: 'file-1' });
+    expect(result).toMatchObject({ ok: false, needsPassword: true });
+    rememberKey(await deriveBackupKey('suite-password', undefined, 100_000), true);
   });
 });

@@ -272,7 +272,7 @@ export function useSearchIndex(): {
         scope: 'accounts',
         title: label.primary,
         subtitle: join(label.secondary, humanize(card.kind), card.accountNumber ? `•••• ${card.accountNumber.slice(-4)}` : null),
-        details: [card.bankName, card.nickname, card.accountNumber, card.cardNumber?.slice(-4)],
+        details: [card.bankName, card.nickname, card.accountNumber, card.isCard ? card.last4 : null],
         route: `/account/${card.id}`,
       });
     }

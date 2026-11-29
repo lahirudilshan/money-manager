@@ -1,9 +1,16 @@
 import React from 'react';
+import { Ionicons } from '@expo/vector-icons';
+import { useIsFocused, useRouter } from 'expo-router';
 import { AppState, View } from 'react-native';
+import { miniAppById } from '~/shared/lib/miniApps';
 import {
+  areaForRoute,
+  isAreaLocked,
   shouldRelockOnResume,
   shouldTrackAbsence,
   unlockMethod,
+  type LockArea,
+  type LockScope,
   type UnlockMethod,
 } from '~/shared/lib/lockPolicy';
 import { hasPin, verifyPin } from '~/shared/lib/appPin';
@@ -12,7 +19,7 @@ import { useAppStore } from '~/store/useAppStore';
 import { useTheme } from '../theme/ThemeProvider';
 import { SPLASH_THEME } from './SplashOverlay';
 import { PinPad } from './PinPad';
-import { Text } from './ui';
+import { Button, Text } from './ui';
 
 /**
  * Holds the app behind the device's own authentication before any screen is
@@ -70,6 +77,14 @@ export function AppLockGate({
   const enabled = useAppStore((s) => s.appLockEnabled);
   const ready = useAppStore((s) => s.ready);
   const setAppLockEnabled = useAppStore((s) => s.setAppLockEnabled);
+  const scope = useAppStore((s) => s.appLockScope);
+  const areas = useAppStore((s) => s.appLockAreas);
+  /**
+   * Whether the lock holds the whole app at launch. With a `private` or
+   * `custom` scope the app opens freely and only the locked areas ask — see
+   * `AreaLock` below, which every screen is wrapped in.
+   */
+  const launchLock = enabled && scope === 'all';
 
   const [unlocked, setUnlocked] = React.useState(false);
   const [prompting, setPrompting] = React.useState(false);
@@ -132,7 +147,8 @@ export function AppLockGate({
     };
   }, []);
 
-  const runBiometrics = React.useCallback(async () => {
+  const runBiometrics = React.useCallback(async (reason: string = 'Unlock Dayly') => {
+    if (promptInFlight.current) return;
     setPrompting(true);
     // Set before the sheet can appear and cleared only in `finally`, so the
     // whole time the app may be backgrounded by the prompt is covered.
@@ -144,7 +160,7 @@ export function AppLockGate({
        * *device passcode*, which iOS presents itself. That is the fallback the
        * user already knows, so the app needs no second secret of its own.
        */
-      const ok = await confirmWithBiometrics('Unlock Dayly');
+      const ok = await confirmWithBiometrics(reason);
       if (ok) {
         setUnlocked(true);
         setScanFailed(false);
@@ -194,13 +210,16 @@ export function AppLockGate({
       return;
     }
 
+    // Area scopes prompt from the locked screen itself, not at launch.
+    if (!launchLock) return;
+
     if (unlocked || prompting || method !== 'biometric' || scanFailed) return;
 
     void runBiometrics();
     // `prompting` is deliberately absent: including it would re-run this when
     // the prompt closes and immediately re-prompt on a cancelled attempt.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, ready, unlocked, method, scanFailed, runBiometrics, setAppLockEnabled]);
+  }, [enabled, launchLock, ready, unlocked, method, scanFailed, runBiometrics, setAppLockEnabled]);
 
   /**
    * Re-lock only after a real absence.
@@ -263,7 +282,7 @@ export function AppLockGate({
    * first render — before prompting — and the splash mounted over the Face ID
    * sheet instead of after it.
    */
-  const gateOpen = ready && (!enabled || unlocked);
+  const gateOpen = ready && (!launchLock || unlocked);
   React.useEffect(() => {
     if (gateOpen) onUnlocked?.();
   }, [gateOpen, onUnlocked]);
@@ -272,7 +291,7 @@ export function AppLockGate({
    * Publish whether this gate is holding the screen. The surface above draws
    * nothing while true, so the system sheet is the only thing the user sees.
    */
-  const waitingOnBiometric = ready && enabled && !unlocked && method === 'biometric';
+  const waitingOnBiometric = ready && launchLock && !unlocked && method === 'biometric';
   React.useEffect(() => {
     onWaiting?.(waitingOnBiometric);
   }, [waitingOnBiometric, onWaiting]);
@@ -283,11 +302,27 @@ export function AppLockGate({
       backgroundedAt.current = null;
       setPin('');
       setPinError(null);
-      return;
+      return true;
     }
     setPinError('Wrong PIN');
     setPin('');
+    return false;
   }
+
+  const lockContext: LockContextValue = {
+    enabled: enabled && method !== 'unsatisfiable',
+    scope,
+    areas,
+    unlocked,
+    method,
+    prompting,
+    scanFailed,
+    unlockWithBiometrics: (reason) => {
+      setScanFailed(false);
+      void runBiometrics(reason);
+    },
+    unlockWithPin: submitPin,
+  };
 
   /*
    * Hold a blank canvas until the store has been read.
@@ -299,7 +334,8 @@ export function AppLockGate({
    */
   if (!ready) return <View style={{ flex: 1, backgroundColor: splashCanvas }} />;
 
-  if (!enabled || unlocked) return <>{children}</>;
+  if (!launchLock || unlocked)
+    return <LockContext.Provider value={lockContext}>{children}</LockContext.Provider>;
 
   // Nothing until the capability check resolves — a flash of the wrong lock
   // screen on every launch is worse than a frame of the background colour.
@@ -356,6 +392,127 @@ export function AppLockGate({
         onComplete={(entered) => void submitPin(entered)}
         error={pinError}
       />
+    </View>
+  );
+}
+
+/** What a locked area needs from the gate: the session's lock state and a way in. */
+interface LockContextValue {
+  enabled: boolean;
+  scope: LockScope;
+  areas: LockArea[];
+  unlocked: boolean;
+  method: UnlockMethod | null;
+  prompting: boolean;
+  scanFailed: boolean;
+  unlockWithBiometrics: (reason: string) => void;
+  /** Resolves true on the right PIN (which also unlocks the session). */
+  unlockWithPin: (pin: string) => Promise<boolean>;
+}
+
+const LockContext = React.createContext<LockContextValue | null>(null);
+
+/** Display name for a lock area, for the lock panel and the settings copy. */
+export function lockAreaName(area: LockArea): string {
+  if (area === 'money') return 'Money';
+  if (area === 'settings') return 'Settings';
+  return miniAppById(area)?.name ?? area;
+}
+
+/**
+ * Wraps every screen (via the navigators' `screenLayout`) and holds back a
+ * screen whose area is locked until the session is unlocked.
+ *
+ * Inside the screen rather than over the navigator on purpose: modal routes are
+ * native view controllers on iOS, and an overlay drawn over the root navigator
+ * sits *underneath* them — a locked area opened as a sheet would show straight
+ * through. The locked screen's own content is never mounted, so nothing in it
+ * paints before the check passes.
+ */
+export function AreaLock({ routeName, children }: { routeName: string; children: React.ReactNode }) {
+  const lock = React.useContext(LockContext);
+  const area = areaForRoute(routeName);
+  const locked =
+    lock !== null && lock.enabled && !lock.unlocked && isAreaLocked(lock.scope, lock.areas, area);
+  if (!locked || area === null || lock === null) return <>{children}</>;
+  return <AreaLockPanel area={area} lock={lock} />;
+}
+
+function AreaLockPanel({ area, lock }: { area: LockArea; lock: LockContextValue }) {
+  const { colors, space } = useTheme();
+  const router = useRouter();
+  const focused = useIsFocused();
+  const [pin, setPin] = React.useState('');
+  const [pinError, setPinError] = React.useState<string | null>(null);
+  const name = lockAreaName(area);
+  const reason = `Unlock ${name}`;
+
+  // Ask as soon as the locked screen is the one on show — once per arrival; a
+  // dismissed prompt leaves the Unlock button rather than re-asking in a loop.
+  const { method, prompting, scanFailed, unlockWithBiometrics } = lock;
+  React.useEffect(() => {
+    if (!focused || method !== 'biometric' || prompting || scanFailed) return;
+    unlockWithBiometrics(reason);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, method]);
+
+  return (
+    <View
+      style={{
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: space.xl,
+        padding: space.xl,
+        backgroundColor: colors.canvas,
+      }}
+    >
+      <View style={{ alignItems: 'center', gap: space.sm }}>
+        <View
+          style={{
+            width: 64,
+            height: 64,
+            borderRadius: 32,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: colors.pendingSoft,
+          }}
+        >
+          <Ionicons name="lock-closed" size={28} color={colors.pending} />
+        </View>
+        <Text variant="heading">{name} is locked</Text>
+        <Text variant="small" tone="muted" style={{ textAlign: 'center' }}>
+          {method === 'pin' ? 'Enter your PIN to open it' : 'Unlock to see what is inside'}
+        </Text>
+      </View>
+
+      {method === 'pin' ? (
+        <PinPad
+          value={pin}
+          onChange={(next) => {
+            setPin(next);
+            if (pinError) setPinError(null);
+          }}
+          onComplete={(entered) =>
+            void lock.unlockWithPin(entered).then((ok) => {
+              setPin('');
+              if (!ok) setPinError('Wrong PIN');
+            })
+          }
+          error={pinError}
+        />
+      ) : (
+        <Button
+          label="Unlock"
+          icon="lock-open-outline"
+          loading={prompting}
+          onPress={() => unlockWithBiometrics(reason)}
+        />
+      )}
+
+      {router.canGoBack() ? (
+        <Button label="Go back" variant="ghost" onPress={() => router.back()} />
+      ) : null}
     </View>
   );
 }

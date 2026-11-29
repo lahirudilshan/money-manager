@@ -11,7 +11,7 @@ import {
   matchAccountLeg,
   type OwnedAccount,
 } from '~/features/sms/logic/accountMasks';
-import type { ParsedSms } from '~/features/sms/logic/smsParser';
+import { parseSms, type ParsedSms } from '~/features/sms/logic/smsParser';
 import type { Minor } from '~/shared/lib/money';
 
 export interface CheckpointCard extends OwnedAccount {
@@ -25,6 +25,8 @@ export interface SmsCheckpoint {
   at: Date;
   /** What the message was about — its merchant or transfer label. */
   note: string | null;
+  /** 'foreign' = the card's foreign-currency leg; null = primary. */
+  leg: 'foreign' | null;
 }
 
 /**
@@ -47,12 +49,35 @@ export function alertMoment(date: string | null, time: string | null): Date | nu
 }
 
 /**
+ * Which leg of a card a message's money (or balance) is on.
+ *
+ * The number decides first: DFCC's USD ...7427 is the foreign leg. A bank that
+ * keeps both currencies behind ONE number gives no such clue, so a currency
+ * that is the card's foreign one (and not what the primary leg holds) puts it
+ * on the foreign leg too.
+ */
+export function legOf(
+  account: CheckpointCard,
+  matchedLeg: 'primary' | 'foreign',
+  currency: string | null | undefined,
+  homeCurrency: string,
+): 'primary' | 'foreign' {
+  if (matchedLeg === 'foreign') return 'foreign';
+  const foreign = account.foreignCurrency?.trim().toUpperCase();
+  const code = currency?.trim().toUpperCase();
+  if (!foreign || !code) return 'primary';
+  return code === foreign && code !== accountCurrency(account, homeCurrency).toUpperCase()
+    ? 'foreign'
+    : 'primary';
+}
+
+/**
  * The checkpoint a message states, or null.
  *
- * Only for the account's PRIMARY leg, in the currency it holds: a dual-currency
- * card is one balance in the app, so "Your bal is USD5,912.67" on its USD
- * number must not overwrite the rupee balance. A message that names a currency
- * other than the account's is refused for the same reason.
+ * Each leg of a dual-currency card is its own balance in its own currency:
+ * "Your bal is USD5,912.67" on the USD number anchors the USD leg and never
+ * the rupee one. A message whose balance names a currency the leg does not
+ * hold is refused — it cannot be that leg's figure.
  */
 export function checkpointFromSms(
   parsed: Pick<ParsedSms, 'account' | 'balance' | 'date' | 'time' | 'raw'> & { merchant?: string },
@@ -61,8 +86,13 @@ export function checkpointFromSms(
 ): SmsCheckpoint | null {
   if (!parsed.balance) return null;
   const match = matchAccountLeg(cards, accountFragmentOf(parsed));
-  if (!match || match.leg !== 'primary') return null;
-  const held = accountCurrency(match.account, homeCurrency).toUpperCase();
+  if (!match) return null;
+  const leg = legOf(match.account, match.leg, parsed.balance.currency, homeCurrency);
+  const held =
+    leg === 'foreign'
+      ? match.account.foreignCurrency?.trim().toUpperCase()
+      : accountCurrency(match.account, homeCurrency).toUpperCase();
+  if (!held) return null;
   if (parsed.balance.currency && parsed.balance.currency.toUpperCase() !== held) return null;
   const at = alertMoment(parsed.date, parsed.time);
   if (!at) return null;
@@ -71,5 +101,21 @@ export function checkpointFromSms(
     balanceMinor: parsed.balance.amountMinor,
     at,
     note: parsed.merchant?.trim() || null,
+    leg: leg === 'foreign' ? 'foreign' : null,
   };
+}
+
+/**
+ * An entry's figure in the bank's own currency.
+ *
+ * Stored on the row since confirm learned to keep it; an entry confirmed
+ * before that still has the message as its note, which states it.
+ */
+export function withForeignAmount<T extends { amountMinor: number; note?: string | null; cardLeg?: string | null; foreignAmountMinor?: number | null; foreignCurrency?: string | null }>(
+  txn: T,
+): T {
+  if (txn.foreignAmountMinor != null || txn.cardLeg !== 'foreign' || !txn.note) return txn;
+  const parsed = parseSms(txn.note);
+  if (!parsed?.currency || parsed.amountMinor <= 0) return txn;
+  return { ...txn, foreignAmountMinor: parsed.amountMinor, foreignCurrency: parsed.currency };
 }

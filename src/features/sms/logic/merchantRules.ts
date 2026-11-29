@@ -28,7 +28,13 @@ export type MerchantRuleSource =
   /** Shipped with the app, derived from the static keyword list. */
   | 'seed'
   /** Written because the user confirmed or corrected a guess. */
-  | 'learned';
+  | 'learned'
+  /**
+   * A hint AI gave for a merchant nothing else knew (see aiTeacher.ts).
+   * Hint-only, never uploaded, and treated like a seed everywhere: the
+   * catalog may correct it and the user's own choice replaces it.
+   */
+  | 'ai';
 
 /**
  * One learned association: "text matching `pattern` means this line".

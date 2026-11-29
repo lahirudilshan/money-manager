@@ -138,7 +138,7 @@ export function AddSourceSheet({
   folderName?: string;
 }) {
   return (
-    <BottomSheet
+    <BottomSheet bare
       visible={visible}
       onClose={onClose}
       title="Add a document"

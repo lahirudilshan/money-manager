@@ -48,6 +48,8 @@ export default function CategoryDetailScreen() {
   }
 
   const { category, card, cards, summary } = view;
+  /** The Income group speaks in income words: expected, received, paid into. */
+  const income = view.isIncomeOnly;
   const transferred = view.transferStatus === 'transferred';
   const transferStyle = statusStyle('transferred', colors);
 
@@ -67,6 +69,21 @@ export default function CategoryDetailScreen() {
     const parts = [...counts.entries()].map(([freq, n]) => `${n} ${labels[freq] ?? freq}`);
     return parts.join(' · ');
   })();
+
+  /*
+   * Income only: the next income still to land this month, earliest day
+   * first — the one question someone opening Income usually has.
+   */
+  const nextExpected = income
+    ? view.subcategories
+        .filter((line) => line.status !== 'paid')
+        .map((line) => {
+          const raw = view.rawSubcategories.find((sub) => sub.id === line.id);
+          return { line, day: raw?.dueDay ?? category.dueDay ?? null, cardId: raw?.cardId ?? category.cardId };
+        })
+        .sort((a, b) => (a.day ?? 99) - (b.day ?? 99))[0]
+    : undefined;
+  const nextCard = nextExpected?.cardId ? cards.find((c) => c.id === nextExpected.cardId) : undefined;
 
   function confirmDelete() {
     const billCount = view!.rawSubcategories.length;
@@ -157,9 +174,35 @@ export default function CategoryDetailScreen() {
         <Row>
           <Glyph icon={category.icon as never} color={category.color} size={48} />
           <View style={{ flex: 1, gap: 2 }}>
-            <Text variant="title">{category.name}</Text>
+            <Row gap={space.sm} align="center">
+              <Text variant="title" style={{ flexShrink: 1 }}>
+                {category.name}
+              </Text>
+              {/* Which kind of category this is, said in words and an arrow. */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 3,
+                  paddingHorizontal: space.sm,
+                  paddingVertical: 3,
+                  borderRadius: radius.pill,
+                  backgroundColor: income ? colors.completedSoft : colors.surfaceSunken,
+                }}
+              >
+                <Ionicons
+                  name={income ? 'arrow-down' : 'arrow-up'}
+                  size={11}
+                  color={income ? colors.completed : colors.inkSecondary}
+                />
+                <Text variant="label" color={income ? colors.completed : colors.inkSecondary}>
+                  {income ? 'MONEY IN' : 'EXPENSES'}
+                </Text>
+              </View>
+            </Row>
             <Text variant="caption" tone="muted">
-              {formatPeriod(state.period)} · {summary.subcategoryCount} bill
+              {formatPeriod(state.period)} · {summary.subcategoryCount}{' '}
+              {income ? 'income' : 'bill'}
               {summary.subcategoryCount === 1 ? '' : 's'}
             </Text>
           </View>
@@ -169,11 +212,14 @@ export default function CategoryDetailScreen() {
         <Surface style={{ gap: space.lg }}>
           <Row justify="space-between" align="flex-start">
             <View style={{ gap: 2 }}>
-              <Label>TOTAL PLAN</Label>
-              <Text variant="display">{formatMoney(summary.totalMinor)}</Text>
+              <Label>{income ? 'EXPECTED' : 'TOTAL PLAN'}</Label>
+              <Text variant="display" color={income ? colors.completed : undefined}>
+                {income ? '+' : ''}
+                {formatMoney(summary.totalMinor)}
+              </Text>
             </View>
             <View style={{ alignItems: 'flex-end', gap: 2 }}>
-              <Label>PAID</Label>
+              <Label>{income ? 'RECEIVED' : 'PAID'}</Label>
               <Text
                 variant="figureLarge"
                 color={summary.isSettled ? colors.completed : colors.ink}
@@ -190,21 +236,23 @@ export default function CategoryDetailScreen() {
                   ? (summary.counts.paid / summary.subcategoryCount) * 100
                   : 0
               }
-              color={category.color}
+              color={income ? colors.completed : category.color}
               height={10}
               surplus={summary.isSettled}
             />
             <Row justify="space-between">
               <Text variant="caption" tone="muted">
-                {summary.counts.paid}/{summary.subcategoryCount} bills paid
+                {summary.counts.paid}/{summary.subcategoryCount} {income ? 'received' : 'bills paid'}
               </Text>
               <Text
                 variant="caption"
                 color={summary.outstandingMinor > 0 ? colors.pending : colors.completed}
               >
                 {summary.outstandingMinor > 0
-                  ? `${formatMoney(summary.outstandingMinor, { compact: true })} left`
-                  : 'All paid'}
+                  ? `${formatMoney(summary.outstandingMinor, { compact: true })} ${income ? 'still to come' : 'left'}`
+                  : income
+                    ? 'All received'
+                    : 'All paid'}
               </Text>
             </Row>
           </View>
@@ -222,6 +270,49 @@ export default function CategoryDetailScreen() {
             </>
           ) : null}
         </Surface>
+
+        {/*
+          Income: what lands next, and a plain line on what this category is.
+          Replaces the bulk-transfer block, which income never has — money in
+          arrives in the account by itself.
+        */}
+        {income ? (
+          <View style={{ gap: space.sm }}>
+            <Label>NEXT EXPECTED</Label>
+            <Surface>
+              <Row gap={space.md} align="center">
+                <Glyph
+                  icon={nextExpected ? 'time-outline' : 'checkmark-circle'}
+                  color={colors.completed}
+                />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text variant="bodyStrong">
+                    {nextExpected ? nextExpected.line.name : 'Everything has arrived'}
+                  </Text>
+                  <Text variant="caption" tone="secondary">
+                    {nextExpected
+                      ? [
+                          nextExpected.day ? `Around day ${nextExpected.day}` : 'Any day this month',
+                          nextCard ? `into ${accountLabel(nextCard).primary}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : `All of ${formatPeriod(state.period)}'s income is in`}
+                  </Text>
+                </View>
+                {nextExpected ? (
+                  <Text variant="figure" color={colors.completed}>
+                    +{formatMoney(effectiveAmount(nextExpected.line), { compact: true })}
+                  </Text>
+                ) : null}
+              </Row>
+            </Surface>
+            <Text variant="caption" tone="muted">
+              Money you expect to come in each month — salary, rent you receive, interest. Mark
+              each one received when it lands. Every other category is an expense.
+            </Text>
+          </View>
+        ) : null}
 
         {/*
           Transfer status, READ-ONLY.
@@ -279,7 +370,7 @@ export default function CategoryDetailScreen() {
         {view.subcategories.length > 0 ? (
           <View style={{ gap: space.sm }}>
             <Row justify="space-between" align="center">
-              <Label>BILLS</Label>
+              <Label>{income ? 'INCOMES' : 'BILLS'}</Label>
               <Text variant="caption" tone="muted">
                 Hold to reorder
               </Text>
@@ -352,14 +443,19 @@ export default function CategoryDetailScreen() {
                             {ongoing
                               ? 'Ongoing'
                               : line.status === 'paid'
-                                ? 'Paid'
-                                : 'Not paid'}
+                                ? income
+                                  ? 'Received'
+                                  : 'Paid'
+                                : income
+                                  ? 'Not received'
+                                  : 'Not paid'}
                           </Text>
                         </View>
                         <Text
                           variant="bodyStrong"
-                          color={line.status === 'paid' ? lineStyle.fg : colors.ink}
+                          color={income ? colors.completed : line.status === 'paid' ? lineStyle.fg : colors.ink}
                         >
+                          {income ? '+' : ''}
                           {formatMoney(amount)}
                         </Text>
                       </GHPressable>
@@ -384,14 +480,14 @@ export default function CategoryDetailScreen() {
           list still leads somewhere actionable rather than being a dead label.
         */}
         <View style={{ gap: space.sm }}>
-          <Label>PAID FROM</Label>
+          <Label>{income ? 'PAID INTO' : 'PAID FROM'}</Label>
           <Surface padded={false}>
             {cards.length === 0 ? (
               <ListRow
                 title={<Text variant="body" tone="secondary">No account yet</Text>}
                 trailing={
                   <Text variant="caption" tone="muted">
-                    Set one on a bill
+                    {income ? 'Set one on an income' : 'Set one on a bill'}
                   </Text>
                 }
               />
@@ -420,7 +516,7 @@ export default function CategoryDetailScreen() {
                     subtitle={label.secondary ?? undefined}
                     trailing={
                       <Text variant="caption" tone="muted">
-                        {billCount} {billCount === 1 ? 'bill' : 'bills'}
+                        {billCount} {income ? (billCount === 1 ? 'income' : 'incomes') : billCount === 1 ? 'bill' : 'bills'}
                       </Text>
                     }
                   />
@@ -430,12 +526,15 @@ export default function CategoryDetailScreen() {
           </Surface>
         </View>
 
-        <Button
-          label="Delete category"
-          variant="danger"
-          icon="trash-outline"
-          onPress={confirmDelete}
-        />
+        {/* The Income group is built in — every board keeps one. */}
+        {income ? null : (
+          <Button
+            label="Delete category"
+            variant="danger"
+            icon="trash-outline"
+            onPress={confirmDelete}
+          />
+        )}
       </ScrollView>
     </View>
   );

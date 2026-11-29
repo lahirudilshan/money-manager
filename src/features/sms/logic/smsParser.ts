@@ -21,6 +21,7 @@
 
 import { classifySms, isDiscardableNoise } from './smsClassifier';
 import { toMinor, type Minor } from '~/shared/lib/money';
+import { matchLearnedTemplate, type SmsTemplate } from './smsTemplates';
 
 /** Which way money moved, as read from the SMS wording. */
 export type SmsDirection =
@@ -63,6 +64,18 @@ export type SmsKind =
    * one "Bank charges" line, which is what `isBankCharge` drives.
    */
   | 'bank_charge'
+  /**
+   * A payment the PAYEE confirms it received — "Thank you for your payment of
+   * LKR 36,666.00 made to Card # 376657*****3055", "Payment of Rs. 5,941.00
+   * received to EDL A/C No. 4818257605".
+   *
+   * Sent by the card issuer or the utility, not by the bank the money left, so
+   * the account it names is the BILL's account (the card being paid, the
+   * electricity account), never one of the user's. That number lands in
+   * `payeeAccount`, which is what lets a linked bill line claim every later
+   * receipt — see `billPaymentReceipt`.
+   */
+  | 'bill_payment'
   | 'other';
 
 export interface ParsedSms {
@@ -944,7 +957,7 @@ function fullYear(year: string): string {
  * "24 Jul 2026" (text month), "22.07.26" / "24/07/26" (dotted or slashed,
  * 2-digit year, DD first), and ISO "2026-07-24".
  */
-function extractDate(text: string): string | null {
+export function extractDate(text: string): string | null {
   // ISO first, so its leading 4-digit year is not misread as a day.
   const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
@@ -985,7 +998,7 @@ function extractDate(text: string): string | null {
  * clock reading (so a 10-digit hotline or a masked account can't pose as one).
  * Seconds, when present, are dropped: the card shows "20:54", never "20:54:03".
  */
-function extractTime(text: string): string | null {
+export function extractTime(text: string): string | null {
   const labelled = text.match(/\bTime\s*[:.]?\s*(\d{1,2}):(\d{2})/i);
   const bare = labelled ?? text.match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\b/);
   if (!bare) return null;
@@ -1421,7 +1434,12 @@ function firstMatch(patterns: RegExp[], text: string): boolean {
  * them would be worse than admitting we do not know.
  */
 const STATEMENT_BILLERS: [host: RegExp, name: string][] = [
-  [/\bceb\.lk\b|\bceb\b/i, 'CEB Electricity'],
+  /*
+   * CEB's e-bills now come from `ebill.edl.lk` (the EDL rebrand) and its
+   * receipts say "received to EDL A/C" — seen on the user's phone 2026-11-27,
+   * where the statement fell through to a nameless "Utility bill".
+   */
+  [/\bceb\.lk\b|\bceb\b|\bedl\.lk\b|\bEDL\b/i, 'CEB Electricity'],
   [/\bleco\b/i, 'LECO Electricity'],
   [/\bwaterboard\.lk\b|\bnwsdb\b|\bwater\s+board\b/i, 'Water Board'],
 ];
@@ -1431,6 +1449,32 @@ function statementBiller(text: string): string {
     if (pattern.test(text)) return name;
   }
   return 'Utility bill';
+}
+
+/**
+ * Billers whose payment receipts say "received to <NAME> A/C". A closed list:
+ * "payment received to A/C" from a BANK means money arrived, and only the
+ * biller's name in that slot says it is the user's own payment going out.
+ */
+const RECEIPT_BILLERS = /(?:EDL|CEB|LECO|NWSDB|SLT|Dialog|Mobitel|Hutch|Airtel)/i;
+
+/**
+ * A payment receipt from the PAYEE — see the `bill_payment` kind. Returns the
+ * bill's account (what the money was paid INTO) and the biller, or null.
+ */
+export function billPaymentReceipt(text: string): { payee: string; biller: string | null } | null {
+  const card = text.match(
+    /\bpayment\b[\s\S]{0,60}?\bmade\s+to\s+(?:your\s+)?(?:credit\s+)?Card\s*(?:#|No\.?|number)?\s*:?\s*([\dXx*•]{4,})/i,
+  );
+  if (card) return { payee: card[1], biller: null };
+  const biller = text.match(
+    new RegExp(
+      String.raw`\bpayment\s+of\b[\s\S]{0,40}?\breceived\s+to\s+(${RECEIPT_BILLERS.source})\b[^\n]{0,15}?\bA\/?C(?:\s*No)?\.?\s*:?\s*([\d/-]{5,})`,
+      'i',
+    ),
+  );
+  if (biller) return { payee: biller[2].replace(/\D/g, ''), biller: statementBiller(`${biller[1]} ${text}`) };
+  return null;
 }
 
 /** Direction from the wording; debit-issued bills fall through to 'bill'. */
@@ -1445,6 +1489,13 @@ function classifyDirection(text: string): SmsDirection | null {
    * is what this message IS; the debit rows are its arithmetic.
    */
   if (extractStatementBill(text) !== null) return 'bill';
+
+  /*
+   * A biller's receipt says "received to EDL A/C" — CREDIT_PATTERNS' "received
+   * to" — yet it is the user's money going OUT. Read as a credit it showed on
+   * the board as 5,941 rupees of income from an "account" the user never had.
+   */
+  if (billPaymentReceipt(text)) return 'debit';
 
   if (firstMatch(CREDIT_PATTERNS, text)) return 'credit';
   if (firstMatch(DEBIT_PATTERNS, text)) return 'debit';
@@ -1485,6 +1536,9 @@ function classifyKind(text: string, direction: SmsDirection, amountMinor: number
    * utility prior the categoriser uses to find the right line.
    */
   if (direction === 'bill' && extractStatementBill(text) !== null) return 'utility';
+
+  // A payee's receipt — the card or utility confirming the user's payment.
+  if (direction === 'debit' && billPaymentReceipt(text)) return 'bill_payment';
 
   /*
    * Checked FIRST, and only on a credit.
@@ -1805,7 +1859,45 @@ function enforceChargeCeiling(parsed: ParsedSms): ParsedSms {
   return { ...parsed, kind: parsed.direction === 'credit' ? 'transfer_in' : 'transfer_out' };
 }
 
+/**
+ * Parse an SMS into a money movement — the built-in readers first, then any
+ * template AI taught this device (see smsTemplates.ts).
+ *
+ * The learned tier only ever fills a gap: a message the built-in parser reads
+ * is never re-read by a template, so a learned template cannot change how a
+ * known format is handled. Junk the classifier positively recognises (opt-out
+ * footers, links, OTP codes) is vetoed before any template is tried.
+ */
 export function parseSms(input: string): ParsedSms | null {
+  return parseBuiltIn(input) ?? parseLearned(input)?.parsed ?? null;
+}
+
+const TEMPLATE_READERS = { extractDate, extractTime };
+
+function parseLearned(input: string): { template: SmsTemplate; parsed: ParsedSms } | null {
+  if (typeof input !== 'string') return null;
+  const text = input.trim();
+  if (text.length === 0 || isDiscardableNoise(text)) return null;
+  const hit = matchLearnedTemplate(text, TEMPLATE_READERS);
+  return hit ? { template: hit.template, parsed: enforceChargeCeiling(hit.parsed) } : null;
+}
+
+/**
+ * The learned template that reads this message, or null when the built-in
+ * parser reads it (or nothing does). Used to credit or blame a template when
+ * the user confirms, corrects or dismisses what it produced.
+ */
+export function learnedTemplateOf(input: string): SmsTemplate | null {
+  if (parseBuiltIn(input)) return null;
+  return parseLearned(input)?.template ?? null;
+}
+
+/** True when only the built-in readers are consulted — the learning pass asks this. */
+export function parseSmsBuiltIn(input: string): ParsedSms | null {
+  return parseBuiltIn(input);
+}
+
+function parseBuiltIn(input: string): ParsedSms | null {
   if (typeof input !== 'string') return null;
   const text = input.trim();
   if (text.length === 0) return null;
@@ -1833,7 +1925,13 @@ export function parseSms(input: string): ParsedSms | null {
   const direction = classifyDirection(text);
   if (!direction) return null;
 
-  const account = extractAccount(text);
+  /*
+   * A payee's receipt names the BILL's account, never the user's — so it must
+   * not become `account`, or the electricity account number turns up as an
+   * "account not in Dayly yet" asking to be added.
+   */
+  const receipt = billPaymentReceipt(text);
+  const account = receipt ? '' : extractAccount(text);
 
   /*
    * A "you received X from <person>" with no account named is a wallet/app
@@ -1867,9 +1965,11 @@ export function parseSms(input: string): ParsedSms | null {
      * and it is null for these messages either way.
      */
     currency: amount?.currency ?? null,
-    merchant: statement ? statementBiller(text) : extractMerchant(text),
+    merchant: statement
+      ? statementBiller(text)
+      : (receipt?.biller ?? extractMerchant(text)),
     account: statement?.accountNumber ?? account,
-    payeeAccount: extractPayeeAccount(text) || undefined,
+    payeeAccount: receipt?.payee ?? (extractPayeeAccount(text) || undefined),
     /*
      * A statement's own date is the READING date — when the meter was read, not
      * when the money is due. It is the only date in the message that describes

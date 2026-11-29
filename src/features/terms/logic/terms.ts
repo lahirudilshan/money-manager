@@ -1,11 +1,13 @@
 /**
  * The terms the user agrees to before using the app, said in plain words.
  *
- * Versioned: raising TERMS_VERSION when the terms change in a way that matters
- * (a new kind of data leaves the phone, a new AI use) asks everyone to read
- * and agree again, instead of quietly assuming the old "yes" covers it.
+ * Versioned: raise TERMS_VERSION when the terms change in a way that matters
+ * (a new kind of data leaves the phone, a new AI use), so the stored
+ * acceptance records which terms were agreed to. Raising it does NOT show the
+ * welcome / "What's new" screen again: one "I agree" is enough, and the
+ * current terms stay readable in Settings → Terms.
  */
-export const TERMS_VERSION = 10;
+export const TERMS_VERSION = 14;
 
 export const TERMS_SETTING = 'terms_accepted';
 
@@ -19,6 +21,11 @@ export function readAcceptance(raw: string | undefined | null): { version: numbe
   const [v, ms] = raw.split(':').map(Number);
   if (!Number.isFinite(v) || !Number.isFinite(ms) || ms <= 0) return null;
   return { version: v, at: new Date(ms) };
+}
+
+/** Whether this person has agreed at all, to any version — the gate for the welcome screen. */
+export function hasEverAccepted(raw: string | undefined | null): boolean {
+  return readAcceptance(raw) !== null;
 }
 
 export function isCurrentAcceptance(raw: string | undefined | null): boolean {
@@ -46,9 +53,9 @@ export const TERMS: TermsSection[] = [
     summary: 'Everything is saved on this phone. We cannot see it.',
     points: [
       'Dayly has no account for you and no server holding your data.',
-      'If you connect Google Drive, backups and photos go to your own Drive.',
+      'Everything on this phone is stored encrypted. If you connect Google Drive, backups and photos go to your own Drive, encrypted with your backup password first.',
       'When you save a link, Dayly opens that page once to get its title and picture — the site sees the visit, as if you had opened it. TikTok and YouTube links also ask TikTok or YouTube for the video title.',
-      'Trip-plan places are looked up on OpenStreetMap, which also draws the map. Only place names and the map area are sent.',
+      'Trip-plan places are looked up on OpenStreetMap, which also draws the map and works out the drive between stops; their photos come from Wikipedia and Wikimedia Commons. Only place names and their map points are sent.',
     ],
   },
   {
@@ -63,6 +70,9 @@ export const TERMS: TermsSection[] = [
       'Matching the maintenance schedule to your model sends only the make, model, year and engine you typed, with the maintenance list.',
       'A trip plan is made only when you ask, in the Trip planner. It sends the trip\'s place, dates, how many are going and how you like to travel, and the titles, captions, addresses and your notes of the links in the collections you add to it.',
       'In Periods & best days, Ask AI sends only cycle numbers — lengths, days and test results — never a name or notes. Adding past periods with AI sends only the text you paste, to read the dates. It takes no images or files. Cycle lengths and predictions are worked out on your phone.',
+      'Asking AI to suggest add-ons sends only the sentence you typed and the list of add-ons.',
+      'Asking AI what an unknown account is sends only the few SMS messages about that account, with long numbers hidden, and the names of your bill lines. Only when you tap Ask AI.',
+      'When AI is on, Smart Detect can learn: a bank SMS your phone could not read is sent once with every number hidden, and an unknown shop is sent by name only. The phone then reads them by itself. Message formats confirmed on several phones are shared, with no numbers or names. Turn it off in Settings → AI features.',
       'Some questions are also searched on Google.',
       'It is free. Dayly never turns on billing.',
       'You can get your own free Gemini with your Google email.',
@@ -86,7 +96,10 @@ export const TERMS: TermsSection[] = [
     icon: 'shield-checkmark-outline',
     title: 'Keep it safe',
     summary: 'Turn on App lock and make backups.',
-    points: ['Without a backup, a lost phone means lost data.'],
+    points: [
+      'Without a backup, a lost phone means lost data.',
+      'Keep your backup password somewhere safe. If it is forgotten, encrypted backups cannot be opened — by anyone.',
+    ],
   },
   {
     key: 'use',

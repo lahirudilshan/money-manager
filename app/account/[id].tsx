@@ -5,6 +5,7 @@ import { Alert, Pressable, View } from 'react-native';
 import { BottomSheet, Button, DetailRow, Divider, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
+import { useCardSecrets } from '~/features/accounts/components/useCardSecrets';
 import { formatMoney } from '~/shared/lib/money';
 import {
   appliesToPeriod,
@@ -13,7 +14,7 @@ import {
   periodKey,
   resolveCardId,
 } from '~/features/budget/logic/planning';
-import type { MovementKind } from '~/features/accounts/logic/accountLedger';
+import type { Movement, MovementKind } from '~/features/accounts/logic/accountLedger';
 import { accountLabel } from '~/shared/data/banks';
 import { useBrand } from '~/shared/hooks/useBrand';
 import { selectCardViews, selectCategoryViews, useAppStore } from '../../src/store/useAppStore';
@@ -41,7 +42,6 @@ export default function AccountDetailScreen() {
     () => selectCardViews(state).find((v) => v.card.id === id),
     [state, id],
   );
-  const [revealed, setRevealed] = useState(false);
   const period = state.period;
   const currentPeriod = periodKey(new Date());
   /** Line names for the movement list's second row. */
@@ -61,6 +61,7 @@ export default function AccountDetailScreen() {
    * crashing the subcategory sheet; see app/subcategory/[id].tsx.
    */
   const card = view?.card;
+  const { secrets, revealed, toggle: toggleSecrets } = useCardSecrets(card);
   const brand = useBrand({ bankId: card?.bankId, bankName: card?.bankName });
 
   // Categories funded from this account, each with its bills and their
@@ -157,22 +158,17 @@ export default function AccountDetailScreen() {
     };
 
     if (card.isCard) {
+      // Sealed at rest; plaintext exists only after Face ID (useCardSecrets).
+      const tail = card.last4 ? `•••• •••• •••• ${card.last4}` : '•••• •••• •••• ••••';
       add(
         'Card number',
-        card.cardNumber
-          ? revealed
-            ? card.cardNumber
-            : `•••• •••• •••• ${card.cardNumber.slice(-4)}`
-          : null,
-        card.cardNumber
-          ? {
-              icon: revealed ? 'eye-off-outline' : 'eye-outline',
-              onPress: () => setRevealed((v) => !v),
-            }
+        card.cardNumber ? (secrets?.cardNumber ?? tail) : null,
+        card.cardNumber || card.cvv || card.expiry
+          ? { icon: revealed ? 'eye-off-outline' : 'eye-outline', onPress: toggleSecrets }
           : undefined,
       );
-      add('Expiry', card.expiry);
-      add('CVV', card.cvv ? (revealed ? card.cvv : '•••') : null);
+      add('Expiry', card.expiry ? (secrets?.expiry ?? '•• / ••') : null);
+      add('CVV', card.cvv ? (secrets?.cvv ?? '•••') : null);
     } else {
       /*
        * A dual-currency relationship names BOTH numbers, each with its currency.
@@ -253,7 +249,7 @@ export default function AccountDetailScreen() {
     }
 
     return rows;
-  }, [card, brand.name, revealed, homeCurrency]);
+  }, [card, brand.name, revealed, secrets, toggleSecrets, homeCurrency]);
 
   /*
    * The guard sits below EVERY hook, which is what keeps the hook count equal
@@ -419,38 +415,92 @@ export default function AccountDetailScreen() {
               ) : null}
             </Surface>
 
-            {view.flow.movements.length > 0 ? (
-              <Surface padded={false}>
-                {view.flow.movements.map((m, i) => (
-                  <View key={`${m.kind}-${m.subcategoryId ?? ''}-${i}`}>
-                    {i > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
-                    <Row
-                      justify="space-between"
-                      style={{ paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.md }}
-                    >
-                      <View style={{ flex: 1, gap: 1 }}>
-                        <Text variant="small" numberOfLines={1}>
-                          {m.label}
-                        </Text>
-                        <Text variant="caption" tone="muted" numberOfLines={1}>
-                          {MOVEMENT_LABEL[m.kind]}
-                          {m.subcategoryId ? ` · ${lineNames.get(m.subcategoryId) ?? ''}` : ''}
-                          {m.date ? ` · ${new Date(m.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}
-                        </Text>
-                      </View>
-                      <Text variant="small" color={m.amountMinor >= 0 ? colors.completed : colors.ink}>
-                        {m.amountMinor >= 0 ? '+' : '−'}
-                        {formatMoney(Math.abs(m.amountMinor), { currency: heldIn, showDecimals: true })}
-                      </Text>
-                    </Row>
-                  </View>
-                ))}
-              </Surface>
-            ) : (
+            <MovementList
+              movements={view.flow.movements}
+              currency={heldIn}
+              lineNames={lineNames}
+              emptyText={`Nothing moved in or out of this account in ${formatPeriod(period)}.`}
+            />
+          </View>
+        ) : null}
+
+        {/* A credit card: what you owe, and what moved it this month —
+            purchases add to it, payments to the card take it down. */}
+        {card.isCard ? (
+          <View style={{ gap: space.sm }}>
+            <Label>OWED</Label>
+            <Surface style={{ gap: space.md }}>
+              <View style={{ gap: 2 }}>
+                <Text variant="caption" tone="muted">
+                  {view.balanceMinor > 0 ? 'In credit' : 'Owed now'}
+                </Text>
+                <Text variant="display" color={view.balanceMinor < 0 ? colors.danger : colors.ink}>
+                  {formatMoney(Math.abs(view.balanceMinor), { currency: heldIn, showDecimals: true })}
+                </Text>
+              </View>
+              <Divider />
               <Text variant="caption" tone="muted">
-                Nothing moved in or out of this account in {formatPeriod(period)}.
+                {formatPeriod(period)}
               </Text>
-            )}
+              <StatementRow label="Spent on card" amount={view.flow.outMinor} currency={heldIn} sign="+" color={colors.danger} />
+              <StatementRow label="Paid to card" amount={view.flow.inMinor} currency={heldIn} sign="−" color={colors.completed} />
+            </Surface>
+            <MovementList
+              movements={view.flow.movements}
+              currency={heldIn}
+              lineNames={lineNames}
+              emptyText={`Nothing charged or paid on this card in ${formatPeriod(period)}.`}
+            />
+          </View>
+        ) : null}
+
+        {/* The second currency (DFCC USD ...7427 behind rupee ...5584) is its
+            own balance, in its own currency, as the bank reports it. */}
+        {!card.isCard && view.foreignLeg ? (
+          <View style={{ gap: space.sm }}>
+            <Label>{`${view.foreignLeg.currency} BALANCE`}</Label>
+            <Surface style={{ gap: space.md }}>
+              <View style={{ gap: 2 }}>
+                <Text variant="caption" tone="muted">
+                  Holds now{card.foreignLast4 ? ` · ••${card.foreignLast4}` : ''}
+                </Text>
+                <Text
+                  variant="display"
+                  color={view.foreignLeg.balanceMinor < 0 ? colors.danger : colors.ink}
+                >
+                  {formatMoney(view.foreignLeg.balanceMinor, {
+                    currency: view.foreignLeg.currency,
+                    showDecimals: true,
+                  })}
+                </Text>
+                {view.foreignLeg.estimated ? (
+                  <Text variant="caption" color={colors.pending}>
+                    Estimated — exact once your bank's next {view.foreignLeg.currency} alert
+                    states the balance.
+                  </Text>
+                ) : null}
+              </View>
+              <Divider />
+              <Text variant="caption" tone="muted">
+                {formatPeriod(period)}
+              </Text>
+              <StatementRow label="Start of month" amount={view.foreignLeg.flow.openingMinor} currency={view.foreignLeg.currency} />
+              <StatementRow label="Money in" amount={view.foreignLeg.flow.inMinor} currency={view.foreignLeg.currency} sign="+" color={colors.completed} />
+              <StatementRow label="Money out" amount={view.foreignLeg.flow.outMinor} currency={view.foreignLeg.currency} sign="−" color={colors.danger} />
+              <Divider />
+              <StatementRow
+                label={period >= currentPeriod ? 'Now' : 'End of month'}
+                amount={view.foreignLeg.flow.closingMinor}
+                currency={view.foreignLeg.currency}
+                strong
+              />
+            </Surface>
+            <MovementList
+              movements={view.foreignLeg.flow.movements}
+              currency={view.foreignLeg.currency}
+              lineNames={lineNames}
+              emptyText={`Nothing moved in ${view.foreignLeg.currency} in ${formatPeriod(period)}.`}
+            />
           </View>
         ) : null}
 
@@ -531,6 +581,56 @@ export default function AccountDetailScreen() {
 }
 
 /** What each kind of movement is, in the words the movement list uses. */
+/** One month's movements on one balance, newest first, in that balance's currency. */
+function MovementList({
+  movements,
+  currency,
+  lineNames,
+  emptyText,
+}: {
+  movements: readonly Movement[];
+  currency: string;
+  lineNames: Map<string, string>;
+  emptyText: string;
+}) {
+  const { colors, space } = useTheme();
+  if (movements.length === 0) {
+    return (
+      <Text variant="caption" tone="muted">
+        {emptyText}
+      </Text>
+    );
+  }
+  return (
+    <Surface padded={false}>
+      {movements.map((m, i) => (
+        <View key={`${m.kind}-${m.subcategoryId ?? ''}-${i}`}>
+          {i > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
+          <Row
+            justify="space-between"
+            style={{ paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.md }}
+          >
+            <View style={{ flex: 1, gap: 1 }}>
+              <Text variant="small" numberOfLines={1}>
+                {m.label}
+              </Text>
+              <Text variant="caption" tone="muted" numberOfLines={1}>
+                {MOVEMENT_LABEL[m.kind]}
+                {m.subcategoryId ? ` · ${lineNames.get(m.subcategoryId) ?? ''}` : ''}
+                {m.date ? ` · ${new Date(m.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}
+              </Text>
+            </View>
+            <Text variant="small" color={m.amountMinor >= 0 ? colors.completed : colors.ink}>
+              {m.amountMinor >= 0 ? '+' : '−'}
+              {formatMoney(Math.abs(m.amountMinor), { currency, showDecimals: true })}
+            </Text>
+          </Row>
+        </View>
+      ))}
+    </Surface>
+  );
+}
+
 const MOVEMENT_LABEL: Record<MovementKind, string> = {
   opening: 'Opening balance',
   income: 'Income',

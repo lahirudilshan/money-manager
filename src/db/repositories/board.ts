@@ -45,6 +45,7 @@ import {
   type TransactionSplit,
 } from '~/db/schema';
 import { createId, liveOnly, now, readSubState } from './internal';
+import { sealCardFields } from '~/shared/lib/crypto/secretField';
 
 export const cardRepo = {
   all(): Card[] {
@@ -61,14 +62,14 @@ export const cardRepo = {
   create(input: Omit<NewCard, 'id'> & { id?: string }): Card {
     return db
       .insert(cards)
-      .values({ ...input, id: input.id ?? createId() })
+      .values(sealCardFields({ ...input, id: input.id ?? createId() }))
       .returning()
       .get();
   },
   update(id: string, patch: Partial<NewCard>): Card | undefined {
     return db
       .update(cards)
-      .set({ ...patch, updatedAt: now() })
+      .set(sealCardFields({ ...patch, updatedAt: now() }))
       .where(eq(cards.id, id))
       .returning()
       .get();

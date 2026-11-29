@@ -143,6 +143,47 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- Message templates devices learned (with AI) for bank formats the app's
+-- built-in parser cannot read. See src/features/sms/logic/smsTemplates.ts.
+--
+-- A skeleton is the bank's fixed wording with typed slots:
+--   "Kandy Rural Bank: Purchase LKR {amount} made at {merchant} ..."
+-- The API rejects any skeleton containing a digit, so no amount, account,
+-- date or reference can be stored here.
+--
+-- What digits cannot catch is a NAME that slipped into one device's fixed
+-- wording. That is what the device threshold is for: a template is served
+-- only once MIN_TEMPLATE_DEVICES different devices sent the IDENTICAL
+-- skeleton, and a personal word is, by definition, on one device only.
+CREATE TABLE IF NOT EXISTS sms_templates (
+  id          BIGSERIAL PRIMARY KEY,
+  skeleton    TEXT NOT NULL UNIQUE,
+  direction   TEXT NOT NULL CHECK (direction IN ('debit','credit','bill')),
+  kind        TEXT NOT NULL,
+  currency    TEXT,
+  -- Distinct devices that confirmed a draft this template produced.
+  devices     INTEGER NOT NULL DEFAULT 0,
+  blocked     BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Committed to the repo by `npm run learned:export` (server/learned/learned.sql)
+-- and reviewed there. A shipped template is served whatever its device count,
+-- so a restored or fresh database serves what the app already ships.
+ALTER TABLE sms_templates ADD COLUMN IF NOT EXISTS shipped BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE INDEX IF NOT EXISTS sms_templates_served_idx
+  ON sms_templates (devices) WHERE blocked = FALSE;
+
+-- One vote per device per template — the de-duplication behind `devices`.
+CREATE TABLE IF NOT EXISTS sms_template_votes (
+  device_id   UUID NOT NULL,
+  template_id BIGINT NOT NULL REFERENCES sms_templates(id) ON DELETE CASCADE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (device_id, template_id)
+);
+
 -- Settings the app reads at runtime, so they can change without an app release.
 --
 -- One row per key; GET /api/config serves only the keys it names, so a row

@@ -72,7 +72,7 @@ Before publishing a link, check that its action targets the current bundle id
 Earlier versions taught two other automations. Both still work, so nothing
 breaks, but they are no longer documented:
 
-- **Open URLs** with `moneymanager://sms?text=<URL-encoded message>`. It
+- **Open URLs** with `dayly://sms?text=<URL-encoded message>`. It
   opens the app every time, and a missed **URL Encode** step cuts the message at
   its first space.
 - **Append to Text File** into `temp-sms-inbox.txt`, with each message wrapped

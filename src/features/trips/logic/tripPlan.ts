@@ -473,6 +473,57 @@ export function allStopsRoutes(plan: TripPlan, start: RouteStart): { label: stri
   }));
 }
 
+/** Colours a day's pins and route line take on the map, in day order. */
+export const DAY_COLORS = ['#2563EB', '#E11D48', '#059669', '#D97706', '#7C3AED', '#0891B2', '#DB2777', '#65A30D'] as const;
+
+export function dayColor(day: number | null): string {
+  return day === null ? '#64748B' : DAY_COLORS[day % DAY_COLORS.length];
+}
+
+/** One place on the trip, as the screen and the map show it. */
+export interface TripPoint {
+  place: PlanPlace;
+  /** 1-based visiting order across the whole trip; null for an idea. */
+  order: number | null;
+  /** 0-based day it is visited on; null when no day uses it. */
+  day: number | null;
+  /** Not part of the route — a suggestion to maybe add. */
+  idea: boolean;
+}
+
+/**
+ * Every place once, numbered in the order you would visit it — the same
+ * number on the map pin and in the list, so "3" means one thing. Day stops
+ * come first; saved places no day used are still stops; suggestions no day
+ * used are ideas, unnumbered.
+ */
+export function tripPoints(plan: TripPlan): TripPoint[] {
+  const out: TripPoint[] = [];
+  const seen = new Set<string>();
+  let order = 0;
+  plan.days.forEach((day, d) => {
+    for (const p of stopsOf(plan, day)) {
+      const key = p.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ place: p, order: ++order, day: d, idea: false });
+    }
+  });
+  for (const p of plan.places) {
+    const key = p.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ place: p, order: ++order, day: null, idea: false });
+  }
+  for (const p of plan.nearby) {
+    const key = p.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ place: p, order: null, day: null, idea: true });
+  }
+  return out;
+}
+
 /** Look a day's stop names up in the plan. */
 export function stopsOf(plan: TripPlan, day: PlanDay): PlanPlace[] {
   const byName = new Map([...plan.places, ...plan.nearby].map((p) => [p.name.toLowerCase(), p]));

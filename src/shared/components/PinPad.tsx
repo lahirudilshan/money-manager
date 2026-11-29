@@ -1,6 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import * as Haptics from 'expo-haptics';
 import { Animated, Pressable, useWindowDimensions, View } from 'react-native';
 import { PIN_LENGTH } from '~/shared/lib/appPin';
 import { useTheme } from '../theme/ThemeProvider';
@@ -65,10 +64,6 @@ export function PinPad({
   React.useEffect(() => {
     if (!error) return;
 
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {
-      // Haptics are a nicety; a device without them must not break entry.
-    });
-
     Animated.sequence(
       [8, -8, 6, -6, 0].map((toValue) =>
         Animated.timing(shake, {
@@ -83,10 +78,6 @@ export function PinPad({
   const press = (digit: string) => {
     if (disabled || value.length >= PIN_LENGTH) return;
 
-    // A keypad with no travel needs *some* confirmation that the tap landed;
-    // this is the same feedback the system passcode screen gives.
-    void Haptics.selectionAsync().catch(() => {});
-
     const next = value + digit;
     onChange(next);
     if (next.length === PIN_LENGTH) onComplete(next);
@@ -94,7 +85,6 @@ export function PinPad({
 
   const backspace = () => {
     if (disabled || value.length === 0) return;
-    void Haptics.selectionAsync().catch(() => {});
     onChange(value.slice(0, -1));
   };
 

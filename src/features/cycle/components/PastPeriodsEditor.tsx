@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { aiFillBlocked } from '~/features/ai/services/aiFill';
+import { useAiBlocked } from '~/features/ai/components/useAiBlocked';
 import { Label, Segmented, Surface, Text } from '~/shared/components/ui';
 import { Field } from '~/shared/components/forms';
 import { readableOn } from '~/shared/theme';
@@ -48,7 +48,7 @@ export function PastPeriodsEditor({
   /** The input whose calendar is open. */
   const [editing, setEditing] = useState<{ startsOn: string; field: 'start' | 'end' } | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
-  const blocked = aiFillBlocked();
+  const blocked = useAiBlocked();
 
   // AI answers seconds later: merge into what is listed by then, not what was.
   const valueRef = useRef(value);

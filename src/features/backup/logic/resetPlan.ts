@@ -189,9 +189,9 @@ export const RESET_AREAS: readonly ResetArea[] = [
   {
     key: 'rules',
     label: 'Learned merchants',
-    hint: 'Shops the app has learned to sort',
+    hint: 'Shops and message formats the app has learned',
     icon: 'sparkles-outline',
-    tables: ['merchant_rules'],
+    tables: ['merchant_rules', 'sms_templates'],
   },
   {
     key: 'messages',

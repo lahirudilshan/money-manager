@@ -55,8 +55,8 @@ function attachIntake(store: ReturnType<typeof makeStore>) {
   return { handle, pending, unsubscribe };
 }
 
-const URL_ONE = 'moneymanager://sms?text=LKR%20500.00%20debited%20from%20AC%206796';
-const URL_TWO = 'moneymanager://sms?text=LKR%20900.00%20debited%20from%20AC%206796';
+const URL_ONE = 'dayly://sms?text=LKR%20500.00%20debited%20from%20AC%206796';
+const URL_TWO = 'dayly://sms?text=LKR%20900.00%20debited%20from%20AC%206796';
 
 describe('SMS deep-link drain', () => {
   it('ingests a URL that arrives after the store is ready', () => {
@@ -123,7 +123,7 @@ describe('SMS deep-link drain', () => {
     const { handle, pending, unsubscribe } = attachIntake(store);
     store.setState({ ready: true });
 
-    handle('moneymanager://sms');
+    handle('dayly://sms');
     handle(null);
 
     expect(store.getState().ingested).toEqual([]);

@@ -63,6 +63,8 @@ export const CATEGORY_CATALOG: CatalogCategory[] = [
       { id: 'freelance', name: 'Freelance / side work', icon: 'laptop-outline', type: 'income' },
       { id: 'rent-income', name: 'Rent received', icon: 'key-outline', type: 'income' },
       { id: 'interest', name: 'Interest / dividends', icon: 'trending-up-outline', type: 'income' },
+      // Money that arrived by transfer — from the user's own other account, family, a friend.
+      { id: 'transfers-in', name: 'Bank transfers in', icon: 'swap-horizontal-outline', type: 'income' },
       { id: 'other-income', name: 'Other income', icon: 'add-circle-outline', type: 'income' },
     ],
   },

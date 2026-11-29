@@ -57,3 +57,4 @@ coverage/
 
 # Personal plan backups — real financial figures, never committed.
 backups/
+.qa-backup/

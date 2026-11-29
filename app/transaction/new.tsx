@@ -9,7 +9,7 @@ import { HousePicker } from '~/features/budget/components/HousePicker';
 import { ImageUploader } from '~/shared/components/ImageUploader';
 import { ManagePlanSheet } from '~/features/budget/components/ManagePlanSheet';
 import { StatusToggle } from '~/features/budget/components/StatusToggle';
-import { AmountField } from '~/shared/components/forms';
+import { AmountField, ClearOverlay, CLEAR_INSET } from '~/shared/components/forms';
 import { BottomSheet, GradientButton, Label, Row, Segmented, Surface, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { formatAmountInput, formatMoney, parseAmount, toMajor } from '~/shared/lib/money';
@@ -286,7 +286,7 @@ export default function NewTransactionScreen() {
 
   if (views.length === 0) {
     return (
-      <BottomSheet
+      <BottomSheet bare
         visible
       asRoute
         onClose={closeModal}
@@ -559,14 +559,17 @@ export default function NewTransactionScreen() {
       ) : null}
 
       <LabeledField label="NOTE (OPTIONAL)">
-        <TextInput
-          value={note}
-          onChangeText={setNote}
-          placeholder="What was this for?"
-          placeholderTextColor={colors.inkMuted}
-          multiline
-          style={[inputStyle(colors, space), { minHeight: 56, textAlignVertical: 'top' }]}
-        />
+        <View>
+          <TextInput
+            value={note}
+            onChangeText={setNote}
+            placeholder="What was this for?"
+            placeholderTextColor={colors.inkMuted}
+            multiline
+            style={[inputStyle(colors, space), { minHeight: 56, textAlignVertical: 'top', paddingRight: CLEAR_INSET }]}
+          />
+          <ClearOverlay visible={note.length > 0} onClear={() => setNote('')} label="note" multiline />
+        </View>
       </LabeledField>
 
       <ImageUploader label="Photo (optional)" value={imageUri} onChange={setImageUri} />
@@ -661,14 +664,17 @@ function NewLineSheet({
       }
     >
       <LabeledField label="WHAT IS IT?">
-        <TextInput
-          value={draftName}
-          onChangeText={setDraftName}
-          placeholder="e.g. Groceries"
-          placeholderTextColor={colors.inkMuted}
-          autoFocus
-          style={inputStyle(colors, space)}
-        />
+        <View>
+          <TextInput
+            value={draftName}
+            onChangeText={setDraftName}
+            placeholder="e.g. Groceries"
+            placeholderTextColor={colors.inkMuted}
+            autoFocus
+            style={[inputStyle(colors, space), { paddingRight: CLEAR_INSET }]}
+          />
+          <ClearOverlay visible={draftName.length > 0} onClear={() => setDraftName('')} label="name" />
+        </View>
       </LabeledField>
 
       <LabeledField label="ADD IT TO">

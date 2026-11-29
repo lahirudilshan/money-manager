@@ -174,6 +174,9 @@ export default function ListScreen() {
       })
       .filter((view) => view.subcategories.length > 0);
   }, [views, filter, query]);
+  /** Where the INCOME and EXPENSES section labels go — the first card of each kind. */
+  const firstIncomeId = filtered.find((v) => v.isIncomeOnly)?.category.id;
+  const firstExpenseId = filtered.find((v) => !v.isIncomeOnly)?.category.id;
 
   /**
    * Whether the list on screen is the WHOLE board, in its real order.
@@ -410,6 +413,18 @@ export default function ListScreen() {
           gap={space.md}
           onReorder={(orderedIds) => state.reorderCategories(orderedIds)}
           renderItem={(view, _index, isDraggedCard) => (
+            <View style={{ gap: space.sm }}>
+            {/*
+              Money in, then money out: the Income card heads its own section
+              and the first expense card opens "Expenses", so the board reads
+              as two kinds of category rather than one long list. Hidden while
+              dragging — a label riding along under the finger is noise.
+            */}
+            {!dragging && (view.isIncomeOnly ? view.category.id === firstIncomeId : view.category.id === firstExpenseId) ? (
+              <Row justify="space-between" align="center">
+                <Label>{view.isIncomeOnly ? 'INCOME · MONEY IN' : 'EXPENSES · MONEY OUT'}</Label>
+              </Row>
+            ) : null}
             <CategoryCard
               view={view}
               dragging={isDraggedCard}
@@ -434,6 +449,7 @@ export default function ListScreen() {
                 state.reorderSubcategories(view.category.id, orderedIds)
               }
             />
+            </View>
           )}
         />
       )}
@@ -1167,6 +1183,12 @@ function CategoryCard({
   const { colors, radius, shadow, space, mode } = useTheme();
   const state = useAppStore();
   const { category, summary, subcategories } = view;
+  /**
+   * The Income card speaks money-IN: "received", a "+" total in green, more
+   * than planned is good news rather than an overrun. Every other card is an
+   * expense category and keeps the bill words.
+   */
+  const income = view.isIncomeOnly;
 
   const paidPct =
     summary.subcategoryCount > 0
@@ -1242,11 +1264,31 @@ function CategoryCard({
             accessibilityState={{ expanded: !collapsed }}
             style={{ flex: 1 }}
           >
-            <Text variant="bodyStrong" numberOfLines={1}>
-              {category.name}
-            </Text>
+            <Row gap={6} align="center">
+              <Text variant="bodyStrong" numberOfLines={1} style={{ flexShrink: 1 }}>
+                {category.name}
+              </Text>
+              {income ? (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 3,
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                    borderRadius: radius.pill,
+                    backgroundColor: colors.completedSoft,
+                  }}
+                >
+                  <Ionicons name="arrow-down" size={10} color={colors.completed} />
+                  <Text variant="label" color={colors.completed} style={{ fontSize: 9 }}>
+                    MONEY IN
+                  </Text>
+                </View>
+              ) : null}
+            </Row>
             <Text variant="caption" tone="muted" numberOfLines={1}>
-              {summary.counts.paid}/{summary.subcategoryCount} paid
+              {summary.counts.paid}/{summary.subcategoryCount} {income ? 'received' : 'paid'}
             </Text>
           </GHPressable>
 
@@ -1265,19 +1307,24 @@ function CategoryCard({
               coloured only once it exceeds the plan, so a category behaving
               itself stays visually quiet.
             */}
-            <Text variant="figureLarge">
+            <Text variant="figureLarge" color={income ? colors.completed : undefined}>
+              {income ? '+' : ''}
               {formatMoney(summary.plannedTotalMinor, { compact: true })}
             </Text>
             {summary.actualTotalMinor > 0 ? (
               <Text
                 variant="caption"
                 color={
-                  summary.actualTotalMinor > summary.plannedTotalMinor
-                    ? colors.danger
-                    : colors.inkMuted
+                  income
+                    ? summary.actualTotalMinor >= summary.plannedTotalMinor
+                      ? colors.completed
+                      : colors.inkMuted
+                    : summary.actualTotalMinor > summary.plannedTotalMinor
+                      ? colors.danger
+                      : colors.inkMuted
                 }
               >
-                {formatMoney(summary.actualTotalMinor, { compact: true })} spent
+                {formatMoney(summary.actualTotalMinor, { compact: true })} {income ? 'received' : 'spent'}
               </Text>
             ) : null}
             <GHPressable
@@ -1401,7 +1448,7 @@ function CategoryCard({
                   accessibilityLabel={`${line.name}, ${formatMoney(amount)}, ${
                     // A met ongoing line reads as paid: its budget is spent,
                     // which is the same answer a ticked bill gives.
-                    paid ? 'paid' : ongoing ? 'ongoing' : 'not paid'
+                    paid ? (income ? 'received' : 'paid') : ongoing ? 'ongoing' : income ? 'expected' : 'not paid'
                   }. Open detail.`}
                   style={({ pressed }) => ({
                     flex: 1,
@@ -1574,9 +1621,13 @@ function CategoryCard({
                              the 1st or the 5th" is still worth answering, and
                              the tick on the marker already says it is paid. */
                           `${
+                            income ? (paid ? 'Received · ' : 'Expected · ') : ''
+                          }${
                             isFlexibleDueDay(raw?.dueDay ?? category.dueDay)
-                              ? 'Flexible'
-                              : `Day ${raw?.dueDay ?? category.dueDay}`
+                              ? income
+                                ? 'any day'
+                                : 'Flexible'
+                              : `${income ? 'day' : 'Day'} ${raw?.dueDay ?? category.dueDay}`
                           }${
                             raw?.frequency && raw.frequency !== 'monthly'
                               ? ` · ${raw.frequency.replace('_', '-')}`
@@ -1597,15 +1648,19 @@ function CategoryCard({
                             ? colors.danger
                             : undefined
                           : hasActual
-                            ? line.actualMinor! > line.plannedMinor
+                            ? // Income: more than planned is good news, less is the shortfall.
+                              (line.actualMinor! > line.plannedMinor) !== income
                               ? colors.danger
                               : colors.completed
-                            : undefined
+                            : income
+                              ? colors.completed
+                              : undefined
                       }
                       // Full ink, for the same reason as the name above: the
                       // marker carries paid state, so the figure need not.
                       tone="ink"
                     >
+                      {income ? '+' : ''}
                       {formatMoney(amount, { compact: true })}
                     </Text>
                     {hasActual && !ongoing ? (
@@ -1639,7 +1694,7 @@ function CategoryCard({
             <Pressable
               onPress={onAddBill}
               accessibilityRole="button"
-              accessibilityLabel={`Add a bill to ${category.name}`}
+              accessibilityLabel={`Add ${income ? 'an income' : 'a bill'} to ${category.name}`}
               style={({ pressed }) => ({
                 flex: 1,
                 flexDirection: 'row',
@@ -1653,7 +1708,7 @@ function CategoryCard({
             >
               <Ionicons name="add" size={18} color={category.color} />
               <Text variant="small" color={category.color} style={{ fontWeight: '800' }}>
-                Add bill
+                {income ? 'Add income' : 'Add bill'}
               </Text>
             </Pressable>
 

@@ -16,7 +16,7 @@ import { linkBoardRepo } from '~/db/repositories/links';
 import { settingsRepo } from '~/db/repositories/settings';
 import { tripRepo } from '~/db/repositories/trips';
 import type { SavedLink, Trip } from '~/db/schema';
-import { aiFillBlocked } from '~/features/ai/services/aiFill';
+import { aiFillBlocked, aiReady } from '~/features/ai/services/aiFill';
 import { generateAnalysisJson } from '~/features/health/services/firebaseAi';
 import { platformInfo } from '~/features/links/logic/linkUrl';
 import { withLiveWork } from '~/shared/lib/liveWork';
@@ -64,7 +64,7 @@ export type PlanResult = { ok: true; plan: TripPlan; trip: Trip } | { ok: false;
  * planner then suggests every place. Pins are refined by `refinePins`.
  */
 export async function makePlan(trip: Trip, links: readonly SavedLink[], currency: string): Promise<PlanResult> {
-  const blocked = plannerBlocked();
+  const blocked = await aiReady();
   if (blocked) return { ok: false, error: blocked };
   if (!trip.place && links.length === 0) {
     return { ok: false, error: 'Say where you are going, or add a collection of links, first.' };
@@ -135,7 +135,7 @@ export async function makePlan(trip: Trip, links: readonly SavedLink[], currency
 export async function suggestDestinations(
   input: Omit<PlanRequest, 'links' | 'tripName' | 'place' | 'currency' | 'homeCountry'>,
 ): Promise<{ ok: true; ideas: DestinationIdea[] } | { ok: false; error: string }> {
-  const blocked = plannerBlocked();
+  const blocked = await aiReady();
   if (blocked) return { ok: false, error: blocked };
   const result = await generateAnalysisJson({
     task: 'explain',
@@ -190,7 +190,7 @@ function km(a: { lat: number; lng: number }, b: { lat: number; lng: number }): n
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 
-async function geocode(query: string): Promise<{ lat: number; lng: number } | null> {
+export async function geocode(query: string): Promise<{ lat: number; lng: number } | null> {
   try {
     const res = await fetch(`${NOMINATIM}?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`, {
       headers: { 'User-Agent': 'Dayly/1.0 (personal planner app)', Accept: 'application/json' },
@@ -241,4 +241,26 @@ export async function refinePins(tripId: string, onChange?: (plan: TripPlan) => 
     tripRepo.update(tripId, { aiPlan: JSON.stringify({ ...plan, pinsChecked: true }) });
   }
   return changed;
+}
+
+/**
+ * Put one place where the user says it is — a pasted Google Maps link,
+ * coordinates, or a search they confirmed. Every copy of the place in the
+ * plan (a saved place and an idea can share a name) moves together.
+ */
+export function setPlaceLocation(tripId: string, placeName: string, at: { lat: number; lng: number }): TripPlan | null {
+  const trip = tripRepo.byId(tripId);
+  if (!trip?.aiPlan) return null;
+  const plan = JSON.parse(trip.aiPlan) as TripPlan;
+  const key = placeName.toLowerCase();
+  let moved = false;
+  for (const p of [...plan.places, ...plan.nearby]) {
+    if (p.name.toLowerCase() !== key) continue;
+    p.lat = at.lat;
+    p.lng = at.lng;
+    moved = true;
+  }
+  if (!moved) return null;
+  tripRepo.update(tripId, { aiPlan: JSON.stringify(plan) });
+  return plan;
 }

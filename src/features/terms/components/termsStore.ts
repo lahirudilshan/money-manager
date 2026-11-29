@@ -1,14 +1,18 @@
 import { settingsRepo } from '~/db/repositories';
 import {
   encodeAcceptance,
-  isCurrentAcceptance,
+  hasEverAccepted,
   readAcceptance,
   TERMS_SETTING,
   TERMS_VERSION,
 } from '~/features/terms/logic/terms';
 
+/**
+ * Agreed once, on this phone. A later TERMS_VERSION does not ask again — the
+ * screen showed on every release that raised it, which was the complaint.
+ */
 export function hasAcceptedTerms(): boolean {
-  return isCurrentAcceptance(settingsRepo.get(TERMS_SETTING));
+  return hasEverAccepted(settingsRepo.get(TERMS_SETTING));
 }
 
 export function acceptTerms(now = new Date()): void {

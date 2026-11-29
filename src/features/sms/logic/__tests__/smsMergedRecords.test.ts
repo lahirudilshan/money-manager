@@ -108,7 +108,7 @@ describe('braced {message} records', () => {
 
   it('is unaffected by the seed header sitting above the records', () => {
     const file =
-      '# money-manager SMS inbox\n# End each message with three dash characters.\n{LKR 100.00 debited from AC 6796 at SHOP A}';
+      '# Dayly SMS inbox\n# End each message with three dash characters.\n{LKR 100.00 debited from AC 6796 at SHOP A}';
     expect(parseInbox(file)).toEqual(['LKR 100.00 debited from AC 6796 at SHOP A']);
   });
 

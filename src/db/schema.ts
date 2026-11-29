@@ -229,6 +229,15 @@ export const subcategories = sqliteTable(
     onceInPeriod: text('once_in_period'),
     /** Set when this line is a loan installment, to link back to the loan. */
     loanId: text('loan_id').references(() => loans.id, { onDelete: 'set null' }),
+    /**
+     * The CREDIT CARD this line pays off ("Amex card" in Debt). A payment on
+     * the line leaves the line's bank account AND lands on that card, so the
+     * card's owed balance drops by exactly what was paid. Learned from the
+     * issuer's "payment … made to Card # …3055" the first time it is filed
+     * here; null for every other line. No foreign key: the column is added to
+     * existing installs, and a deleted card just reads as unset.
+     */
+    paysCardId: text('pays_card_id'),
 
     /**
      * Whether payments on this line are attributed to a HOUSE.
@@ -329,6 +338,16 @@ export const transactions = sqliteTable(
      * Rs 589,950 out of Salary. Null — every older row — is the primary leg.
      */
     cardLeg: text('card_leg', { enum: ['foreign'] }),
+    /**
+     * What the bank actually moved, when the message stated a currency other
+     * than the home one — USD 5.51 interest, a USD SWIFT credit. `amountMinor`
+     * stays the home-currency figure the board sums; this is what the account
+     * itself moved, so its balance matches the bank to the cent instead of
+     * drifting with the exchange rate. Null for every home-currency payment.
+     */
+    foreignAmountMinor: integer('foreign_amount_minor'),
+    /** ISO code of `foreignAmountMinor` — "USD". */
+    foreignCurrency: text('foreign_currency'),
     /**
      * The vehicle a fuel payment was for, chosen when it was logged. The
      * fill-up itself arrives later, with the meter and litres (see
@@ -604,6 +623,11 @@ export const balanceCheckpoints = sqliteTable(
      * in Smart Detect reads as what it was rather than as a bare correction.
      */
     note: text('note'),
+    /**
+     * 'foreign' = the balance of the card's foreign-currency leg (DFCC USD
+     * ...7427 behind rupee ...5584), in that leg's currency. Null = primary.
+     */
+    leg: text('leg', { enum: ['foreign'] }),
     /** Fingerprint of the message, so a re-delivered SMS adds nothing. */
     fingerprint: text('fingerprint'),
     ...timestamps,
@@ -751,8 +775,13 @@ export const merchantRules = sqliteTable(
     }),
     /** Semantic bucket, so the rule still helps after its line is deleted. */
     hint: text('hint'),
-    /** 'seed' (shipped) or 'learned' (written from a user correction). */
-    source: text('source', { enum: ['seed', 'learned'] })
+    /**
+     * 'seed' (shipped or crowd), 'learned' (written from a user correction), or
+     * 'ai' (a hint AI gave for a merchant nothing else knew — see aiTeacher.ts).
+     * An 'ai' rule carries a hint only, is never uploaded, and becomes
+     * 'learned' the moment the user confirms a draft it helped.
+     */
+    source: text('source', { enum: ['seed', 'learned', 'ai'] })
       .notNull()
       .default('learned'),
     /** Times the user has confirmed this mapping — the confidence signal. */
@@ -760,6 +789,39 @@ export const merchantRules = sqliteTable(
     ...timestamps,
   },
   (t) => [index('merchant_rules_pattern_idx').on(t.pattern)],
+);
+
+/**
+ * Message templates AI taught this device — how a bank format the built-in
+ * parser cannot read is read offline from then on. See
+ * features/sms/logic/smsTemplates.ts.
+ *
+ * `skeleton` holds the bank's fixed wording with typed slots and NO digits, so
+ * a row carries no amount, account, date or reference. Unique: one row per
+ * shape, whichever way it arrived (learned here, or pulled from the crowd).
+ */
+export const smsTemplates = sqliteTable(
+  'sms_templates',
+  {
+    id: text('id').primaryKey(),
+    skeleton: text('skeleton').notNull(),
+    direction: text('direction', { enum: ['debit', 'credit', 'bill'] }).notNull(),
+    kind: text('kind').notNull(),
+    currency: text('currency'),
+    /** 'ai' learned on this device; 'crowd' pulled from the shared catalog. */
+    origin: text('origin', { enum: ['ai', 'crowd'] }).notNull().default('ai'),
+    status: text('status', { enum: ['provisional', 'trusted', 'disabled'] })
+      .notNull()
+      .default('provisional'),
+    /** Drafts from it confirmed as read. */
+    hits: integer('hits').notNull().default(0),
+    /** Drafts from it corrected or dismissed. */
+    misses: integer('misses').notNull().default(0),
+    /** When this device offered it to the crowd; null = not yet. */
+    sharedAt: integer('shared_at', { mode: 'timestamp_ms' }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex('sms_templates_skeleton_idx').on(t.skeleton)],
 );
 
 /**
@@ -1745,6 +1807,7 @@ export type Loan = typeof loans.$inferSelect;
 export type NewLoan = typeof loans.$inferInsert;
 export type MerchantRuleRow = typeof merchantRules.$inferSelect;
 export type NewMerchantRuleRow = typeof merchantRules.$inferInsert;
+export type SmsTemplateRow = typeof smsTemplates.$inferSelect;
 export type Vehicle = typeof vehicles.$inferSelect;
 export type NewVehicle = typeof vehicles.$inferInsert;
 export type FuelEntry = typeof fuelEntries.$inferSelect;

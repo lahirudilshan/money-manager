@@ -49,7 +49,7 @@ In `app.json`:
           {
             // The REVERSED client id. Google's iOS clients redirect here and
             // will reject anything else, including the app's own
-            // `moneymanager://` scheme.
+            // `dayly://` scheme.
             "CFBundleURLSchemes": ["com.googleusercontent.apps.123456-abcdef"]
           }
         ]
@@ -108,9 +108,8 @@ that as a non-sensitive scope, so it needs no verification review.
 ## What it does once configured
 
 - Signing in uploads a backup immediately (no second button to hunt for).
-- Backups go to a visible **`Dayly`** folder in the user's Drive (an older
-  `money-manager` folder is found and renamed on first use), created
-  on first upload.
+- Backups go to a visible **`Dayly`** folder in the user's Drive, created on first
+  upload.
 - The last upload time is stored locally (`SETTINGS_KEYS.lastCloudBackupAt`) so
   the screen can say "Backed up 2 hours ago" without a network round trip.
 - The refresh token lives in the **keystore**, never the database — the database

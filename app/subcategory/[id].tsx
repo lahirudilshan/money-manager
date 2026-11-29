@@ -4,7 +4,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { AccountPickerSheet } from '~/features/accounts/components/AccountPicker';
-import { Field, FrequencyPicker, IconPicker, NameWithIconField } from '~/shared/components/forms';
+import { Field, FrequencyPicker, IconPicker, NameWithIconField, ClearTextButton } from '~/shared/components/forms';
 import { BottomSheet, Button, Divider, FundingBar, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { DatePickerField } from '~/shared/components/DatePickerField';
@@ -51,6 +51,7 @@ import {
   useAppStore,
   type TransactionEntry,
 } from '../../src/store/useAppStore';
+import { withForeignAmount } from '~/features/accounts/logic/balanceCheckpoints';
 import { SpendHistoryChart } from '~/features/budget/components/SpendHistoryChart';
 import {
   billAccumulatesPerHouse,
@@ -97,6 +98,8 @@ export default function SubcategoryScreen() {
     const chosen = cardId === undefined ? subcategory?.cardId : cardId;
     return state.cards.find((c) => c.id === resolveCardId(chosen, category?.cardId));
   }, [state.cards, cardId, subcategory?.cardId, category?.cardId]);
+  const creditCards = useMemo(() => state.cards.filter((c) => c.isCard), [state.cards]);
+  const paysCard = creditCards.find((c) => c.id === subcategory?.paysCardId);
 
   // Progress comes from the shared selector so the figure matches everywhere.
   const savedMinor = useMemo(() => {
@@ -164,6 +167,7 @@ export default function SubcategoryScreen() {
    */
   const [dueDay, setDueDay] = useState<number | null>(subcategory?.dueDay ?? null);
   const [accountPickerOpen, setAccountPickerOpen] = useState(false);
+  const [paysCardPickerOpen, setPaysCardPickerOpen] = useState(false);
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
   const [categoryQuery, setCategoryQuery] = useState('');
   const [plan, setPlan] = useState<SavingPlanDraft>(() =>
@@ -190,6 +194,8 @@ export default function SubcategoryScreen() {
   // transactions, have no single planned/actual amount, and are never marked
   // paid as a whole — so several fields below are hidden for them.
   const ongoing = isOngoing(frequency);
+  /** An income line reads in income words: received, paid into, arrives. */
+  const isIncome = subcategory?.type === 'income';
 
   /*
    * A house-scoped bill on a multi-house board keeps ENTRIES, like an ongoing
@@ -491,11 +497,11 @@ export default function SubcategoryScreen() {
               <Row justify="space-between" align="flex-end">
                 <View>
                   <Text variant="small" tone="secondary">
-                    Spent this month
+                    {isIncome ? 'Received this month' : 'Spent this month'}
                   </Text>
                   <Text
                     variant="figureLarge"
-                    color={overBudget ? colors.danger : colors.accent}
+                    color={overBudget && !isIncome ? colors.danger : isIncome ? colors.completed : colors.accent}
                   >
                     {formatMoney(displayTotal)}
                   </Text>
@@ -507,12 +513,16 @@ export default function SubcategoryScreen() {
                     </Text>
                     <Text
                       variant="small"
-                      color={overBudget ? colors.danger : colors.completed}
+                      color={overBudget && !isIncome ? colors.danger : colors.completed}
                       style={{ fontWeight: '700' }}
                     >
-                      {overBudget
-                        ? `${formatMoney(budgetBasis - plannedMinor)} over`
-                        : `${formatMoney(plannedMinor - budgetBasis)} left`}
+                      {isIncome
+                        ? overBudget
+                          ? `${formatMoney(budgetBasis - plannedMinor)} more than expected`
+                          : `${formatMoney(plannedMinor - budgetBasis)} still to come`
+                        : overBudget
+                          ? `${formatMoney(budgetBasis - plannedMinor)} over`
+                          : `${formatMoney(plannedMinor - budgetBasis)} left`}
                     </Text>
                   </View>
                 ) : null}
@@ -531,7 +541,7 @@ export default function SubcategoryScreen() {
               {plannedMinor > 0 ? (
                 <FundingBar
                   pct={(budgetBasis / plannedMinor) * 100}
-                  color={overBudget ? colors.danger : category?.color ?? colors.accent}
+                  color={overBudget && !isIncome ? colors.danger : category?.color ?? colors.accent}
                   height={8}
                 />
               ) : null}
@@ -587,7 +597,7 @@ export default function SubcategoryScreen() {
             accessibilityRole="button"
             accessibilityLabel={
               fundingCard
-                ? `Paid from ${accountName(fundingCard)}. Change account`
+                ? `${isIncome ? 'Paid into' : 'Paid from'} ${accountName(fundingCard)}. Change account`
                 : 'Choose an account'
             }
             style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -626,7 +636,7 @@ export default function SubcategoryScreen() {
 
               <View style={{ flex: 1, gap: 1 }}>
                 <Text variant="caption" tone="muted">
-                  PAID FROM
+                  {isIncome ? 'PAID INTO' : 'PAID FROM'}
                 </Text>
                 <Text variant="bodyStrong" numberOfLines={1}>
                   {fundingCard ? accountLabel(fundingCard).primary : 'Choose an account'}
@@ -646,6 +656,48 @@ export default function SubcategoryScreen() {
               </Text>
             </Row>
           </Pressable>
+
+          {/* A line that pays off a CREDIT CARD: each payment also lands on
+              the card, so what it owes drops by exactly what was paid. */}
+          {subcategory.type === 'expense' && creditCards.length > 0 ? (
+            <>
+              <Divider />
+              <Pressable
+                onPress={() => setPaysCardPickerOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  paysCard ? `Pays off ${accountName(paysCard)}. Change` : 'Choose a credit card this pays off'
+                }
+                style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+              >
+                <Row gap={space.md}>
+                  <View
+                    style={{
+                      width: 40,
+                      height: 40,
+                      borderRadius: 12,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: colors.surfaceSunken,
+                    }}
+                  >
+                    <Ionicons name="card-outline" size={20} color={colors.inkMuted} />
+                  </View>
+                  <View style={{ flex: 1, gap: 1 }}>
+                    <Text variant="caption" tone="muted">
+                      PAYS OFF CARD
+                    </Text>
+                    <Text variant="bodyStrong" numberOfLines={1}>
+                      {paysCard ? accountLabel(paysCard).primary : 'Not a card payment'}
+                    </Text>
+                  </View>
+                  <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+                    Change
+                  </Text>
+                </Row>
+              </Pressable>
+            </>
+          ) : null}
         </Surface>
 
         {/*
@@ -660,7 +712,7 @@ export default function SubcategoryScreen() {
           <Pressable
             onPress={() => setStatus(paid ? 'pending' : 'paid')}
             accessibilityRole="button"
-            accessibilityLabel={`Mark as ${paid ? 'pending' : 'paid'}. Currently ${style.label}.`}
+            accessibilityLabel={`Mark as ${paid ? 'pending' : isIncome ? 'received' : 'paid'}. Currently ${style.label}.`}
             style={({ pressed }) => ({
               flexDirection: 'row',
               alignItems: 'center',
@@ -676,10 +728,16 @@ export default function SubcategoryScreen() {
             <Ionicons name={style.icon as never} size={26} color={style.fg} />
             <View style={{ flex: 1 }}>
               <Text variant="bodyStrong" color={style.fg}>
-                {paid ? 'Paid this month' : 'Not paid yet'}
+                {isIncome
+                  ? paid
+                    ? 'Received this month'
+                    : 'Not received yet'
+                  : paid
+                    ? 'Paid this month'
+                    : 'Not paid yet'}
               </Text>
               <Text variant="caption" color={style.fg} style={{ opacity: 0.85 }}>
-                Tap to mark as {paid ? 'pending' : 'paid'}
+                Tap to mark as {paid ? 'pending' : isIncome ? 'received' : 'paid'}
               </Text>
             </View>
           </Pressable>
@@ -704,6 +762,7 @@ export default function SubcategoryScreen() {
              about whether the line is overspent. */
           budgetedMinor={budgetBasis}
           houses={state.houses}
+          isIncome={isIncome}
           /* A PROPERTY line IS one house, so splitting it by house says nothing
              — it read "Unassigned 12,000 · Weligama 3,781" on the Weligama
              line, dividing by a tag that is redundant there. */
@@ -839,9 +898,13 @@ export default function SubcategoryScreen() {
               label={
                 linkedLoan
                   ? 'Installment'
-                  : ongoing
-                    ? 'Monthly amount (optional)'
-                    : 'Plan amount'
+                  : isIncome
+                    ? ongoing
+                      ? 'Expected each month (optional)'
+                      : 'Expected amount'
+                    : ongoing
+                      ? 'Monthly amount (optional)'
+                      : 'Plan amount'
               }
               value={planned}
               onChangeText={setPlanned}
@@ -853,9 +916,9 @@ export default function SubcategoryScreen() {
           )}
           {ongoing ? (
             <Text variant="caption" tone="muted" style={{ marginTop: -space.xs }}>
-              What you intend to spend here each month — entries below count
-              against it. Leave it at 0 to just track what goes out, with no
-              limit to go over.
+              {isIncome
+                ? 'What you expect to receive here each month — entries below count towards it. Leave it at 0 to just track what comes in.'
+                : 'What you intend to spend here each month — entries below count against it. Leave it at 0 to just track what goes out, with no limit to go over.'}
             </Text>
           ) : (
             /*
@@ -868,7 +931,7 @@ export default function SubcategoryScreen() {
              * rival answer to the same question.
              */
             <Field
-              label="Actual amount (optional)"
+              label={isIncome ? 'Actually received (optional)' : 'Actual amount (optional)'}
               value={actual}
               onChangeText={setActual}
               money
@@ -876,9 +939,11 @@ export default function SubcategoryScreen() {
               // while a saving plan owns the figure, so the hint names the
               // expected amount instead of pointing at a box that is not there.
               placeholder={
-                savingPlanActive
-                  ? 'What it actually cost'
-                  : 'Leave empty if it matched the plan'
+                isIncome
+                  ? 'Leave empty if it matched what you expected'
+                  : savingPlanActive
+                    ? 'What it actually cost'
+                    : 'Leave empty if it matched the plan'
               }
             />
           )}
@@ -907,7 +972,7 @@ export default function SubcategoryScreen() {
           ) : (
             <View style={{ gap: space.sm }}>
               <DayPicker
-                label="WHEN IT IS DUE"
+                label={isIncome ? 'WHEN IT ARRIVES' : 'WHEN IT IS DUE'}
                 value={effectiveDueDay}
                 onChange={setDueDay}
               />
@@ -920,8 +985,9 @@ export default function SubcategoryScreen() {
                 like something unfinished.
               */}
               <Text variant="caption" tone="muted">
-                When this budget&apos;s money is normally due to go out. Leave it
-                flexible if it is spent across the month.
+                {isIncome
+                  ? 'The day this money normally comes in. Leave it flexible if it arrives across the month.'
+                  : 'When this budget\'s money is normally due to go out. Leave it flexible if it is spent across the month.'}
               </Text>
 
             </View>
@@ -948,7 +1014,7 @@ export default function SubcategoryScreen() {
               label="Note (optional)"
               value={note}
               onChangeText={setNote}
-              placeholder="What was this for?"
+              placeholder={isIncome ? 'Where did this come from?' : 'What was this for?'}
               multiline
             />
           ) : null}
@@ -989,7 +1055,7 @@ export default function SubcategoryScreen() {
         >
           <Ionicons name="trash-outline" size={16} color={colors.danger} />
           <Text variant="small" color={colors.danger} style={{ fontWeight: '600' }}>
-            Delete subcategory
+            {isIncome ? 'Delete income' : 'Delete subcategory'}
           </Text>
         </Pressable>
 
@@ -1034,6 +1100,18 @@ export default function SubcategoryScreen() {
       line must name its own account.
     */}
     <AccountPickerSheet
+      visible={paysCardPickerOpen}
+      cards={creditCards}
+      selectedId={subcategory.paysCardId ?? null}
+      allowNone
+      onSelect={(id) => {
+        state.updateSubcategory(subcategory.id, { paysCardId: id });
+        setPaysCardPickerOpen(false);
+      }}
+      onClose={() => setPaysCardPickerOpen(false)}
+    />
+
+    <AccountPickerSheet
       visible={accountPickerOpen}
       cards={state.cards}
       selectedId={cardId === undefined ? (subcategory.cardId ?? null) : cardId}
@@ -1046,7 +1124,7 @@ export default function SubcategoryScreen() {
     />
 
     {/* Searchable category picker. */}
-    <BottomSheet
+    <BottomSheet bare
       visible={categoryPickerOpen}
       onClose={() => {
         setCategoryPickerOpen(false);
@@ -1073,6 +1151,9 @@ export default function SubcategoryScreen() {
             placeholderTextColor={colors.inkMuted}
             style={{ flex: 1, paddingVertical: 11, fontSize: 15, color: colors.ink }}
           />
+          {categoryQuery.length > 0 ? (
+            <ClearTextButton onPress={() => setCategoryQuery('')} label="search" style={{ marginRight: -6 }} />
+          ) : null}
         </View>
       </View>
       <ScrollView
@@ -1137,11 +1218,14 @@ function OngoingTransactions({
   budgetedMinor,
   houses,
   showHouseSplit,
+  isIncome,
   onAdd,
   onEdit,
   onRemove,
 }: {
   transactions: TransactionEntry[];
+  /** An income line: the header counts money received, not spent. */
+  isIncome: boolean;
   total: number;
   /** Named so a row can say WHICH property its payment was for. */
   houses: readonly House[];
@@ -1188,8 +1272,8 @@ function OngoingTransactions({
         style={{ padding: space.lg, paddingBottom: space.sm }}
       >
         <View>
-          <Label>SPENT THIS MONTH</Label>
-          <Text variant="figureLarge" color={overBudget ? colors.danger : colors.accent}>
+          <Label>{isIncome ? 'RECEIVED THIS MONTH' : 'SPENT THIS MONTH'}</Label>
+          <Text variant="figureLarge" color={isIncome ? colors.completed : overBudget ? colors.danger : colors.accent}>
             {formatMoney(total)}
           </Text>
           {/* Progress against the monthly amount, when one is set. Without a
@@ -1197,9 +1281,13 @@ function OngoingTransactions({
           {plannedMinor > 0 ? (
             <Text variant="caption" tone="muted">
               {transactions.length} {transactions.length === 1 ? 'entry' : 'entries'} ·{' '}
-              {overBudget
-                ? `${formatMoney(budgetedMinor - plannedMinor)} over budget`
-                : `${formatMoney(plannedMinor - budgetedMinor)} left`}
+              {isIncome
+                ? overBudget
+                  ? `${formatMoney(budgetedMinor - plannedMinor)} more than expected`
+                  : `${formatMoney(plannedMinor - budgetedMinor)} still to come`
+                : overBudget
+                  ? `${formatMoney(budgetedMinor - plannedMinor)} over budget`
+                  : `${formatMoney(plannedMinor - budgetedMinor)} left`}
             </Text>
           ) : (
             <Text variant="caption" tone="muted">
@@ -1227,7 +1315,14 @@ function OngoingTransactions({
           this line.
         </Text>
       ) : (
-        transactions.map(({ txn, shareMinor, splits }, index) => (
+        transactions.map(({ txn, shareMinor, splits }, index) => {
+          // Only a whole payment: a split part has no figure of its own in USD.
+          const withForeign = splits.length === 0 ? withForeignAmount(txn) : null;
+          const foreign =
+            withForeign?.foreignAmountMinor != null && withForeign.foreignCurrency
+              ? { amountMinor: withForeign.foreignAmountMinor, currency: withForeign.foreignCurrency }
+              : null;
+          return (
           <View key={txn.id}>
             {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
             {/* The whole row opens the editor — a bigger, more obvious target
@@ -1284,10 +1379,23 @@ function OngoingTransactions({
                   </Text>
                 ) : null}
               </View>
-              {/* A refund (negative) reads as money back, not as a spend. */}
-              <Text variant="figure" color={shareMinor < 0 ? colors.completed : undefined}>
-                {shareMinor < 0 ? `+${formatMoney(-shareMinor)} back` : formatMoney(shareMinor)}
-              </Text>
+              {/* A refund (negative) reads as money back, not as a spend. A
+                  foreign-currency payment shows what the bank moved — USD 5.51
+                  — with the home figure the board counts beneath it. */}
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text variant="figure" color={shareMinor < 0 ? colors.completed : undefined}>
+                  {foreign
+                    ? `${shareMinor < 0 ? '+' : ''}${formatMoney(foreign.amountMinor, { currency: foreign.currency, showDecimals: true })}${shareMinor < 0 ? ' back' : ''}`
+                    : shareMinor < 0
+                      ? `+${formatMoney(-shareMinor)} back`
+                      : formatMoney(shareMinor)}
+                </Text>
+                {foreign ? (
+                  <Text variant="caption" tone="muted">
+                    ≈ {formatMoney(Math.abs(shareMinor))}
+                  </Text>
+                ) : null}
+              </View>
               <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
               <Pressable
                 onPress={() => onRemove(txn.id, txn.name, splits.length)}
@@ -1299,7 +1407,8 @@ function OngoingTransactions({
               </Pressable>
             </Pressable>
           </View>
-        ))
+          );
+        })
       )}
     </Surface>
   );

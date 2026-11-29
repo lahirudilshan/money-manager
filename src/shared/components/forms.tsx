@@ -28,6 +28,79 @@ import {
 import { useTheme } from '../theme/ThemeProvider';
 import { BottomSheet, Label, Row, Text } from './ui';
 
+/**
+ * The round ✕ that empties a text input — the one clear affordance every input
+ * in the app uses.
+ *
+ * Fixed 32×32 box and `flexShrink: 0`, so dropped into a `flexDirection: 'row'`
+ * beside a `flex: 1` input it takes its own room and never squeezes or wraps
+ * the row. Render it only while the input has text; callers pass `style` to
+ * absolutely position it over an input that is not in a row.
+ */
+export function ClearTextButton({
+  onPress,
+  label,
+  style,
+  size = 18,
+}: {
+  onPress: () => void;
+  /** What is being cleared, for VoiceOver: "Clear Search". */
+  label?: string;
+  style?: StyleProp<ViewStyle>;
+  size?: number;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={`Clear ${label || 'text'}`}
+      style={({ pressed }) => [
+        { width: 32, height: 32, flexShrink: 0, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.6 : 1 },
+        style,
+      ]}
+    >
+      <Ionicons name="close-circle" size={size} color={colors.inkMuted} />
+    </Pressable>
+  );
+}
+
+/**
+ * `ClearTextButton` pinned to the right edge of a standalone (non-row) input.
+ *
+ * Wrap the input and this in a plain `<View>` and give the input
+ * `paddingRight: CLEAR_INSET` so typed text never runs under the ✕.
+ * Renders nothing while `visible` is false.
+ */
+export const CLEAR_INSET = 44;
+export function ClearOverlay({
+  visible,
+  onClear,
+  label,
+  multiline,
+}: {
+  visible: boolean;
+  onClear: () => void;
+  label?: string;
+  multiline?: boolean;
+}) {
+  if (!visible) return null;
+  return (
+    <View
+      style={{
+        position: 'absolute',
+        right: 6,
+        top: multiline ? 8 : 0,
+        bottom: multiline ? undefined : 0,
+        justifyContent: 'center',
+      }}
+    >
+      <ClearTextButton onPress={onClear} label={label} size={20} />
+    </View>
+  );
+}
+
 /** The single styled input used by every form. */
 export function Field({
   label,
@@ -41,8 +114,9 @@ export function Field({
   style,
   error,
   editable = true,
-  clearable = false,
+  clearable = true,
   maxLength,
+  secure,
 }: {
   label: string;
   value: string;
@@ -88,9 +162,18 @@ export function Field({
    * it where the value does come from.
    */
   editable?: boolean;
-  /** Show a round ✕ inside the field while it has text: one tap empties it. */
+  /**
+   * Show a round ✕ inside the field while it has text: one tap empties it.
+   * On by default — every text field gets one. Pass false only where emptying
+   * the field would be meaningless.
+   */
   clearable?: boolean;
   maxLength?: number;
+  /**
+   * A password field: dots instead of characters, no autocorrect, no
+   * keyboard learning. `newPassword` lets iOS offer a strong generated one.
+   */
+  secure?: 'password' | 'newPassword';
 }) {
   const { colors, radius, space } = useTheme();
   const showClear = clearable && editable && value.length > 0;
@@ -114,6 +197,16 @@ export function Field({
         multiline={multiline}
         editable={editable}
         accessibilityLabel={label}
+        {...(secure
+          ? {
+              secureTextEntry: true,
+              autoCapitalize: 'none' as const,
+              autoCorrect: false,
+              spellCheck: false,
+              textContentType: secure,
+              autoComplete: secure === 'newPassword' ? ('new-password' as const) : ('current-password' as const),
+            }
+          : {})}
         style={{
           backgroundColor: editable ? colors.surface : colors.surfaceSunken,
           borderRadius: radius.md,
@@ -122,7 +215,7 @@ export function Field({
           // rather than only the sentence beneath it.
           borderColor: error ? colors.danger : colors.hairline,
           paddingHorizontal: space.md,
-          paddingRight: showClear ? 44 : space.md,
+          paddingRight: showClear ? CLEAR_INSET : space.md,
           paddingVertical: 13,
           fontSize: 16,
           fontWeight: '400' as const,
@@ -134,26 +227,7 @@ export function Field({
           textAlignVertical: multiline ? 'top' : 'center',
         }}
       />
-      {showClear ? (
-        <Pressable
-          onPress={() => onChangeText('')}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={`Clear ${label || 'text'}`}
-          style={({ pressed }) => ({
-            position: 'absolute',
-            right: 8,
-            top: multiline ? 10 : 0,
-            bottom: multiline ? undefined : 0,
-            width: 32,
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: pressed ? 0.6 : 1,
-          })}
-        >
-          <Ionicons name="close-circle" size={20} color={colors.inkMuted} />
-        </Pressable>
-      ) : null}
+      <ClearOverlay visible={showClear} onClear={() => onChangeText('')} label={label} multiline={multiline} />
       </View>
       {error ? (
         <Text variant="caption" color={colors.danger}>
@@ -249,6 +323,9 @@ export function NameWithIconField({
             color: editable ? colors.ink : colors.inkSecondary,
           }}
         />
+        {editable && value.length > 0 ? (
+          <ClearTextButton onPress={() => onChangeText('')} label={label} style={{ marginRight: -6 }} />
+        ) : null}
       </View>
     </View>
   );
@@ -476,6 +553,9 @@ export function AmountField({
             accessibilityLabel={label ?? 'Amount'}
             style={{ flex: 1, paddingVertical: 13, fontSize: 16, fontWeight: '400', color: colors.ink, letterSpacing: 0 }}
           />
+          {value.length > 0 ? (
+            <ClearTextButton onPress={() => onChangeText('')} label={label ?? 'Amount'} style={{ marginRight: -6 }} />
+          ) : null}
         </View>
 
         {/* The total of a sum, under the field that produced it. */}
@@ -527,7 +607,10 @@ export function AmountField({
           alignItems: 'center',
           justifyContent: 'center',
           gap: space.sm,
-          paddingHorizontal: space.lg,
+          // Wide enough on both sides for the ✕ (32px) to sit at the right
+          // edge without ever touching the digits; symmetric so the figure
+          // stays centred whether or not the ✕ is showing.
+          paddingHorizontal: 40,
           alignSelf: 'stretch',
         }}
       >
@@ -565,6 +648,11 @@ export function AmountField({
             padding: 0,
           }}
         />
+        {value.length > 0 ? (
+          <View style={{ position: 'absolute', right: 4, top: 0, bottom: 0, justifyContent: 'center' }}>
+            <ClearTextButton onPress={() => onChangeText('')} label={label ?? 'Amount'} size={20} />
+          </View>
+        ) : null}
       </View>
       {error ? (
         <Text variant="caption" color={colors.danger}>
@@ -770,7 +858,7 @@ export function IconPicker({
         </Pressable>
       </View>
 
-      <BottomSheet
+      <BottomSheet bare
         visible={sheetOpen}
         onClose={() => {
           setSheetOpen(false);
@@ -798,6 +886,9 @@ export function IconPicker({
               accessibilityLabel="Search icons"
               style={{ flex: 1, paddingVertical: 11, fontSize: 15, color: colors.ink }}
             />
+            {query.length > 0 ? (
+              <ClearTextButton onPress={() => setQuery('')} label="Search icons" style={{ marginRight: -6 }} />
+            ) : null}
           </View>
         </View>
         <ScrollView contentContainerStyle={{ padding: space.lg, paddingTop: 0 }}>

@@ -50,13 +50,21 @@ const SLOT = 44;
  */
 const DOCK_PADDING = 14;
 const DOCK_HEIGHT = SLOT + DOCK_PADDING * 2;
+/**
+ * Side inset, narrower than the vertical one: five tabs plus the add slot need
+ * the width on a 390pt iPhone 13 Pro. The menu's ✕ is placed with this too, so
+ * it lands exactly over the +.
+ */
+const DOCK_PADDING_X = 10;
+/** How much bigger the menu's ✕ is than the + it covers. */
+const COVER = 6;
 
 /**
  * Gap between the dock and the screen's edges — the same on the left, right and
  * bottom, so the bar sits in an even frame of canvas rather than floating higher
  * than it is wide.
  *
- * This and DOCK_PADDING both come out of the same width, and the four labels
+ * This and DOCK_PADDING both come out of the same width, and the five labels
  * ("Dashboard" is the binding one) need what is left: the tabs are sized to
  * their content, so when the row runs out of room it overflows the bar rather
  * than clipping.
@@ -64,8 +72,9 @@ const DOCK_HEIGHT = SLOT + DOCK_PADDING * 2;
 const EDGE_INSET = 16;
 
 const ICONS: Record<string, { active: string; inactive: string; label: string }> = {
-  index: { active: 'grid', inactive: 'grid-outline', label: 'Dashboard' },
+  index: { active: 'grid', inactive: 'grid-outline', label: 'Home' },
   list: { active: 'list', inactive: 'list-outline', label: 'List' },
+  cards: { active: 'wallet', inactive: 'wallet-outline', label: 'Accounts' },
   loans: { active: 'pie-chart', inactive: 'pie-chart-outline', label: 'Loans' },
   settings: {
     active: 'settings',
@@ -206,7 +215,7 @@ export function TabBar({ state, navigation, descriptors }: BottomTabBarProps) {
               borderColor: colors.hairline,
               // The same inset the slots have above and below, so the row sits an
               // equal distance from every edge of the bar.
-              paddingHorizontal: DOCK_PADDING,
+              paddingHorizontal: DOCK_PADDING_X,
             },
             shadow.lifted,
           ]}
@@ -263,11 +272,11 @@ export function TabBar({ state, navigation, descriptors }: BottomTabBarProps) {
                 <View
                   style={{
                     height: SLOT,
-                    minWidth: SLOT,
-                    paddingHorizontal: 6,
+                    minWidth: 40,
+                    paddingHorizontal: 2,
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: 5,
+                    gap: 4,
                   }}
                 >
                   {/* Fixed box around the glyph. The filled and outline variants
@@ -275,15 +284,15 @@ export function TabBar({ state, navigation, descriptors }: BottomTabBarProps) {
                     swap can never nudge the label under it. */}
                   <View
                     style={{
-                      width: 22,
-                      height: 22,
+                      width: 20,
+                      height: 20,
                       alignItems: 'center',
                       justifyContent: 'center',
                     }}
                   >
                     <Ionicons
                       name={(focused ? meta.active : meta.inactive) as never}
-                      size={22}
+                      size={20}
                       color={focused ? colors.accent : colors.inkMuted}
                     />
                   </View>
@@ -301,8 +310,8 @@ export function TabBar({ state, navigation, descriptors }: BottomTabBarProps) {
                     color={focused ? colors.accent : colors.inkMuted}
                     numberOfLines={1}
                     style={{
-                      fontSize: 11,
-                      lineHeight: 13,
+                      fontSize: 10,
+                      lineHeight: 12,
                       fontWeight: '600',
                       includeFontPadding: Platform.OS === 'android' ? false : undefined,
                     }}
@@ -425,7 +434,7 @@ function PlusMenu({
       : []),
   ];
   // The + sits at the dock's trailing edge, centred in its padding.
-  const plusRight = EDGE_INSET + DOCK_PADDING;
+  const plusRight = EDGE_INSET + DOCK_PADDING_X;
   const plusBottom = bottom + DOCK_PADDING;
 
   return (
@@ -508,11 +517,15 @@ function PlusMenu({
           accessibilityLabel="Close"
           style={{
             position: 'absolute',
-            right: plusRight,
-            bottom: plusBottom,
-            width: SLOT,
-            height: SLOT,
-            borderRadius: SLOT / 2,
+            /*
+             * A touch larger than the +, centred on it (the dock's 1px border
+             * included), so the gradient behind can never peek out at an edge.
+             */
+            right: plusRight + 1 - COVER / 2,
+            bottom: plusBottom + 1 - COVER / 2,
+            width: SLOT + COVER,
+            height: SLOT + COVER,
+            borderRadius: (SLOT + COVER) / 2,
             alignItems: 'center',
             justifyContent: 'center',
             backgroundColor: colors.surfaceRaised,

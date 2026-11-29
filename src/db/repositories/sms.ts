@@ -6,11 +6,16 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { merchantKey, type MerchantRule, type RuleUpsert } from '~/features/sms/logic/merchantRules';
 import { SEED_MERCHANT_PATTERNS } from '~/features/sms/logic/smsCategoryHints';
+import { SHIPPED_MERCHANTS, type ShippedTemplate } from '~/features/sms/logic/learnedCatalog';
 import type { CatalogPlan } from '~/features/sms/logic/catalogSync';
 import { db, expoDb } from '~/db/client';
+import type { SmsTemplate } from '~/features/sms/logic/smsTemplates';
+import type { CategoryHint } from '~/features/sms/logic/smsCategoryHints';
 import {
   merchantRules,
   smsInbox,
+  smsTemplates,
+  type SmsTemplateRow,
   transactions,
   type MerchantRuleRow,
   type NewSmsInboxRow,
@@ -79,10 +84,19 @@ export const merchantRuleRepo = {
       db.select({ pattern: merchantRules.pattern }).from(merchantRules).all().map((r) => r.pattern),
     );
 
-    const rows = SEED_MERCHANT_PATTERNS.flatMap(([hint, patterns]) =>
+    // The built-in list, then what the crowd taught (learnedCatalog.json).
+    const sources: (typeof SEED_MERCHANT_PATTERNS)[number][] = [
+      ...SEED_MERCHANT_PATTERNS,
+      ...SHIPPED_MERCHANTS.map(([hint, key]): (typeof SEED_MERCHANT_PATTERNS)[number] => [hint, [key]]),
+    ];
+    const rows = sources.flatMap(([hint, patterns]) =>
       patterns
         .map((pattern) => merchantKey(pattern))
-        .filter((pattern) => pattern && !existing.has(pattern))
+        .filter((pattern) => {
+          if (!pattern || existing.has(pattern)) return false;
+          existing.add(pattern);
+          return true;
+        })
         .map((pattern) => ({
           id: createId(),
           pattern,
@@ -135,7 +149,128 @@ export const merchantRuleRepo = {
   remove(id: string): void {
     db.delete(merchantRules).where(eq(merchantRules.id, id)).run();
   },
+
+  /**
+   * Store hints AI gave for merchants nothing else recognised — hint-only
+   * rules, `source: 'ai'`. Insert-only: a merchant that gained any rule in the
+   * meantime (the user filed it, the catalog named it) is skipped, so AI can
+   * never overwrite better evidence. Returns how many were added.
+   */
+  insertAiHints(rows: readonly { pattern: string; hint: CategoryHint }[]): number {
+    const existing = new Set(
+      db.select({ pattern: merchantRules.pattern }).from(merchantRules).all().map((r) => r.pattern),
+    );
+    let added = 0;
+    for (const row of rows) {
+      if (!row.pattern || existing.has(row.pattern)) continue;
+      existing.add(row.pattern);
+      db.insert(merchantRules)
+        .values({ id: createId(), pattern: row.pattern, subcategoryId: null, hint: row.hint, source: 'ai', hitCount: 0 })
+        .run();
+      added++;
+    }
+    return added;
+  },
+
+  /** Replace a rule's hint — null when the user's choice showed it was wrong. */
+  setHint(id: string, hint: CategoryHint | null): void {
+    db.update(merchantRules).set({ hint, updatedAt: now() }).where(eq(merchantRules.id, id)).run();
+  },
 };
+
+/**
+ * Templates AI taught this device (see features/sms/logic/smsTemplates.ts).
+ * Storage only — building, matching and judging stay pure.
+ */
+export const smsTemplateRepo = {
+  all(): SmsTemplate[] {
+    return db.select().from(smsTemplates).all().map(toSmsTemplate);
+  },
+
+  /** Add a template unless one with the same skeleton exists. True if added. */
+  add(template: Omit<SmsTemplate, 'id' | 'hits' | 'misses'>): boolean {
+    const existing = db
+      .select({ id: smsTemplates.id })
+      .from(smsTemplates)
+      .where(eq(smsTemplates.skeleton, template.skeleton))
+      .get();
+    if (existing) return false;
+    db.insert(smsTemplates)
+      .values({
+        id: createId(),
+        skeleton: template.skeleton,
+        direction: template.direction,
+        kind: template.kind,
+        currency: template.currency,
+        origin: template.origin,
+        status: template.status,
+      })
+      .run();
+    return true;
+  },
+
+  /**
+   * Add the templates shipped in the app (learnedCatalog.json) that this
+   * device does not have. One that is here already — including one this user's
+   * corrections disabled — is left as it is. Returns how many were added.
+   */
+  addShipped(templates: readonly ShippedTemplate[]): number {
+    if (templates.length === 0) return 0;
+    const existing = new Set(db.select({ skeleton: smsTemplates.skeleton }).from(smsTemplates).all().map((r) => r.skeleton));
+    const rows = templates
+      .filter((t) => {
+        if (existing.has(t.skeleton)) return false;
+        existing.add(t.skeleton);
+        return true;
+      })
+      .map((t) => ({
+        id: createId(),
+        skeleton: t.skeleton,
+        direction: t.direction,
+        kind: t.kind,
+        currency: t.currency,
+        origin: 'crowd' as const,
+        // Reviewed in a commit before it shipped — see learnedCatalog.ts.
+        status: 'trusted' as const,
+      }));
+    if (rows.length > 0) db.insert(smsTemplates).values(rows).run();
+    return rows.length;
+  },
+
+  judge(id: string, patch: Pick<SmsTemplate, 'status' | 'hits' | 'misses'>): void {
+    db.update(smsTemplates).set({ ...patch, updatedAt: now() }).where(eq(smsTemplates.id, id)).run();
+  },
+
+  /** Trusted templates learned HERE and not yet offered to the crowd. */
+  unshared(): SmsTemplate[] {
+    return db
+      .select()
+      .from(smsTemplates)
+      .where(and(eq(smsTemplates.origin, 'ai'), eq(smsTemplates.status, 'trusted'), sql`${smsTemplates.sharedAt} IS NULL`))
+      .all()
+      .map(toSmsTemplate);
+  },
+
+  markShared(skeletons: readonly string[]): void {
+    for (const skeleton of skeletons) {
+      db.update(smsTemplates).set({ sharedAt: new Date(), updatedAt: now() }).where(eq(smsTemplates.skeleton, skeleton)).run();
+    }
+  },
+};
+
+function toSmsTemplate(row: SmsTemplateRow): SmsTemplate {
+  return {
+    id: row.id,
+    skeleton: row.skeleton,
+    direction: row.direction,
+    kind: row.kind as SmsTemplate['kind'],
+    currency: row.currency ?? null,
+    origin: row.origin,
+    status: row.status,
+    hits: row.hits,
+    misses: row.misses,
+  };
+}
 
 /** Drizzle row → the plain shape core/merchantRules.ts ranks over. */
 function toMerchantRule(row: MerchantRuleRow): MerchantRule {

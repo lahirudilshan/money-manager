@@ -79,7 +79,7 @@ export default function DocumentsScreen() {
     const subCount = descendantIds(folders, target.id).length;
     Alert.alert(target.name, undefined, [
       { text: 'Open', onPress: () => openFolder(target) },
-      { text: 'Rename or move', onPress: () => router.push(`/mini/documents/folder?id=${target.id}`) },
+      { text: 'Edit folder', onPress: () => router.push(`/mini/documents/folder?id=${target.id}`) },
       { text: 'New folder inside', onPress: () => router.push(`/mini/documents/folder?parent=${target.id}`) },
       {
         text: 'Delete',
@@ -102,7 +102,8 @@ export default function DocumentsScreen() {
                 style: 'destructive',
                 onPress: () => {
                   docFolderRepo.remove(target.id);
-                  reload();
+                  if (target.id === folderId) router.back();
+                  else reload();
                 },
               },
             ],
@@ -137,11 +138,16 @@ export default function DocumentsScreen() {
     <Screen
       title={title}
       onBack={() => router.back()}
-      action={{
-        icon: 'folder-outline',
-        label: 'New folder',
-        onPress: () => router.push(`/mini/documents/folder${folderId ? `?parent=${folderId}` : ''}`),
-      }}
+      // Inside a folder the header edits it; new folders come from the dashed tile.
+      action={
+        folder
+          ? { icon: 'create-outline', label: 'Edit folder', onPress: () => folderActions(folder) }
+          : {
+              icon: 'folder-outline',
+              label: 'New folder',
+              onPress: () => router.push('/mini/documents/folder'),
+            }
+      }
       footer={<GradientButton label="Add document" icon="add" onPress={() => setAddOpen(true)} />}
     >
       {picker.driveSheet}
@@ -297,6 +303,7 @@ export default function DocumentsScreen() {
                   folderCount={childrenOf(folders, f.id).length}
                   onPress={() => openFolder(f)}
                   onLongPress={() => folderActions(f)}
+                  onMore={() => folderActions(f)}
                 />
               ))}
               <NewFolderTile

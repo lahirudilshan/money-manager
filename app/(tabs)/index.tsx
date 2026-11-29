@@ -2,16 +2,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, Switch, View } from 'react-native';
+import { Alert, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { SmartDetectBadge } from '~/features/sms/components/SmartDetectBadge';
 import { SmsDraftCard } from '~/features/sms/components/SmsDraftCard';
+import { UnknownAccountSheet } from '~/features/sms/components/UnknownAccountSheet';
 import { suggestedRepayment } from '~/features/buddyloans/logic/fromDraft';
 import { UpgradeSheet } from '~/features/onboarding/components/UpgradeSheet';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import {
-  BottomSheet,
   Divider,
   Empty,
   GradientButton,
@@ -26,7 +26,8 @@ import {
 import { formatMoney, toMajor } from '~/shared/lib/money';
 import { formatPeriod, planHealth, shiftPeriod } from '~/features/budget/logic/planning';
 import { canUse } from '~/features/budget/logic/plans';
-import { enabledMiniApps, MINI_APPS, parseEnabled } from '~/shared/lib/miniApps';
+import { AddOnsSheet } from '~/features/addons/components/AddOnsSheet';
+import { enabledMiniApps, parseEnabled } from '~/shared/lib/miniApps';
 import { HEALTH_VISUALS, shadeHex } from '~/shared/theme';
 import type { Refill as RefillLike, TrackerReminder } from '~/features/refills/logic/refills';
 import { refillRepo } from '~/db/repositories/trackers';
@@ -619,39 +620,78 @@ export default function DashboardScreen() {
 
           {/* Accounts the bank keeps texting about that are not in the app.
               Moves through them can't be recognised until they are added. */}
-          {unknownAccounts.slice(0, 2).map((account) => (
-            <Pressable
-              key={account.tail}
-              onPress={() => setUnknownSheet(account)}
-              accessibilityRole="button"
-              accessibilityLabel={`${account.count} messages from account ending ${account.tail}, which is not in the app. See them.`}
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: space.sm,
-                padding: space.md,
-                borderRadius: radius.md,
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: colors.hairline,
-                opacity: pressed ? 0.85 : 1,
-              })}
-            >
-              <Ionicons name="add-circle-outline" size={20} color={colors.accent} />
-              <View style={{ flex: 1 }}>
-                <Text variant="small" style={{ fontWeight: '700' }}>
-                  {account.count} message{account.count === 1 ? '' : 's'} from ••{account.tail.replace('…', '')}
-                </Text>
-                <Text variant="caption" tone="muted">
-                  Not one of your accounts yet. Add it so transfers to it are recognised.
-                </Text>
+          {unknownAccounts.slice(0, 2).map((account) => {
+            const tail = account.tail.replace('…', '');
+            const title = account.bill?.card
+              ? `${account.count} payment${account.count === 1 ? '' : 's'} to card ••${tail}`
+              : account.bill
+                ? `${account.bill.biller ?? 'Bill'} account ••${tail}`
+                : `${account.count} message${account.count === 1 ? '' : 's'} from ••${tail}`;
+            const subtitle = account.bill
+              ? 'Link it to its bill so payments tick it off by themselves.'
+              : 'Not one of your accounts yet. Add it so transfers to it are recognised.';
+            return (
+              <View
+                key={account.tail}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  borderRadius: radius.md,
+                  backgroundColor: colors.surface,
+                  borderWidth: 1,
+                  borderColor: colors.hairline,
+                }}
+              >
+                <Pressable
+                  onPress={() => setUnknownSheet(account)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${title}. ${subtitle} See the messages.`}
+                  style={({ pressed }) => ({
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: space.sm,
+                    padding: space.md,
+                    paddingRight: 0,
+                    opacity: pressed ? 0.85 : 1,
+                  })}
+                >
+                  <Ionicons
+                    name={account.bill ? 'link-outline' : 'add-circle-outline'}
+                    size={20}
+                    color={colors.accent}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text variant="small" style={{ fontWeight: '700' }}>
+                      {title}
+                    </Text>
+                    <Text variant="caption" tone="muted">
+                      {subtitle}
+                    </Text>
+                  </View>
+                  <Text variant="caption" color={colors.accent}>
+                    See
+                  </Text>
+                  <Ionicons name="chevron-forward" size={14} color={colors.accent} />
+                </Pressable>
+                {/* Hide without opening — "not mine, not a bill". */}
+                <Pressable
+                  onPress={() =>
+                    Alert.alert(`Hide ••${tail}?`, 'Its messages stay where they are. This row just stops asking.', [
+                      { text: 'Cancel', style: 'cancel' },
+                      { text: 'Hide', style: 'destructive', onPress: () => state.ignoreUnknownAccount(account.tail) },
+                    ])
+                  }
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Hide account ending ${tail}`}
+                  style={({ pressed }) => ({ padding: space.md, opacity: pressed ? 0.6 : 1 })}
+                >
+                  <Ionicons name="close" size={18} color={colors.inkMuted} />
+                </Pressable>
               </View>
-              <Text variant="caption" color={colors.accent}>
-                See
-              </Text>
-              <Ionicons name="chevron-forward" size={14} color={colors.accent} />
-            </Pressable>
-          ))}
+            );
+          })}
 
           {/*
             Collapsed past a few rows. A backlog of twenty detected messages
@@ -1216,72 +1256,16 @@ export default function DashboardScreen() {
         named it, so the user can tell whose account it is — theirs, or a
         payee's — and only then add it, with the number and bank filled in.
       */}
-      <BottomSheet
-        visible={unknownSheet !== null}
+      <UnknownAccountSheet
+        account={unknownSheet}
         onClose={() => setUnknownSheet(null)}
-        icon="card-outline"
-        eyebrow="Not in Dayly yet"
-        title={unknownSheet ? `Account ending ${unknownSheet.tail.replace('…', '')}` : ''}
-        footer={
-          unknownSheet ? (
-            <GradientButton
-              label="Add this account"
-              icon="add"
-              onPress={() => {
-                const account = unknownSheet;
-                setUnknownSheet(null);
-                const digits = account.tail.replace(/\D/g, '');
-                const bank = guessBankId(account.messages.map((m) => m.raw).join(' '));
-                router.push(
-                  `/(tabs)/cards?add=1&account=${digits}${bank ? `&bank=${bank}` : ''}`,
-                );
-              }}
-            />
-          ) : null
-        }
-      >
-        {unknownSheet ? (
-          <>
-            <Text variant="body" tone="secondary">
-              {`Your bank sent ${unknownSheet.count} ${unknownSheet.count === 1 ? 'message' : 'messages'} about this account. If it is yours, add it so money moving through it is recognised. If it belongs to someone you pay, you can ignore this.`}
-            </Text>
-            <View style={{ gap: space.sm }}>
-              <Label>{unknownSheet.messages.length === 1 ? 'THE MESSAGE' : 'THE MESSAGES'}</Label>
-              {unknownSheet.messages.slice(0, 10).map((sms, index) => (
-                <Surface key={index}>
-                  <View style={{ gap: space.sm }}>
-                    <Row style={{ gap: space.sm, alignItems: 'center' }}>
-                      <Ionicons
-                        name={sms.direction === 'credit' ? 'arrow-down-circle' : 'arrow-up-circle'}
-                        size={18}
-                        color={sms.direction === 'credit' ? colors.completed : colors.inkSecondary}
-                      />
-                      <Text variant="bodyStrong" style={{ flex: 1 }} numberOfLines={1}>
-                        {sms.merchant || (sms.direction === 'credit' ? 'Money in' : 'Money out')}
-                      </Text>
-                      <Text
-                        variant="figure"
-                        color={sms.direction === 'credit' ? colors.completed : colors.ink}
-                        style={{ fontVariant: ['tabular-nums'] }}
-                      >
-                        {`${sms.direction === 'credit' ? '+' : '−'}${formatMoney(sms.amountMinor, sms.currency ? { currency: sms.currency } : undefined)}`}
-                      </Text>
-                    </Row>
-                    {sms.date ? (
-                      <Text variant="caption" tone="muted">
-                        {[sms.date, sms.time].filter(Boolean).join(' · ')}
-                      </Text>
-                    ) : null}
-                    <Text variant="small" tone="secondary" numberOfLines={4}>
-                      {sms.raw}
-                    </Text>
-                  </View>
-                </Surface>
-              ))}
-            </View>
-          </>
-        ) : null}
-      </BottomSheet>
+        onAddAccount={(account) => {
+          setUnknownSheet(null);
+          const digits = account.tail.replace(/\D/g, '');
+          const bank = guessBankId(account.messages.map((m) => m.raw).join(' '));
+          router.push(`/(tabs)/cards?add=1&account=${digits}${bank ? `&bank=${bank}` : ''}`);
+        }}
+      />
 
       <UpgradeSheet
         visible={upgradeOpen}
@@ -1289,94 +1273,9 @@ export default function DashboardScreen() {
         onClose={() => setUpgradeOpen(false)}
       />
 
-      {/*
-        The add-on catalogue, one tap from the dashboard.
-
-        It only ever existed inside Settings, several screens deep — so the one
-        thing that makes the app fit a particular person was the hardest thing
-        to find. Same registry, same store action; the sheet just puts it where
-        someone would look for it.
-      */}
-      {addOnsOpen ? (
-        <BottomSheet
-          visible
-          scroll
-          onClose={() => setAddOnsOpen(false)}
-          title="Add-ons"
-          icon="grid-outline"
-        >
-          <Text variant="small" tone="secondary">
-            Extras for the things you track beyond bills. Switch one on and it
-            appears on your dashboard; switch it off and the app forgets it was
-            ever there.
-          </Text>
-
-          <Surface padded={false} style={{ overflow: 'hidden' }}>
-            {MINI_APPS.map((app, index) => {
-              const on = enabledAddOns.has(app.id);
-
-              return (
-                <View key={app.id}>
-                  {index > 0 ? <Divider /> : null}
-                  {/*
-                    The row is a switch, not a link.
-
-                    Tapping anywhere on it flips the add-on, because that is the
-                    only decision this sheet asks for. Opening the feature is
-                    what the dashboard card below is for, once it exists.
-                  */}
-                  <Pressable
-                    onPress={() => state.setMiniAppEnabled(app.id, !on)}
-                    accessibilityRole="switch"
-                    accessibilityState={{ checked: on }}
-                    accessibilityLabel={app.name}
-                    style={({ pressed }) => ({
-                      opacity: pressed ? 0.7 : 1,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: space.md,
-                      paddingHorizontal: space.lg,
-                      paddingVertical: space.md,
-                    })}
-                  >
-                    <Glyph icon={app.icon} color={app.color} />
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text variant="bodyStrong">{app.name}</Text>
-                      <Text variant="caption" tone="muted">
-                        {app.description}
-                      </Text>
-                    </View>
-                    <Switch
-                      value={on}
-                      onValueChange={(next) => state.setMiniAppEnabled(app.id, next)}
-                      accessibilityLabel={`${app.name}, ${on ? 'on' : 'off'}`}
-                    />
-                  </Pressable>
-                </View>
-              );
-            })}
-          </Surface>
-
-          {/*
-            Says what is coming without promising a date.
-
-            An add-on list of one reads like a broken screen; saying the list
-            grows explains that it is deliberate.
-          */}
-          <Row gap={space.sm} style={{ alignItems: 'flex-start', paddingHorizontal: space.xs }}>
-            <Ionicons
-              name="sparkles-outline"
-              size={15}
-              color={colors.inkMuted}
-              style={{ marginTop: 1 }}
-            />
-            <Text variant="caption" tone="muted" style={{ flex: 1 }}>
-              More add-ons arrive with app updates. Anything you switch on keeps
-              its data even if you turn it off later.
-            </Text>
-          </Row>
-        </BottomSheet>
-      ) : null}
+      {/* The add-on catalogue, one tap from the dashboard — the same
+          "what do you need?" sheet Settings opens. */}
+      <AddOnsSheet visible={addOnsOpen} onClose={() => setAddOnsOpen(false)} />
     </View>
   );
 }

@@ -110,21 +110,25 @@ re-run prebuild.
 ## C. Data names — rename only with a legacy fallback
 
 These strings are what old installs, old backups and the other phone look
-for. The pattern that is already in place is **new name for writing, old name
-still accepted for reading**. Follow it, and keep the existing legacy names
-next to the new one rather than replacing them.
+for. Either keep the **old name accepted for reading** next to the new one,
+or do a clean cutover. The money-manager names were cut over on 2026-11-27:
+every legacy fallback was removed from the code and the leftovers were renamed
+by hand in Google Drive. A cutover needs, BEFORE the build ships: a fresh
+Drive backup under the new name, a pulled copy of the device DB, the Drive
+folder / sync file / old backups renamed, and any Shortcut using the old URL
+scheme rebuilt.
 
 | Thing | Where | Legacy handling today |
 |---|---|---|
-| Drive folder | `BACKUP_FOLDER_NAME` / `LEGACY_FOLDER_NAME` in `src/features/backup/logic/driveSync.ts`; carried over in `googleDrive.ts` (~L391) | Old folder renamed in place |
-| Sync file | `SYNC_FILENAME` / `LEGACY_SYNC_FILENAME` (`driveSync.ts`) | Both read |
-| Backup file prefix | `backup.ts` (`dayly-${stamp}.json`, `isSnapshotFilename` regex), `backupFile.ts`, and the `^(dayly\|money-manager)-` regexes in `app/settings/backup.tsx` (x2) and `app/onboarding/welcome.tsx`; `scripts/buildPlanBackup.mjs` | Regex accepts both. **Add the new prefix to every one of these regexes** |
+| Drive folder | `BACKUP_FOLDER_NAME` in `src/features/backup/logic/driveSync.ts` | None (cut over) |
+| Sync file | `SYNC_FILENAME` (`driveSync.ts`) | None (cut over) |
+| Backup file prefix | `backup.ts` (`dayly-${stamp}.json`, `isSnapshotFilename` regex), `backupFile.ts`, and the `^dayly-` regexes in `app/settings/backup.tsx` (x2) and `app/onboarding/welcome.tsx`; `scripts/buildPlanBackup.mjs` | None (cut over). A new prefix must go in every one of these regexes |
 | Multipart boundaries | `dayly-backup-boundary`, `dayly-sync-boundary` | Cosmetic; leave them |
 | SQLite file | `DATABASE_NAME` in `src/db/client.ts`; e2e paths `dayly.db` | None. Safe only together with a bundle id change (fresh container). Otherwise add a rename-on-open |
-| URL scheme | `app.json` → `scheme` array | Keep `moneymanager` in the list: old Shortcuts still open `moneymanager://sms`. Add the new scheme first, never remove old ones |
+| URL scheme | `app.json` → `scheme` array **and** `ios.infoPlist.CFBundleURLTypes` | Only `dayly` now. A Shortcut opening an old scheme silently stops working once it is removed |
 | `/sms` route | `app/sms/index.tsx` | Never move (see AGENTS.md) |
 | SMS queue folder | `.sms-intake`: `INTENT_QUEUE_DIR` in `smsIntentQueue.ts` **and** `folderName` in the Swift intent | Not app-named; leave it. If changed, change both together |
-| Legacy SMS file | `['money-manager', 'sms-inbox.txt']` in `smsInboxFile.ts` | Legacy path; leave it |
+| Legacy SMS file | `LEGACY_INBOX_LOCATIONS` in `smsInboxFile.ts` | Old inbox paths drained once on launch |
 | Gemini key display name | `dayly-ai-<tail>` in `src/features/health/logic/userGemini.ts` | Change it only together with the matching logic in `readExistingKey` |
 
 ## Verify

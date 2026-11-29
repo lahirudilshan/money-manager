@@ -64,7 +64,11 @@ Type      system font (SF Pro). hero 40/800/-1.4 · display 30/800/-0.9 · title
    (radius md, filled with the feature colour, white icon), optional eyebrow
    (caption, muted), title (heading), a 40px round close button; hairline divider;
    scrolling body with padding lg and gap lg; optional pinned footer with the
-   gradient button. No centred dialogs.
+   gradient button. No centred dialogs. The BottomSheet body pads itself (lg all
+   round, gap lg) whether or not `scroll` is set — never hand-pad a sheet's body
+   or leave it edge to edge. Pass `bare` only when the body owns its edges (an
+   edge-to-edge list, the PIN pad, its own ScrollView). Full-screen pages use
+   the same lg side gutter.
 8. Rows (ListRow): leading 44px logo/icon, title bodyStrong, subtitle caption muted,
    trailing figure (figureLarge) with a caption under it, chevron inkMuted 16.
 9. Progress bars: height 8, track surfaceSunken, radius pill, clamped to 0–100%;

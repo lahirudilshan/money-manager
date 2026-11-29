@@ -45,19 +45,8 @@ export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 /** The folder backups live in, created on first upload. */
 export const BACKUP_FOLDER_NAME = 'Dayly';
 
-/**
- * What the folder was called before the app was renamed to Dayly.
- *
- * Still matched when looking the folder up, because the folder IS the user's
- * backups and the pairing between phones: searching only for the new name
- * would find nothing, create an empty "Dayly" folder, and both phones would
- * report success while their history sat unseen in the old one. A folder found
- * under this name is renamed to `BACKUP_FOLDER_NAME` (see googleDrive.ts).
- */
-export const LEGACY_FOLDER_NAME = 'money-manager';
-
-/** The Drive query clause matching the folder under either name. */
-const FOLDER_NAME_CLAUSE = `(name='${BACKUP_FOLDER_NAME}' or name='${LEGACY_FOLDER_NAME}')`;
+/** The Drive query clause matching the folder by name. */
+const FOLDER_NAME_CLAUSE = `name='${BACKUP_FOLDER_NAME}'`;
 
 /** Drive's "about this account" endpoint — see `accountRequest`. */
 const DRIVE_ABOUT = 'https://www.googleapis.com/drive/v3/about';
@@ -112,8 +101,6 @@ function auth(token: string): Record<string, string> {
  */
 export function findFolderRequest(token: string): DriveRequest {
   const query = `${FOLDER_NAME_CLAUSE} and mimeType='${FOLDER_MIME}' and trashed=false`;
-  // Two, so that a phone holding both an old and a new folder prefers the old
-  // one — that is where the history is (see `pickFolder`).
   const params = new URLSearchParams({ q: query, fields: 'files(id,name)', pageSize: '2' });
 
   return { url: `${DRIVE_FILES}?${params}`, method: 'GET', headers: auth(token) };
@@ -236,10 +223,6 @@ export function findSharedFolderRequest(token: string): DriveRequest {
 
 /**
  * The folder from a find response, with its name.
- *
- * When both names exist (a phone that ran the renamed app before the old
- * folder was migrated), the LEGACY one wins: it holds the backups and the sync
- * file, while a new one can only be the empty folder made by mistake.
  */
 export function pickFolder(payload: unknown): { id: string; name: string } | null {
   if (payload === null || typeof payload !== 'object') return null;
@@ -250,19 +233,8 @@ export function pickFolder(payload: unknown): { id: string; name: string } | nul
   const files = (Array.isArray(body.files) ? body.files : []).filter(
     (f): f is { id: string; name?: string } => typeof (f as { id?: unknown })?.id === 'string',
   );
-  const legacy = files.find((f) => f.name === LEGACY_FOLDER_NAME);
-  const chosen = legacy ?? files[0];
+  const chosen = files[0];
   return chosen ? { id: chosen.id, name: chosen.name ?? BACKUP_FOLDER_NAME } : null;
-}
-
-/** Rename a folder found under the old name to the current one. */
-export function renameFolderRequest(token: string, folderId: string): DriveRequest {
-  return {
-    url: `${DRIVE_FILES}/${folderId}?fields=id,name`,
-    method: 'PATCH',
-    headers: { ...auth(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: BACKUP_FOLDER_NAME }),
-  };
 }
 
 /** The folder id from a find/create response, or null. */
@@ -324,7 +296,6 @@ export function listBackupsRequest(token: string, folderId: string): DriveReques
       `mimeType != '${FOLDER_MIME}'`,
       "not mimeType contains 'application/vnd.google-apps'",
       `name != '${SYNC_FILENAME}'`,
-      `name != '${LEGACY_SYNC_FILENAME}'`,
     ].join(' and '),
     fields: 'files(id,name,modifiedTime,size,description)',
     orderBy: 'modifiedTime desc',
@@ -410,9 +381,6 @@ export function downloadBackupRequest(token: string, fileId: string): DriveReque
  */
 export const SYNC_FILENAME = 'dayly-sync.json';
 
-/** The sync file's name before the rename — still found, never created. */
-export const LEGACY_SYNC_FILENAME = 'money-manager-sync.json';
-
 /**
  * Find the shared sync file by name inside the app's folder.
  *
@@ -422,7 +390,7 @@ export const LEGACY_SYNC_FILENAME = 'money-manager-sync.json';
  */
 export function findSyncFileRequest(token: string, folderId: string): DriveRequest {
   const query = [
-    `(name = '${SYNC_FILENAME}' or name = '${LEGACY_SYNC_FILENAME}')`,
+    `name = '${SYNC_FILENAME}'`,
     `'${folderId}' in parents`,
     'trashed = false',
   ].join(' and ');

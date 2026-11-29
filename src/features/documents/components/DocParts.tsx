@@ -166,6 +166,7 @@ export function FolderTile({
   width,
   onPress,
   onLongPress,
+  onMore,
 }: {
   folder: DocFolder;
   fileCount: number;
@@ -173,6 +174,8 @@ export function FolderTile({
   width: number;
   onPress: () => void;
   onLongPress?: () => void;
+  /** Edit, delete and the rest — a visible button, as a long press is found by nobody. */
+  onMore?: () => void;
 }) {
   const { colors, mode, radius, space, shadow } = useTheme();
   const hue = folder.color ?? FOLDER_DEFAULT_COLOR;
@@ -219,6 +222,27 @@ export function FolderTile({
       >
         <Ionicons name={(folder.icon as never) ?? 'folder'} size={22} color={ink} />
       </View>
+      {onMore ? (
+        <Pressable
+          onPress={onMore}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={`${folder.name} folder options`}
+          style={({ pressed }) => ({
+            position: 'absolute',
+            top: space.sm,
+            right: space.sm,
+            width: 32,
+            height: 32,
+            borderRadius: 16,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+          })}
+        >
+          <Ionicons name="ellipsis-horizontal" size={18} color={colors.inkSecondary} />
+        </Pressable>
+      ) : null}
       <View style={{ gap: 2 }}>
         <Text variant="bodyStrong" numberOfLines={1}>
           {folder.name}

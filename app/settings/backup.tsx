@@ -33,6 +33,9 @@ import {
   type Snapshot,
 } from '~/features/backup/logic/backup';
 import { exportSnapshot, restoreSnapshot } from '~/features/backup/logic/backupRepo';
+import { decodeSnapshotFile, encodeSnapshotFile, unlockWithPassword } from '~/features/backup/logic/backupCodec';
+import { hasBackupPassword, setBackupPassword } from '~/features/backup/logic/backupKey';
+import { BackupPasswordSheet, type BackupPasswordMode } from '~/features/backup/components/BackupPasswordSheet';
 import { settingsRepo, SETTINGS_KEYS } from '../../src/db/repositories';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import {
@@ -40,6 +43,7 @@ import {
   deleteBackup,
   listBackups,
   readBackup,
+  readBackupContents,
   saveBackup,
   type StoredBackup,
 } from '~/features/backup/logic/backupFile';
@@ -76,6 +80,7 @@ const FREQUENCY_COPY: Record<
 import { useAppStore } from '../../src/store/useAppStore';
 import { withLiveWork } from '~/shared/lib/liveWork';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+import { ClearOverlay, CLEAR_INSET } from '~/shared/components/forms';
 
 /**
  * Google Drive's brand colours, used on the connected card so the section is
@@ -355,7 +360,57 @@ export default function BackupScreen() {
     return true;
   }
 
+  /*
+   * The backup password prompt, promise-shaped so a flow can `await` it:
+   * "no password yet → set one → carry on backing up" reads as one function.
+   */
+  const [passwordSet, setPasswordSet] = useState(() => hasBackupPassword());
+  const [passwordPrompt, setPasswordPrompt] = useState<{
+    mode: BackupPasswordMode;
+    reason?: string;
+    submit: (password: string) => Promise<boolean>;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+
+  function askPassword(
+    mode: BackupPasswordMode,
+    submit: (password: string) => Promise<boolean>,
+    reason?: string,
+  ): Promise<boolean> {
+    return new Promise((resolve) => setPasswordPrompt({ mode, reason, submit, resolve }));
+  }
+
+  async function changeBackupPassword(reason?: string): Promise<boolean> {
+    const ok = await askPassword(
+      'set',
+      async (password) => {
+        await setBackupPassword(password);
+        return true;
+      },
+      reason,
+    );
+    setPasswordSet(hasBackupPassword());
+    return ok;
+  }
+
+  /** True once a password exists — asking for one first if needed. */
+  async function ensureBackupPassword(): Promise<boolean> {
+    if (hasBackupPassword()) return true;
+    return changeBackupPassword(
+      'Set a backup password first. Every backup is encrypted with it before it leaves your phone, so Google or anyone who gets the file sees only scrambled data.',
+    );
+  }
+
+  /** Ask for the password an encrypted file was made with; caches the key on success. */
+  async function unlockFile(contents: string): Promise<boolean> {
+    const ok = await askPassword('unlock', (password) => unlockWithPassword(contents, password, false));
+    setPasswordSet(hasBackupPassword());
+    return ok;
+  }
+
   async function runDriveBackup() {
+    if (!(await ensureBackupPassword())) return;
+
     /*
      * Each stage is announced BEFORE it starts.
      *
@@ -383,7 +438,7 @@ export default function BackupScreen() {
       () =>
         uploadBackup(
           snapshotFilename(new Date(snapshot.createdAt)),
-          serialiseSnapshot(snapshot),
+          encodeSnapshotFile(snapshot),
           // Carried as the Drive file's description so the restore list can show it
           // without downloading the file — see `DriveFile.description`.
           snapshot.label,
@@ -451,7 +506,7 @@ export default function BackupScreen() {
       await handleDriveBackup();
       return;
     }
-    handleLocalBackup();
+    await handleLocalBackup();
   }
 
   async function handleDriveBackup() {
@@ -464,7 +519,8 @@ export default function BackupScreen() {
     }
   }
 
-  function handleLocalBackup() {
+  async function handleLocalBackup() {
+    if (!(await ensureBackupPassword())) return;
     setBusy('local');
     try {
       const result = saveBackup(
@@ -557,7 +613,7 @@ export default function BackupScreen() {
        */
       title: titleFor(
         file.description?.trim(),
-        file.name.replace(/^(dayly|money-manager)-/i, '').replace(/\.json$/i, ''),
+        file.name.replace(/^dayly-/i, '').replace(/\.json$/i, ''),
       ),
       // Drive does not tell us what is INSIDE without downloading it, so the
       // row shows size and age instead of the contents summary a local row
@@ -648,8 +704,15 @@ export default function BackupScreen() {
    * but fails its integrity check is refused outright, because its counts would
    * be a lie to choose against.
    */
-  function openBackup(backup: StoredBackup) {
-    const snapshot = readBackup(backup.filename);
+  async function openBackup(backup: StoredBackup): Promise<void> {
+    const decoded = readBackup(backup.filename);
+
+    if (!decoded.ok && decoded.needsPassword) {
+      const contents = readBackupContents(backup.filename);
+      if (contents && (await unlockFile(contents))) await openBackup(backup);
+      return;
+    }
+    const snapshot = decoded.ok ? decoded.value : null;
 
     if (!snapshot) {
       // Unreadable: the panel says so and offers deletion, which is the only
@@ -761,11 +824,19 @@ export default function BackupScreen() {
       return;
     }
 
-    const snapshot = parseSnapshot(result.contents);
-    if (!snapshot) {
-      fail('That backup is not usable', 'The file could not be read as a backup.');
+    let decoded = decodeSnapshotFile(result.contents);
+    if (!decoded.ok && decoded.needsPassword) {
+      if (!(await unlockFile(result.contents))) {
+        setInspecting(null);
+        return;
+      }
+      decoded = decodeSnapshotFile(result.contents);
+    }
+    if (!decoded.ok) {
+      fail('That backup is not usable', decoded.needsPassword ? 'The password did not open it.' : decoded.error);
       return;
     }
+    const snapshot = decoded.value;
 
     const validation = validateSnapshot(snapshot);
     if (!validation.ok) {
@@ -988,6 +1059,53 @@ export default function BackupScreen() {
         </Row>
 
       </View>
+
+      {/* ENCRYPTION — what protects the file once it leaves the phone. */}
+      <View style={{ gap: space.sm }}>
+        <SectionHeading
+          icon="lock-closed-outline"
+          title="Encryption"
+          subtitle={
+            passwordSet
+              ? 'Backups and sync are encrypted with AES-256 before they leave this phone'
+              : 'Set a password so backups can leave this phone encrypted'
+          }
+        />
+        <Surface padded={false} style={{ overflow: 'hidden' }}>
+          <ActionRow
+            icon={passwordSet ? 'key' : 'key-outline'}
+            label={passwordSet ? 'Change backup password' : 'Set backup password'}
+            sublabel={
+              passwordSet
+                ? 'New backups use the new password; old ones still need the old one'
+                : 'Backups and sync are paused until you set one'
+            }
+            busy={false}
+            emphasis={!passwordSet}
+            onPress={() => void changeBackupPassword()}
+          />
+        </Surface>
+      </View>
+
+      {passwordPrompt ? (
+        <BackupPasswordSheet
+          visible
+          mode={passwordPrompt.mode}
+          reason={passwordPrompt.reason}
+          onSubmit={async (password) => {
+            const ok = await passwordPrompt.submit(password);
+            if (ok) {
+              passwordPrompt.resolve(true);
+              setPasswordPrompt(null);
+            }
+            return ok;
+          }}
+          onClose={() => {
+            passwordPrompt.resolve(false);
+            setPasswordPrompt(null);
+          }}
+        />
+      ) : null}
 
       {/*
         2. BACK UP.
@@ -1819,7 +1937,7 @@ export default function BackupScreen() {
               <Text variant="bodyStrong">Nothing in Drive yet</Text>
               <Text variant="small" tone="secondary">
                 Back up to Drive and the file appears here, in a folder called
-                money-manager.
+                Dayly.
               </Text>
             </Surface>
           ) : (
@@ -1938,7 +2056,7 @@ export default function BackupScreen() {
                                 change its name between the two screens. */}
                             {titleFor(
                               file.description?.trim(),
-                              file.name.replace(/^(dayly|money-manager)-/i, '').replace(/\.json$/i, ''),
+                              file.name.replace(/^dayly-/i, '').replace(/\.json$/i, ''),
                             )}
                           </Text>
                           {/*
@@ -2593,6 +2711,7 @@ function BackupPicker({
       {/* Naming, so a list of backups is readable a month later. */}
       <View style={{ gap: space.sm }}>
           <Label>NAME THIS BACKUP (OPTIONAL)</Label>
+          <View>
           <TextInput
             value={label}
             onChangeText={onLabel}
@@ -2605,12 +2724,15 @@ function BackupPicker({
               borderWidth: 1,
               borderColor: colors.hairline,
               paddingHorizontal: space.md,
+              paddingRight: CLEAR_INSET,
               paddingVertical: 13,
               fontSize: 15,
               letterSpacing: 0,
               color: colors.ink,
             }}
           />
+          <ClearOverlay visible={label.length > 0} onClear={() => onLabel('')} label="backup name" />
+          </View>
       </View>
     </BottomSheet>
   );

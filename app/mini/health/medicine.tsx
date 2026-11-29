@@ -114,7 +114,7 @@ export default function HealthMedicineForm() {
 
   if (!person) {
     return (
-      <BottomSheet visible asRoute onClose={closeModal} title="Add a medicine" icon="medical-outline">
+      <BottomSheet bare visible asRoute onClose={closeModal} title="Add a medicine" icon="medical-outline">
         <Text variant="small" tone="secondary" style={{ padding: 16 }}>
           Add a person first.
         </Text>

@@ -16,7 +16,6 @@ import { Screen } from '~/shared/components/Screen';
 import {
   ALL_PARTS,
   describeSnapshot,
-  parseSnapshot,
   partsOf,
   stampToIso,
   titleFor,
@@ -25,7 +24,9 @@ import {
 } from '~/features/backup/logic/backup';
 import { formatSize as formatDriveSize, type DriveFile } from '~/features/backup/logic/driveSync';
 import { restoreSnapshot } from '~/features/backup/logic/backupRepo';
-import { listBackups, readBackup, type StoredBackup } from '~/features/backup/logic/backupFile';
+import { listBackups, readBackupContents, type StoredBackup } from '~/features/backup/logic/backupFile';
+import { decodeSnapshotFile, unlockWithPassword } from '~/features/backup/logic/backupCodec';
+import { BackupPasswordSheet } from '~/features/backup/components/BackupPasswordSheet';
 import {
   downloadDriveBackup,
   driveBlocker,
@@ -79,6 +80,27 @@ export default function OnboardingWelcomeScreen() {
    *  lookup failed — the row falls back to a generic label rather than break. */
   const [account, setAccount] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | 'drive' | 'restore'>(null);
+  /** An encrypted backup waiting for its password. */
+  const [unlocking, setUnlocking] = useState<{ contents: string; resolve: (ok: boolean) => void } | null>(null);
+
+  /**
+   * File text → snapshot, asking for the backup password when it is encrypted.
+   * On a new phone the unlocked key becomes this phone's backup key too, so
+   * the next backup and sync use the same password without asking again.
+   */
+  async function openContents(contents: string): Promise<Snapshot | null> {
+    let decoded = decodeSnapshotFile(contents);
+    if (!decoded.ok && decoded.needsPassword) {
+      const ok = await new Promise<boolean>((resolve) => setUnlocking({ contents, resolve }));
+      if (!ok) return null;
+      decoded = decodeSnapshotFile(contents);
+    }
+    if (!decoded.ok) {
+      Alert.alert('That backup is not usable', decoded.needsPassword ? 'The password did not open it.' : decoded.error);
+      return null;
+    }
+    return decoded.value;
+  }
 
   const driveAvailable = isDriveAvailable();
   /*
@@ -268,14 +290,8 @@ export default function OnboardingWelcomeScreen() {
       // `textSync`, matching backupFile.ts — the picker already copied the
       // file into the cache, so this is a local read.
       const contents = new File(file.uri).textSync();
-      const snapshot = parseSnapshot(contents);
-      if (!snapshot) {
-        Alert.alert(
-          'That file is not a backup',
-          'It could not be read as a Dayly backup. Pick the .json file you saved from this app.',
-        );
-        return;
-      }
+      const snapshot = await openContents(contents);
+      if (!snapshot) return;
 
       applyRestore(snapshot, file.name ?? 'Your backup');
     } catch {
@@ -285,12 +301,14 @@ export default function OnboardingWelcomeScreen() {
     }
   }
 
-  function restoreLocal(backup: StoredBackup) {
-    const snapshot = readBackup(backup.filename);
-    if (!snapshot) {
+  async function restoreLocal(backup: StoredBackup) {
+    const contents = readBackupContents(backup.filename);
+    if (!contents) {
       Alert.alert('That backup is not usable', 'The file could not be read.');
       return;
     }
+    const snapshot = await openContents(contents);
+    if (!snapshot) return;
     applyRestore(snapshot, backup.label || 'Your backup');
   }
 
@@ -303,11 +321,8 @@ export default function OnboardingWelcomeScreen() {
         return;
       }
 
-      const snapshot = parseSnapshot(result.contents);
-      if (!snapshot) {
-        Alert.alert('That backup is not usable', 'The file could not be read as a backup.');
-        return;
-      }
+      const snapshot = await openContents(result.contents);
+      if (!snapshot) return;
       applyRestore(snapshot, 'Your backup');
     } finally {
       setBusy(null);
@@ -351,7 +366,7 @@ export default function OnboardingWelcomeScreen() {
        */
       title: titleFor(
         file.description?.trim(),
-        file.name.replace(/^(dayly|money-manager)-/i, '').replace(/\.json$/i, ''),
+        file.name.replace(/^dayly-/i, '').replace(/\.json$/i, ''),
       ),
       // Drive cannot say what is INSIDE without downloading it, so the row
       // shows size instead of the contents summary a local row carries.
@@ -652,6 +667,25 @@ export default function OnboardingWelcomeScreen() {
             Settings.
           </Text>
         </Row>
+      ) : null}
+      {unlocking ? (
+        <BackupPasswordSheet
+          visible
+          mode="unlock"
+          reason="This backup is encrypted. Enter the backup password you set on your old phone."
+          onSubmit={async (password) => {
+            const ok = await unlockWithPassword(unlocking.contents, password, true);
+            if (ok) {
+              unlocking.resolve(true);
+              setUnlocking(null);
+            }
+            return ok;
+          }}
+          onClose={() => {
+            unlocking.resolve(false);
+            setUnlocking(null);
+          }}
+        />
       ) : null}
     </Screen>
   );

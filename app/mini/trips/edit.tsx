@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useAiBlocked } from '~/features/ai/components/useAiBlocked';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { DatePickerField } from '~/shared/components/DatePickerField';
@@ -21,7 +22,7 @@ import {
   type Pace,
   type Party,
 } from '~/features/trips/logic/tripPlan';
-import { plannerBlocked, suggestDestinations } from '~/features/trips/services/planner';
+import { suggestDestinations } from '~/features/trips/services/planner';
 import { formatTripDates, parseCollectionIds, parseDay, serialiseCollectionIds, toDay } from '~/features/trips/logic/trips';
 import { CollectionPicker, TRIPS_COLOR } from '~/features/trips/components/TripParts';
 import { POPULAR_PLACES } from '~/features/trips/components/TripsWelcome';
@@ -104,7 +105,7 @@ export default function TripForm() {
   const [occasion, setOccasion] = useState<string | null>(existing?.occasion ?? null);
   const [ideas, setIdeas] = useState<DestinationIdea[] | null>(null);
   const [suggesting, setSuggesting] = useState(false);
-  const aiBlocked = plannerBlocked();
+  const aiBlocked = useAiBlocked();
   const [editingName, setEditingName] = useState(false);
 
   // A collection made from the "New collection" chip comes back selected.

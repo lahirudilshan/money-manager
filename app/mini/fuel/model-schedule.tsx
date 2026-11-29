@@ -15,7 +15,7 @@ import {
 import { Field, PillSelect } from '~/shared/components/forms';
 import type { VehicleTransmission } from '~/db/schema';
 import { maintenanceOverrideRepo } from '~/db/repositories';
-import { aiFillBlocked } from '~/features/ai/services/aiFill';
+import { useAiBlocked } from '~/features/ai/components/useAiBlocked';
 import { describeModel, type ScheduleProposal } from '~/features/fuel/logic/modelSchedule';
 import {
   applyProposals,
@@ -65,7 +65,7 @@ export default function ModelScheduleSheet() {
     () => (vehicle ? maintenanceOverrideRepo.byVehicle(vehicle.id) : []),
     [vehicle, vehicles],
   );
-  const blocked = aiFillBlocked();
+  const blocked = useAiBlocked();
   const userSet = new Set(existing.filter((o) => o.source === 'user').map((o) => o.itemKey));
 
   if (!vehicle) {

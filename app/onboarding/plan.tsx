@@ -6,7 +6,7 @@ import { AddAccountSheet } from '~/features/accounts/components/AddAccountSheet'
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { DayPicker } from '~/features/budget/components/DayPicker';
 import { DragList } from '~/shared/components/DragList';
-import { FrequencyPicker } from '~/shared/components/forms';
+import { FrequencyPicker, ClearOverlay, CLEAR_INSET } from '~/shared/components/forms';
 import {
   emptySavingPlanDraft,
   savingPlanDraftFrom,
@@ -650,6 +650,7 @@ function LineEditorSheet({ line, onClose }: { line: DraftLine | undefined; onClo
                   </Row>
                 </Row>
 
+                <View>
                 <TextInput
                   /*
                    * Grouped for display, so a seven-digit salary is readable as
@@ -701,12 +702,22 @@ function LineEditorSheet({ line, onClose }: { line: DraftLine | undefined; onClo
                     borderColor: colors.hairlineStrong,
                     borderRadius: radius.md,
                     paddingHorizontal: space.md,
+                    paddingRight: CLEAR_INSET,
                     paddingVertical: 14,
                     fontSize: 20,
                     fontWeight: '800',
                     color: colors.ink,
                   }}
                 />
+                <ClearOverlay
+                  visible={amountText.length > 0}
+                  onClear={() => {
+                    setAmountText('');
+                    draft.updateLine(line.id, line.currency === 'usd' ? { foreignAmount: null, plannedMinor: 0 } : { plannedMinor: 0 });
+                  }}
+                  label="amount"
+                />
+                </View>
 
                 {line.currency === 'usd' ? (
                   <Text variant="caption" tone="muted">

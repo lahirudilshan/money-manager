@@ -2,12 +2,11 @@ import * as SQLite from 'expo-sqlite';
 import { drizzle } from 'drizzle-orm/expo-sqlite';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as schema from './schema';
+import { openEncryptedDatabase } from './encryption';
+import { isSealed, sealValue, SEALED_COLUMNS } from '~/shared/lib/crypto/secretField';
 
 /**
- * The SQLite file. Was `money-manager.db` before the app became Dayly; the
- * rename shipped together with the bundle id change (com.lahirudilshan.dayly), which is
- * a fresh app container anyway, so no device ever has a file under the old
- * name to migrate — data arrives by restoring a backup.
+ * The SQLite file, inside the com.lahirudilshan.dayly app container.
  */
 const DATABASE_NAME = 'dayly.db';
 
@@ -111,10 +110,8 @@ function migrateDatabaseLocation(): string {
  * Single shared connection. expo-sqlite handles concurrency internally, and
  * opening the database twice risks divergent WAL state.
  */
-const expoDb = SQLite.openDatabaseSync(
-  DATABASE_NAME,
-  { enableChangeListener: true },
-  migrateDatabaseLocation(),
+const expoDb = openEncryptedDatabase(DATABASE_NAME, migrateDatabaseLocation(), (name, dir, primary) =>
+  SQLite.openDatabaseSync(name, primary ? { enableChangeListener: true } : {}, dir),
 );
 
 export const db = drizzle(expoDb, { schema });
@@ -228,6 +225,7 @@ const DDL = [
     due_day INTEGER,
     card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
     loan_id TEXT REFERENCES loans(id) ON DELETE SET NULL,
+    pays_card_id TEXT,
     once_in_period TEXT,
     plan_target_minor INTEGER,
     plan_due_date INTEGER,
@@ -747,6 +745,7 @@ CREATE TABLE IF NOT EXISTS category_states (
     at INTEGER NOT NULL,
     source TEXT NOT NULL DEFAULT 'sms',
     note TEXT,
+    leg TEXT,
     fingerprint TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
@@ -764,6 +763,23 @@ CREATE TABLE IF NOT EXISTS category_states (
   // different line (a supermarket that is sometimes groceries, sometimes fuel).
   // `matchMerchant` picks between them by hit count.
   `CREATE INDEX IF NOT EXISTS merchant_rules_pattern_idx ON merchant_rules(pattern)`,
+  // AI-taught message templates; see `smsTemplates` in schema.ts.
+  `CREATE TABLE IF NOT EXISTS sms_templates (
+    id TEXT PRIMARY KEY NOT NULL,
+    skeleton TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    currency TEXT,
+    origin TEXT NOT NULL DEFAULT 'ai',
+    status TEXT NOT NULL DEFAULT 'provisional',
+    hits INTEGER NOT NULL DEFAULT 0,
+    misses INTEGER NOT NULL DEFAULT 0,
+    shared_at INTEGER,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    deleted_at INTEGER
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS sms_templates_skeleton_idx ON sms_templates(skeleton)`,
   // The durable SMS review queue — see `smsInbox` in schema.ts.
   /*
    * Every message the intake has EVER seen, with what became of it.
@@ -1507,6 +1523,8 @@ function ensureAdditiveColumns(): void {
     );
     // Which month a one-time cost belongs to — see `subcategories` in schema.ts.
     ensureColumn('subcategories', 'once_in_period', 'once_in_period TEXT');
+    // The credit card a line pays off — see `subcategories` in schema.ts.
+    ensureColumn('subcategories', 'pays_card_id', 'pays_card_id TEXT');
 
     // Per-property attribution — see `houses` in schema.ts.
     ensureColumn('subcategories', 'house_scoped', 'house_scoped INTEGER NOT NULL DEFAULT 0');
@@ -1535,6 +1553,9 @@ function ensureAdditiveColumns(): void {
     );
     // Which leg of a dual-currency card it moved on — see `transactions`.
     ensureColumn('transactions', 'card_leg', 'card_leg TEXT');
+    // What the bank moved in its own currency — see `transactions` in schema.ts.
+    ensureColumn('transactions', 'foreign_amount_minor', 'foreign_amount_minor INTEGER');
+    ensureColumn('transactions', 'foreign_currency', 'foreign_currency TEXT');
     // A fuel payment's vehicle, and "not a fill-up" — see `transactions`.
     ensureColumn('transactions', 'vehicle_id', 'vehicle_id TEXT');
     ensureColumn('transactions', 'fuel_skipped', 'fuel_skipped INTEGER');
@@ -1626,7 +1647,11 @@ function ensureAdditiveColumns(): void {
     `SELECT name FROM sqlite_master WHERE type='table' AND name='balance_checkpoints'`,
   );
   // The message a checkpoint came from — see `balanceCheckpoints` in schema.ts.
-  if (hasCheckpoints) ensureColumn('balance_checkpoints', 'note', 'note TEXT');
+  if (hasCheckpoints) {
+    ensureColumn('balance_checkpoints', 'note', 'note TEXT');
+    // Which currency leg the figure is for — see `balanceCheckpoints`.
+    ensureColumn('balance_checkpoints', 'leg', 'leg TEXT');
+  }
 
   ensureTombstoneColumns();
 }
@@ -1675,6 +1700,7 @@ const SYNCED_TABLES = [
   'account_moves',
   'balance_checkpoints',
   'merchant_rules',
+  'sms_templates',
   'vehicles',
   'fuel_entries',
   'vehicle_services',
@@ -2446,9 +2472,43 @@ export function initialiseDatabase(): void {
   // LAST: a table rebuilt by a migration above loses its triggers with the
   // old table, so they are (re)attached only once every table is final.
   ensureDeletionLog();
+  sealLegacySecrets();
 
   expoDb.execSync(`PRAGMA user_version = ${SCHEMA_VERSION};`);
   initialised = true;
+}
+
+/**
+ * Seal card secrets written before field encryption existed.
+ *
+ * In place, WITHOUT touching `updated_at`: the value is unchanged, only its
+ * storage form, so it must not look like an edit to sync. Runs every launch
+ * and is a no-op once every value carries the `enc1:` prefix. A failure (no
+ * Keychain) leaves the values readable rather than blocking startup.
+ */
+function sealLegacySecrets(): void {
+  for (const [table, columns] of Object.entries(SEALED_COLUMNS)) {
+    try {
+      const rows = expoDb.getAllSync(
+        `SELECT id, ${columns.join(', ')} FROM ${table} WHERE ${columns
+          .map((c) => `(${c} IS NOT NULL AND ${c} != '' AND ${c} NOT LIKE 'enc1:%')`)
+          .join(' OR ')}`,
+      ) as Record<string, string | null>[];
+      if (rows.length === 0) continue;
+      expoDb.withTransactionSync(() => {
+        for (const row of rows) {
+          for (const column of columns) {
+            const value = row[column];
+            if (value && !isSealed(value)) {
+              expoDb.runSync(`UPDATE ${table} SET ${column} = ? WHERE id = ?`, [sealValue(column, value), row.id]);
+            }
+          }
+        }
+      });
+    } catch (error) {
+      console.warn('[db] could not seal legacy secrets', error);
+    }
+  }
 }
 
 /**

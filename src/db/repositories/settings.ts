@@ -47,13 +47,27 @@ export const SETTINGS_KEYS = {
    */
   onboardingDraft: 'onboarding_draft',
   themeMode: 'theme_mode',
-  haptics: 'haptics',
   /** Require Face ID / Touch ID / passcode before the app's contents are shown. */
   appLock: 'app_lock',
+  /** How much the lock covers: 'all' | 'private' | 'custom' — see lockPolicy.ts. */
+  appLockScope: 'app_lock_scope',
+  /** Comma list of LockArea ids, used when appLockScope is 'custom'. */
+  appLockAreas: 'app_lock_areas',
   /** Subscription tier — see core/plans.ts. */
   plan: 'plan',
   /** Share anonymous merchant corrections with the shared catalog. */
   catalogSync: 'catalog_sync',
+  /**
+   * Let AI teach Smart Detect in the background — '0' is off, anything else on.
+   * Only ever runs when AI itself is on and agreed to; see aiTeacher.ts.
+   */
+  smartLearn: 'smart_learn',
+  /** Counters for the Settings screen — JSON TeacherStats. */
+  smartLearnStats: 'smart_learn_stats',
+  /** Merchant keys already asked about, so each is asked once — JSON array. */
+  smartLearnAskedMerchants: 'smart_learn_asked_merchants',
+  /** Fingerprints of unreadable messages already asked about — JSON array. */
+  smartLearnAskedMessages: 'smart_learn_asked_messages',
   /**
    * Whether this phone syncs its data with the other paired device.
    *
@@ -183,4 +197,10 @@ export const SETTINGS_KEYS = {
    * yet, with nothing on screen to explain the gap.
    */
   hideForeignAccounts: 'hide_foreign_accounts',
+  /**
+   * Account tails (JSON string[]) the user said are not theirs and not a bill —
+   * hidden from the board's "messages from ••1234" rows. Settings travel in
+   * every backup, so a hidden account stays hidden after a restore.
+   */
+  ignoredAccountTails: 'ignored_account_tails',
 } as const;

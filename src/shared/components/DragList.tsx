@@ -1,4 +1,3 @@
-import * as Haptics from 'expo-haptics';
 import React, { useCallback, useMemo, useState } from 'react';
 import { LayoutAnimation, Platform, UIManager, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -8,7 +7,6 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
-import { useAppStore } from '~/store/useAppStore';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -62,9 +60,6 @@ export function DragList<T extends { id: string }>({
         return ids;
       });
       LayoutAnimation.configureNext(LayoutAnimation.create(160, 'easeInEaseOut', 'opacity'));
-      if (useAppStore.getState().hapticsEnabled) {
-        Haptics.selectionAsync().catch(() => {});
-      }
     },
     [ordered],
   );

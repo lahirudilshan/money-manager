@@ -6,7 +6,7 @@ import { useCallback } from 'react';
  *
  * Route modals normally close with `router.back()`, but a modal can be the very
  * first screen in the stack — opened straight from a deep link (e.g. the SMS
- * Shortcut's `moneymanager://sms/…`) or a cold launch — in which case there is
+ * Shortcut's `dayly://sms/…`) or a cold launch — in which case there is
  * nothing to pop and `back()` logs "The action 'GO_BACK' was not handled by any
  * navigator." This falls back to replacing with the dashboard so closing always
  * lands somewhere sensible.

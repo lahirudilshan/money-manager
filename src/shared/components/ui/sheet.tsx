@@ -183,6 +183,17 @@ type SheetProps = {
   /** Wrap children in a keyboard-aware ScrollView (for forms). */
   scroll?: boolean;
   /**
+   * Opt out of the body's standard inset (`space.lg` all round, `space.lg`
+   * between children) on a NON-scrolling sheet.
+   *
+   * The inset is the default so a new sheet cannot come out edge to edge: the
+   * backup password sheet did, its fields and warning pressed against the
+   * sheet's sides, because only the `scroll` branch used to pad. Set `bare`
+   * only when the body lays out its own edges — an edge-to-edge list, the PIN
+   * pad, its own ScrollView. Ignored with `scroll`, which always pads.
+   */
+  bare?: boolean;
+  /**
    * Set when the sheet IS an expo-router route screen already presented as the
    * native sheet (`presentation: 'modal'`). Then this renders the chrome only —
    * no own `<Modal>` — so it doesn't double-present. Inline sheets omit it and
@@ -213,6 +224,7 @@ function SheetChrome({
   footer,
   children,
   scroll,
+  bare,
   fullScreen,
 }: SheetProps) {
   const { colors, radius, space } = useTheme();
@@ -427,9 +439,11 @@ function SheetChrome({
           — a footerless sheet is deliberately sized to its content, which is
           what lets a short one stay short.
         */
-        <View style={{ flex: 1 }}>{children}</View>
-      ) : (
+        <View style={[{ flex: 1 }, bare ? null : { padding: space.lg, gap: space.lg }]}>{children}</View>
+      ) : bare ? (
         children
+      ) : (
+        <View style={{ padding: space.lg, gap: space.lg }}>{children}</View>
       )}
 
       {/*

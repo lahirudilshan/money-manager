@@ -70,6 +70,25 @@ export interface LedgerAccount {
   openingBalanceMinor: Minor;
   /** "YYYY-MM" tracking starts — movements before it are inside the opening. */
   startPeriod: string;
+  /** ISO code the account holds. Optional for callers that predate it. */
+  currency?: string | null;
+  /**
+   * The currency of the card's SECOND leg (DFCC USD ...7427 behind rupee
+   * ...5584). When set, that leg gets a ledger of its own under
+   * `foreignLegId(id)`, in that currency.
+   */
+  foreignCurrency?: string | null;
+}
+
+/**
+ * The ledger key of a card's foreign-currency leg.
+ *
+ * One card, two balances: the rupee leg keeps the card's id, the USD leg is
+ * this. Its movements are in the leg's own currency and anchored to the
+ * "Your bal is USD…" the bank reports for that number.
+ */
+export function foreignLegId(cardId: string): string {
+  return `${cardId}::foreign`;
 }
 
 export interface LedgerLine {
@@ -83,6 +102,12 @@ export interface LedgerLine {
   createdAt: Date;
   /** Already resolved: the line's own account, else its category's. */
   cardId: string | null;
+  /**
+   * The credit card this line pays off. Every payment on the line also lands
+   * on that card (its owed balance drops), so paying a card is a move from the
+   * bank to the card — see `subcategories.paysCardId`.
+   */
+  paysCardId?: string | null;
 }
 
 export interface LedgerState {
@@ -114,8 +139,12 @@ export interface LedgerTransaction {
   date: Date;
   /** The account it moved through, when not the line's own. */
   cardId?: string | null;
-  /** 'foreign' = the card's other-currency leg, which has no ledger here. */
+  /** 'foreign' = the card's other-currency leg — see `foreignLegId`. */
   cardLeg?: string | null;
+  /** What the bank moved, in the message's own currency, when not home. */
+  foreignAmountMinor?: Minor | null;
+  /** ISO code of `foreignAmountMinor`. */
+  foreignCurrency?: string | null;
 }
 
 export interface LedgerTransfer {
@@ -138,6 +167,8 @@ export interface LedgerCheckpoint {
   source?: 'sms' | 'manual';
   /** What the bank's message was about, for the statement line. */
   note?: string | null;
+  /** 'foreign' = the figure is for the card's foreign-currency leg. */
+  leg?: string | null;
 }
 
 /** A move the bank confirmed between two of the user's accounts. */
@@ -316,7 +347,20 @@ export function resolveSourceCardId(options: {
  * balance, the second have not happened.
  */
 export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
-  const { accounts, lines, states, transactions, transfers, incomes, currentPeriod } = input;
+  const { lines, states, transactions, transfers, incomes, currentPeriod } = input;
+  // Each foreign-currency leg is an account of its own, in its own currency.
+  const accounts: LedgerAccount[] = [];
+  for (const account of input.accounts) {
+    accounts.push(account);
+    const foreign = account.foreignCurrency?.trim().toUpperCase();
+    if (!foreign || foreign === account.currency?.trim().toUpperCase()) continue;
+    accounts.push({
+      id: foreignLegId(account.id),
+      openingBalanceMinor: 0,
+      startPeriod: account.startPeriod,
+      currency: foreign,
+    });
+  }
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const lineById = new Map(lines.map((l) => [l.id, l]));
   const movements: Movement[] = [];
@@ -346,10 +390,25 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
   for (const txn of transactions) {
     const line = lineById.get(txn.subcategoryId);
     if (!line) continue;
-    // Moved on the other-currency leg: real spending, but not this balance.
-    if (txn.cardLeg === 'foreign') continue;
-    const cardId = txn.cardId ?? line.cardId;
-    if (!cardId) continue;
+    const ownCardId = txn.cardId ?? line.cardId;
+    if (!ownCardId) continue;
+    /*
+     * Moved on the other-currency leg: that leg's balance, never the rupee one
+     * — a USD 1,800 debit once took Rs 589,950 out of Salary.
+     */
+    const cardId = txn.cardLeg === 'foreign' ? foreignLegId(ownCardId) : ownCardId;
+    const held = accountById.get(cardId)?.currency?.toUpperCase() ?? null;
+    /*
+     * What the bank moved, when the message said it in this account's own
+     * currency: USD 5.51 interest is +5.51 on the USD leg, exactly, not the
+     * rupee figure converted back at today's rate.
+     */
+    const exact =
+      txn.foreignAmountMinor != null && held != null && txn.foreignCurrency?.toUpperCase() === held
+        ? Math.sign(txn.amountMinor || 1) * Math.abs(txn.foreignAmountMinor)
+        : null;
+    // A foreign-leg entry with no figure in the leg's currency cannot be placed.
+    if (exact == null && txn.cardLeg === 'foreign') continue;
     const income = line.type === 'income';
     // A refund on a spending line is money coming back, whatever the line.
     const arriving = income ? txn.amountMinor > 0 : txn.amountMinor < 0;
@@ -364,9 +423,29 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
       cardId,
       period: txn.period,
       kind: arriving ? 'credit' : line.frequency === 'ongoing' ? 'spend' : 'bill',
-      amountMinor: (income ? 1 : -1) * input.toAccount(txn.amountMinor, cardId),
+      amountMinor: (income ? 1 : -1) * (exact ?? input.toAccount(txn.amountMinor, cardId)),
       label: txn.name,
       date: txn.date,
+      subcategoryId: line.id,
+    });
+    pushCardPayment(line, txn.amountMinor, txn.period, txn.date);
+  }
+
+  /*
+   * The other half of paying a credit card: what left the bank arrives on the
+   * card, so its owed balance falls by exactly the payment. A refund of the
+   * payment (negative) puts it back. Never on the card paying itself.
+   */
+  function pushCardPayment(line: LedgerLine, homeMinor: Minor, period: string, date: Date | null) {
+    const target = line.paysCardId;
+    if (!target || line.type === 'income' || target === line.cardId) return;
+    push({
+      cardId: target,
+      period,
+      kind: homeMinor >= 0 ? 'transfer_in' : 'transfer_out',
+      amountMinor: input.toAccount(homeMinor, target),
+      label: 'Card payment received',
+      date,
       subcategoryId: line.id,
     });
   }
@@ -403,6 +482,7 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
       date: state.eventAt ?? state.updatedAt ?? null,
       subcategoryId: line.id,
     });
+    pushCardPayment(line, amount, state.period, state.eventAt ?? state.updatedAt ?? null);
   }
 
   /*
@@ -413,8 +493,11 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
    * at the plan). Those inferences are what put the user's salary account
    * 1.6 million out: the salary never lands there.
    */
+  const checkpoints = (input.checkpoints ?? []).map((cp) =>
+    cp.leg === 'foreign' ? { ...cp, cardId: foreignLegId(cp.cardId) } : cp,
+  );
   const bankReported = new Set(
-    (input.checkpoints ?? []).filter((cp) => cp.source !== 'manual').map((cp) => cp.cardId),
+    checkpoints.filter((cp) => cp.source !== 'manual').map((cp) => cp.cardId),
   );
 
   // ── Moves the bank confirmed between the user's own accounts ─────────────
@@ -549,7 +632,7 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     else byCard.set(m.cardId, [m]);
   }
   const checkpointsByCard = new Map<string, LedgerCheckpoint[]>();
-  for (const cp of input.checkpoints ?? []) {
+  for (const cp of checkpoints) {
     if (!accountById.has(cp.cardId)) continue;
     const list = checkpointsByCard.get(cp.cardId);
     if (list) list.push(cp);
@@ -694,6 +777,7 @@ export function toLedgerLines(
     createdAt: Date;
     cardId: string | null;
     categoryId: string;
+    paysCardId?: string | null;
   }[],
   categories: readonly { id: string; cardId: string | null }[],
 ): LedgerLine[] {
@@ -708,5 +792,6 @@ export function toLedgerLines(
     onceInPeriod: s.onceInPeriod,
     createdAt: s.createdAt,
     cardId: s.cardId ?? categoryCard.get(s.categoryId) ?? null,
+    paysCardId: s.paysCardId ?? null,
   }));
 }

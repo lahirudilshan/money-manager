@@ -22,7 +22,7 @@
  *    enabled on the main app target, where Expo's own Run Script build
  *    phases (e.g. writing the dev-launcher's ip.txt into the built .app)
  *    aren't sandbox-compliant and fail with:
- *      "Sandbox: bash deny file-write-create .../moneymanager.app/ip.txt"
+ *      "Sandbox: bash deny file-write-create .../Dayly.app/ip.txt"
  *
  * Run automatically via the `ios` and `prebuild:ios` npm scripts. Safe to
  * run repeatedly — a no-op once both fixes are already applied.
@@ -37,10 +37,10 @@ if (!fs.existsSync(iosDir)) {
   process.exit(0);
 }
 
-// The Xcode project is named after `expo.name` ("Dayly" now, "moneymanager"
-// before the rename), so it is found rather than hard-coded.
+// The Xcode project is named after `expo.name` ("Dayly"), so it is found
+// rather than hard-coded.
 const xcodeproj = fs.readdirSync(iosDir).find((entry) => entry.endsWith('.xcodeproj'));
-const projectName = xcodeproj ? xcodeproj.replace(/\.xcodeproj$/, '') : 'moneymanager';
+const projectName = xcodeproj ? xcodeproj.replace(/\.xcodeproj$/, '') : 'Dayly';
 const entitlementsPath = path.join(iosDir, projectName, `${projectName}.entitlements`);
 const pbxprojPath = path.join(iosDir, `${projectName}.xcodeproj`, 'project.pbxproj');
 

@@ -10,7 +10,7 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 /**
  * Intake route for incoming SMS deep links:
  *
- *   moneymanager://sms?text=<SMS body>
+ *   dayly://sms?text=<SMS body>
  *
  * This is the target an iOS Shortcuts automation (or the share sheet) opens
  * when a bank/utility message arrives. Making it a *real* route — rather than

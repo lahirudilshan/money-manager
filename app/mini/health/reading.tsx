@@ -196,7 +196,7 @@ export default function HealthReadingForm() {
 
   if (!person) {
     return (
-      <BottomSheet visible asRoute onClose={closeModal} title="Add a reading" icon="pulse-outline">
+      <BottomSheet bare visible asRoute onClose={closeModal} title="Add a reading" icon="pulse-outline">
         <Text variant="small" tone="secondary" style={{ padding: 16 }}>
           Add a person first.
         </Text>

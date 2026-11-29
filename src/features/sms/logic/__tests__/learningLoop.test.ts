@@ -62,7 +62,7 @@ describe('the learning loop, end to end', () => {
     let rules: MerchantRule[] = [];
 
     // 1. First message from a shop the app has never seen.
-    const first = extractSmsFromUrl(`moneymanager://sms?text=${smsFor('F L I TRADING')}`)!;
+    const first = extractSmsFromUrl(`dayly://sms?text=${smsFor('F L I TRADING')}`)!;
     const firstDraft = reconcileSms(parseSms(first)!, board, 'd1', rules);
 
     expect(firstDraft.confidence).toBe('unknown');
@@ -73,7 +73,7 @@ describe('the learning loop, end to end', () => {
     expect(rules).toHaveLength(1);
 
     // 3. The same shop next month is now recognised outright.
-    const second = extractSmsFromUrl(`moneymanager://sms?text=${smsFor('F L I TRADING')}`)!;
+    const second = extractSmsFromUrl(`dayly://sms?text=${smsFor('F L I TRADING')}`)!;
     const secondDraft = reconcileSms(parseSms(second)!, board, 'd2', rules);
 
     expect(secondDraft.confidence).toBe('exact');

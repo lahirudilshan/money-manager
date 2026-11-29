@@ -207,3 +207,36 @@ describe('destination ideas', () => {
     expect(readDestinations(null)).toEqual([]);
   });
 });
+
+describe('tripPoints', () => {
+  const plan = {
+    summary: 's',
+    bestTime: null,
+    places: [
+      { name: 'Fort', kind: 'see', area: 'Galle', lat: 6.02, lng: 80.21, why: null, linkIndex: 0, time: null },
+      { name: 'Lighthouse', kind: 'see', area: 'Galle', lat: 6.03, lng: 80.22, why: null, linkIndex: 1, time: null },
+    ],
+    nearby: [
+      { name: 'Beach', kind: 'see', area: 'Mirissa', lat: 5.94, lng: 80.45, why: null, linkIndex: null, time: null },
+      { name: 'Cafe', kind: 'eat', area: 'Mirissa', lat: 5.95, lng: 80.46, why: null, linkIndex: null, time: null },
+    ],
+    days: [
+      { title: 'Day 1', stops: ['Fort', 'beach'], note: null },
+      { title: 'Day 2', stops: ['Beach', 'Nowhere'], note: null },
+    ],
+    tips: [],
+    checklist: [],
+    budget: null,
+  } as const;
+
+  it('numbers day stops in order, then unused saved places, then ideas unnumbered', async () => {
+    const { tripPoints } = await import('../tripPlan');
+    const pts = tripPoints(plan as never);
+    expect(pts.map((p) => [p.place.name, p.order, p.day, p.idea])).toEqual([
+      ['Fort', 1, 0, false],
+      ['Beach', 2, 0, false],
+      ['Lighthouse', 3, null, false],
+      ['Cafe', null, null, true],
+    ]);
+  });
+});

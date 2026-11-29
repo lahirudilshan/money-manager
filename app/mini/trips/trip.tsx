@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useAiBlocked } from '~/features/ai/components/useAiBlocked';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, View } from 'react-native';
 import { Screen } from '~/shared/components/Screen';
@@ -14,20 +15,16 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 import { boardKind } from '~/features/links/logic/boards';
 import { LinkRow, openLink } from '~/features/links/components/LinkParts';
 import {
-  BUDGETS,
-  INTERESTS,
   PACES,
   allStopsRoutes,
-  googleMapsPlaceUrl,
+  dayColor,
   googleMapsRouteUrl,
   linksSincePlan,
-  mappablePlaces,
-  parseInterests,
   parseStoredPlan,
-  stopsOf,
-  type PlanPlace,
+  tripPoints,
   type RouteStart,
   type TripPlan,
+  type TripPoint,
 } from '~/features/trips/logic/tripPlan';
 import {
   formatTripDates,
@@ -37,13 +34,15 @@ import {
   tripLinks,
   tripTiming,
 } from '~/features/trips/logic/trips';
-import { DirectionsCard, Fact, PlaceLine } from '~/features/trips/components/PlanParts';
+import { Fact, GoCard, PhotoViewer, PlaceSheet, StopRow } from '~/features/trips/components/PlanParts';
+import { driveRoute, expandShortLink, type DriveRoute, type PlacePhoto } from '~/features/trips/services/placeMedia';
+import { formatDrive, isShortMapsLink, parseCoordinates } from '~/features/trips/logic/placeLocation';
 import { PlanMap, type MapPin } from '~/features/trips/components/PlanMap';
 import { TRIPS_COLOR, useTripsData } from '~/features/trips/components/TripParts';
-import { makePlan, plannerBlocked, refinePins } from '~/features/trips/services/planner';
+import { geocode, makePlan, refinePins, setPlaceLocation } from '~/features/trips/services/planner';
 
 type IconName = keyof typeof Ionicons.glyphMap;
-type Tab = 'days' | 'places' | 'checklist' | 'links';
+type Tab = 'plan' | 'checklist' | 'links';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** The user's home, as typed — directions can start there instead of here. */
@@ -67,9 +66,14 @@ export default function TripScreen() {
   const own = useMemo(() => tripLinks(links, collectionIds), [links, collectionIds]);
   const stored = useMemo(() => parseStoredPlan(trip?.aiPlan), [trip?.aiPlan]);
   const [plan, setPlan] = useState<TripPlan | null>(null);
-  const [tab, setTab] = useState<Tab>('days');
+  const [tab, setTab] = useState<Tab>('plan');
   const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState<number | null>(null);
+  // Before the not-found return below: a hook must run on every render.
+  const blocked = useAiBlocked();
+  const [selected, setSelected] = useState<TripPoint | null>(null);
+  const [viewer, setViewer] = useState<{ photos: PlacePhoto[]; index: number; title: string } | null>(null);
+  /** Each day's road route between its stops — km, drive time and the path. */
+  const [drives, setDrives] = useState<Record<number, DriveRoute>>({});
   const [home, setHome] = useState(() => settingsRepo.get(HOME_KEY) ?? '');
   const [startFrom, setStartFrom] = useState<'here' | 'home'>(() =>
     settingsRepo.get(START_KEY) === 'home' && settingsRepo.get(HOME_KEY) ? 'home' : 'here',
@@ -84,12 +88,53 @@ export default function TripScreen() {
     void refinePins(trip.id, (next) => setPlan({ ...next }));
   }, [trip?.id, trip?.aiPlanAt?.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const pins: MapPin[] = useMemo(() => {
-    if (!shown) return [];
-    const dayOf = new Map<string, number>();
-    shown.days.forEach((d, i) => d.stops.forEach((s) => dayOf.has(s.toLowerCase()) || dayOf.set(s.toLowerCase(), i + 1)));
-    return mappablePlaces(shown).map((p) => ({ ...p, label: dayOf.get(p.name.toLowerCase())?.toString() ?? null }));
-  }, [shown]);
+  const points = useMemo(() => (shown ? tripPoints(shown) : []), [shown]);
+  // Map pins keep a pointer back to their point: not every place has a pin.
+  const pinned = useMemo(() => points.filter((p) => p.place.lat !== null && p.place.lng !== null), [points]);
+  const pins: MapPin[] = useMemo(
+    () =>
+      pinned.map((p) => ({
+        lat: p.place.lat!,
+        lng: p.place.lng!,
+        name: p.place.name,
+        label: p.order?.toString() ?? '+',
+        color: dayColor(p.day),
+        idea: p.idea,
+        day: p.day,
+      })),
+    [pinned],
+  );
+
+  // The real roads between each day's stops, looked up once per set of pins.
+  const dayStops = useMemo(() => {
+    const byDay: Record<number, { lat: number; lng: number }[]> = {};
+    for (const p of pinned) {
+      if (p.idea || p.day === null) continue;
+      (byDay[p.day] ??= []).push({ lat: p.place.lat!, lng: p.place.lng! });
+    }
+    return byDay;
+  }, [pinned]);
+  useEffect(() => {
+    let live = true;
+    setDrives({});
+    for (const [day, stops] of Object.entries(dayStops)) {
+      void driveRoute(stops).then((route) => {
+        if (live && route) setDrives((prev) => ({ ...prev, [Number(day)]: route }));
+      });
+    }
+    return () => {
+      live = false;
+    };
+  }, [dayStops]);
+  const paths = useMemo(() => {
+    const out: Record<number, [number, number][]> = {};
+    for (const [day, route] of Object.entries(drives)) out[Number(day)] = route.path;
+    return out;
+  }, [drives]);
+  const totalDrive = Object.values(drives).reduce(
+    (sum, r) => ({ meters: sum.meters + r.meters, seconds: sum.seconds + r.seconds }),
+    { meters: 0, seconds: 0 },
+  );
 
   if (!trip) {
     return (
@@ -102,9 +147,46 @@ export default function TripScreen() {
   const timing = tripTiming(trip.startsOn, trip.endsOn);
   const dates = formatTripDates(trip.startsOn, trip.endsOn);
   const fresh = linksSincePlan(trip.aiPlanBasis, own.map((l) => l.id));
-  const blocked = plannerBlocked();
   const done = parseChecklistDone(trip.checklistDone);
   const usedBoards = collectionIds.map((cid) => boards.find((b) => b.id === cid)).filter((b) => b !== undefined);
+
+  /**
+   * Put a place where it really is. Pasting from Google Maps is the exact way
+   * (share → copy link, or long-press the pin for its coordinates); typing an
+   * address searches OpenStreetMap near the trip.
+   */
+  function fixLocation(name: string) {
+    const tripId = trip!.id;
+    const near = trip!.place;
+    Alert.prompt(
+      `Where is ${name}?`,
+      'Paste a Google Maps link or coordinates (long-press the pin in Google Maps), or type an address.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Save',
+          onPress: (value?: string) => {
+            void (async () => {
+              let text = (value ?? '').trim();
+              if (!text) return;
+              if (isShortMapsLink(text)) text = (await expandShortLink(text)) ?? text;
+              const at =
+                parseCoordinates(text) ??
+                (/^https?:/i.test(text) ? null : await geocode([text, near].filter(Boolean).join(', ')));
+              if (!at) {
+                Alert.alert('Could not find that', 'Try the Google Maps link, or the coordinates from a long-press on the pin.');
+                return;
+              }
+              const next = setPlaceLocation(tripId, name, at);
+              if (next) setPlan({ ...next });
+              reload();
+            })();
+          },
+        },
+      ],
+      'plain-text',
+    );
+  }
 
   function askHome(then?: () => void) {
     Alert.prompt(
@@ -162,20 +244,18 @@ export default function TripScreen() {
     );
   }
 
-  function placeActions(p: PlanPlace) {
-    const source = p.linkId ? own.find((l) => l.id === p.linkId) : undefined;
-    Alert.alert(p.name, [p.area, p.why].filter(Boolean).join(' · ') || undefined, [
-      { text: 'Open in Google Maps', onPress: () => void openLink(googleMapsPlaceUrl(p)) },
-      {
-        text: startFrom === 'home' && home ? 'Directions from home' : 'Directions from here',
-        onPress: () => void openLink(googleMapsRouteUrl([p], start)!),
-      },
-      ...(source ? [{ text: 'Open the saved link', onPress: () => void openLink(source.url) }] : []),
+  const fromLabel = startFrom === 'home' && home ? 'Home' : 'My location';
+
+  function changeFrom() {
+    Alert.alert('Start directions from', home ? `Home is ${home}` : 'Google Maps uses where you are when you open it.', [
+      { text: 'My location', onPress: () => chooseStart('here') },
+      { text: home ? 'Home' : 'Home… (set it)', onPress: () => chooseStart('home') },
+      ...(home ? [{ text: 'Change home address', onPress: () => askHome(() => chooseStart('home')) }] : []),
       { text: 'Cancel', style: 'cancel' as const },
     ]);
   }
 
-  const chips = [
+  const who =
     trip.party === 'family'
       ? `Family of ${trip.travellers}`
       : trip.party === 'friends'
@@ -184,11 +264,8 @@ export default function TripScreen() {
           ? 'Couple'
           : trip.travellers > 1
             ? `${trip.travellers} people`
-            : 'Just me',
-    PACES.find((p) => p.id === trip.pace)?.label,
-    BUDGETS.find((b) => b.id === trip.budget)?.label,
-    ...parseInterests(trip.interests).map((i) => INTERESTS.find((x) => x.id === i)?.label),
-  ].filter(Boolean) as string[];
+            : 'Just me';
+  const subline = [dates ?? 'No dates yet', who, PACES.find((p) => p.id === trip.pace)?.label].filter(Boolean).join(' · ');
   const pill =
     timing.phase === 'now'
       ? { bg: colors.completedSoft, ink: colors.completed }
@@ -197,9 +274,13 @@ export default function TripScreen() {
         : { bg: colors.surfaceSunken, ink: colors.inkSecondary };
   const wash = washFor(TRIPS_COLOR, mode);
 
+  const routes = shown ? allStopsRoutes(shown, start) : [];
+  const picked = selected;
+  const pickedLink = picked?.place.linkId ? own.find((l) => l.id === picked.place.linkId) : undefined;
+
   const footer = blocked ? undefined : (
     <GradientButton
-      label={busy ? 'Planning…' : !shown ? 'Make the plan' : fresh > 0 ? `Update with ${fresh} new ${fresh === 1 ? 'link' : 'links'}` : 'Make the plan again'}
+      label={busy ? 'Planning…' : !shown ? 'Make the plan' : fresh > 0 ? `Update with ${fresh} new ${fresh === 1 ? 'post' : 'posts'}` : 'Make a new plan'}
       icon="sparkles-outline"
       disabled={busy || (!trip.place && own.length === 0)}
       onPress={planWithConsent}
@@ -224,8 +305,8 @@ export default function TripScreen() {
               <Text variant="bodyStrong" numberOfLines={1}>
                 {trip.place ?? 'Somewhere'}
               </Text>
-              <Text variant="caption" tone="secondary">
-                {dates ?? 'No dates yet'}
+              <Text variant="caption" tone="secondary" numberOfLines={2}>
+                {subline}
               </Text>
             </View>
             {timing.phase !== 'unplanned' ? (
@@ -235,15 +316,6 @@ export default function TripScreen() {
                 </Text>
               </View>
             ) : null}
-          </View>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            {chips.map((c) => (
-              <View key={c} style={{ paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: colors.surfaceSunken }}>
-                <Text variant="caption" tone="secondary">
-                  {c}
-                </Text>
-              </View>
-            ))}
           </View>
           {trip.note ? (
             <Text variant="small" tone="secondary">
@@ -265,134 +337,120 @@ export default function TripScreen() {
                 ? 'About half a minute. You can leave this screen.'
                 : blocked ??
                   (!trip.place && own.length === 0
-                    ? 'Add where you are going, or a collection of links, to plan.'
+                    ? 'Add where you are going first.'
                     : own.length
-                      ? `AI plans the days from your ${own.length} saved links, puts every place on a free map, adds good places nearby, a checklist and a budget.`
-                      : 'AI suggests the places, plans the days, and adds a map, a checklist and a budget. Add a collection to plan around your own saved reels.')}
+                      ? `AI turns your ${own.length} saved posts into a day-by-day plan with a map.`
+                      : 'AI picks the places and plans each day, with a map and a to-do list.')}
             </Text>
           </View>
         </Surface>
       ) : (
         <>
           {pins.length > 0 ? (
-            <View style={{ gap: space.sm }}>
-              <PlanMap
-                pins={pins}
-                height={240}
-                focus={selected}
-                onSelect={(i) => {
-                  setSelected(i);
-                  placeActions(pins[i]);
-                }}
-              />
-              <Text variant="caption" tone="muted">
-                Numbers are the day you visit; + are ideas nearby. Tap a pin for directions.
-              </Text>
-            </View>
+            <PlanMap
+              pins={pins}
+              paths={paths}
+              height={300}
+              onSelect={(i) => setSelected(pinned[i] ?? null)}
+              onOpenAll={() => {
+                const r = routes[0];
+                if (r) void openLink(r.url);
+              }}
+            />
           ) : null}
 
-          <DirectionsCard
-            routes={allStopsRoutes(shown, start)}
-            startFrom={startFrom}
-            home={home}
-            onStart={chooseStart}
-            onEditHome={() => askHome(() => chooseStart('home'))}
-          />
+          {totalDrive.meters > 0 ? (
+            <Fact icon="car-outline" text={`Driving between stops: ${formatDrive(totalDrive.meters, totalDrive.seconds)}`} />
+          ) : null}
+
+          <GoCard routes={routes} fromLabel={fromLabel} onOpen={(url) => void openLink(url)} onChangeFrom={changeFrom} />
 
           <Surface>
             <View style={{ gap: space.sm }}>
-              <Text variant="body">{shown.summary}</Text>
-              {shown.bestTime ? <Fact icon="sunny-outline" text={shown.bestTime} /> : null}
+              <Text variant="body" numberOfLines={3}>
+                {shown.summary}
+              </Text>
+              {shown.bestTime ? <Fact icon="sunny-outline" text={`Best time: ${shown.bestTime}`} /> : null}
               {shown.budget ? (
                 <Fact
                   icon="wallet-outline"
-                  text={`About ${formatMoney(Math.round(shown.budget.low * 100), { currency: shown.budget.currency, compact: true })} – ${formatMoney(Math.round(shown.budget.high * 100), { currency: shown.budget.currency, compact: true })} a person${shown.budget.note ? ` · ${shown.budget.note}` : ''}`}
+                  text={`Cost: about ${formatMoney(Math.round(shown.budget.low * 100), { currency: shown.budget.currency, compact: true })} – ${formatMoney(Math.round(shown.budget.high * 100), { currency: shown.budget.currency, compact: true })} each`}
                 />
               ) : null}
               <Text variant="caption" tone="muted">
-                {`Made by AI${trip.aiPlanAt ? ` on ${trip.aiPlanAt.getDate()} ${MONTHS[trip.aiPlanAt.getMonth()]}` : ''}${own.length - fresh > 0 ? ` from ${own.length - fresh} links` : ''}. Check opening times before you go.`}
+                {`Planned by AI${trip.aiPlanAt ? ` on ${trip.aiPlanAt.getDate()} ${MONTHS[trip.aiPlanAt.getMonth()]}` : ''}. Check opening times.`}
               </Text>
             </View>
           </Surface>
 
           <Segmented
             options={[
-              { key: 'days', label: `Days`, icon: 'calendar-outline' },
-              { key: 'places', label: `Places`, icon: 'location-outline' },
-              { key: 'checklist', label: 'To do', icon: 'checkbox-outline' },
-              { key: 'links', label: `Links`, icon: 'link-outline' },
+              { key: 'plan', label: 'Plan', icon: 'map-outline' },
+              { key: 'checklist', label: shown.checklist.length ? `To do ${shown.checklist.filter((c) => done.has(c)).length}/${shown.checklist.length}` : 'To do', icon: 'checkbox-outline' },
+              { key: 'links', label: own.length ? `Saved ${own.length}` : 'Saved', icon: 'bookmark-outline' },
             ]}
             selectedKey={tab}
             onSelect={(k) => setTab(k as Tab)}
           />
 
-          {tab === 'days' ? (
-            shown.days.length === 0 ? (
-              <Text variant="small" tone="secondary">
-                No day plan this time — see Places.
-              </Text>
-            ) : (
-              shown.days.map((day) => {
-                const stops = stopsOf(shown, day);
-                const route = googleMapsRouteUrl(stops, start);
+          {tab === 'plan' ? (
+            <>
+              {shown.days.map((day, d) => {
+                const stops = points.filter((p) => p.day === d);
+                if (stops.length === 0) return null;
+                const route = googleMapsRouteUrl(stops.map((p) => p.place), start);
                 return (
-                  <Surface key={day.title}>
-                    <View style={{ gap: space.sm }}>
-                      <Text variant="heading">{day.title}</Text>
-                      {stops.map((p, i) => (
-                        <PlaceLine key={p.name} place={p} order={i + 1} onPress={() => placeActions(p)} />
-                      ))}
+                  <Surface key={`${d}-${day.title}`}>
+                    <View style={{ gap: space.md }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+                        <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: dayColor(d) }} />
+                        <Text variant="heading" style={{ flex: 1 }} numberOfLines={2}>
+                          {day.title}
+                        </Text>
+                        {route ? (
+                          <Button label="Go" icon="navigate" variant="secondary" size="sm" onPress={() => void openLink(route)} />
+                        ) : null}
+                      </View>
+                      {drives[d] ? (
+                        <Fact icon="car-outline" text={formatDrive(drives[d].meters, drives[d].seconds)} />
+                      ) : null}
                       {day.note ? (
-                        <Text variant="caption" tone="secondary">
+                        <Text variant="small" tone="secondary">
                           {day.note}
                         </Text>
                       ) : null}
-                      {route ? (
-                        <Button
-                          label={`Day route ${startFrom === 'home' && home ? 'from home' : 'from here'}`}
-                          icon="navigate-outline"
-                          variant="secondary"
-                          size="sm"
-                          onPress={() => void openLink(route)}
-                        />
-                      ) : null}
+                      <View>
+                        {stops.map((p, i) => (
+                          <StopRow key={p.place.name} point={p} last={i === stops.length - 1} onPress={() => setSelected(p)} onPhotos={(photos) => setViewer({ photos, index: 0, title: p.place.name })} />
+                        ))}
+                      </View>
                     </View>
                   </Surface>
                 );
-              })
-            )
-          ) : tab === 'places' ? (
-            <>
-              {shown.places.length > 0 ? (
-                <View style={{ gap: space.sm }}>
-                  <Label>FROM YOUR LINKS</Label>
-                  <Surface>
-                    <View style={{ gap: space.md }}>
-                      {shown.places.map((p) => (
-                        <PlaceLine key={p.name} place={p} onPress={() => placeActions(p)} />
-                      ))}
-                    </View>
-                  </Surface>
-                </View>
-              ) : null}
-              {shown.nearby.length > 0 ? (
-                <View style={{ gap: space.sm }}>
-                  <Label>{shown.places.length ? 'WORTH ADDING NEARBY' : 'SUGGESTED FOR YOU'}</Label>
-                  <Surface>
-                    <View style={{ gap: space.md }}>
-                      {shown.nearby.map((p) => (
-                        <PlaceLine key={p.name} place={p} suggested onPress={() => placeActions(p)} />
-                      ))}
-                    </View>
-                  </Surface>
-                </View>
-              ) : null}
+              })}
+              {[
+                { title: shown.days.length ? 'Not in a day yet' : 'Places', list: points.filter((p) => !p.idea && p.day === null) },
+                { title: 'More ideas nearby', list: points.filter((p) => p.idea) },
+              ].map((group) =>
+                group.list.length ? (
+                  <View key={group.title} style={{ gap: space.sm }}>
+                    <Label>{group.title.toUpperCase()}</Label>
+                    <Surface>
+                      <View>
+                        {group.list.map((p, i) => (
+                          <StopRow key={p.place.name} point={p} last={i === group.list.length - 1} onPress={() => setSelected(p)} onPhotos={(photos) => setViewer({ photos, index: 0, title: p.place.name })} />
+                        ))}
+                      </View>
+                    </Surface>
+                  </View>
+                ) : null,
+              )}
             </>
           ) : tab === 'checklist' ? (
             <>
               {shown.checklist.length > 0 ? (
                 <View style={{ gap: space.sm }}>
-                  <Label>{`BEFORE YOU GO · ${shown.checklist.filter((c) => done.has(c)).length} OF ${shown.checklist.length}`}</Label>
+                  <Label>BEFORE YOU GO</Label>
                   <Surface padded={false} style={{ overflow: 'hidden' }}>
                     {shown.checklist.map((item, i) => {
                       const ticked = done.has(item);
@@ -457,7 +515,7 @@ export default function TripScreen() {
       {/* The links feed the plan; they are always reachable, plan or not. */}
       {(!shown || tab === 'links') ? (
         <View style={{ gap: space.sm }}>
-          <Label>{`FROM YOUR COLLECTIONS${own.length ? ` · ${own.length}` : ''}`}</Label>
+          <Label>SAVED POSTS FOR THIS TRIP</Label>
           {usedBoards.length ? (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
               {usedBoards.map((b) => (
@@ -509,7 +567,7 @@ export default function TripScreen() {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
                 <Ionicons name="albums-outline" size={20} color={colors.accentInk} />
                 <Text variant="small" tone="secondary" style={{ flex: 1 }}>
-                  None added. Add a collection to plan around the reels and places you saved.
+                  Nothing saved yet. Add a collection of reels or posts and the plan will use them.
                 </Text>
                 <Ionicons name="chevron-forward" size={16} color={colors.inkMuted} />
               </View>
@@ -517,6 +575,40 @@ export default function TripScreen() {
           )}
         </View>
       ) : null}
+
+      <PhotoViewer
+        photos={viewer?.photos ?? null}
+        start={viewer?.index ?? 0}
+        title={viewer?.title ?? ''}
+        onClose={() => setViewer(null)}
+      />
+
+      <PlaceSheet
+        point={picked}
+        fromLabel={fromLabel}
+        hasLink={pickedLink !== undefined}
+        onClose={() => setSelected(null)}
+        onDirections={() => {
+          if (picked) void openLink(googleMapsRouteUrl([picked.place], start)!);
+          setSelected(null);
+        }}
+        onFixLocation={() => {
+          if (!picked) return;
+          const place = picked.place;
+          setSelected(null);
+          fixLocation(place.name);
+        }}
+        onPhotos={(photos, index) => {
+          if (!picked) return;
+          const title = picked.place.name;
+          setSelected(null);
+          setViewer({ photos, index, title });
+        }}
+        onLink={() => {
+          if (pickedLink) void openLink(pickedLink.url);
+          setSelected(null);
+        }}
+      />
     </Screen>
   );
 }

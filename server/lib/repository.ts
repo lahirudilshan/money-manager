@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { sql } from './db';
-import type { AmountBucket, Hint } from './contract';
+import type { AmountBucket, Hint, TemplateInput } from './contract';
 
 /**
  * Every SQL statement in the service, and nothing else.
@@ -248,4 +248,63 @@ export async function recordSignal(
       observations = merchant_signals.observations + 1,
       updated_at = now()
   `;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Message templates                                                         */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Distinct devices a template needs before it is served — see the comment on
+ * `sms_templates` in schema.sql. Two is the smallest number that makes "only
+ * one person's text" impossible.
+ */
+export const MIN_TEMPLATE_DEVICES = 2;
+
+/**
+ * Record that this device confirmed a template, and re-count its devices.
+ *
+ * Re-counted from the votes table, never incremented, for the same reason as
+ * `castVote`. A blocked template keeps collecting nothing visible.
+ */
+export async function castTemplateVote(deviceId: string, template: TemplateInput): Promise<boolean> {
+  const rows = (await sql`
+    INSERT INTO sms_templates (skeleton, direction, kind, currency)
+    VALUES (${template.skeleton}, ${template.direction}, ${template.kind}, ${template.currency})
+    ON CONFLICT (skeleton) DO UPDATE SET skeleton = EXCLUDED.skeleton
+    RETURNING id, blocked
+  `) as { id: string; blocked: boolean }[];
+  const row = rows[0];
+  if (!row || row.blocked) return false;
+
+  await sql`
+    INSERT INTO sms_template_votes (device_id, template_id)
+    VALUES (${deviceId}, ${row.id})
+    ON CONFLICT DO NOTHING
+  `;
+  await sql`
+    UPDATE sms_templates
+       SET devices = (SELECT count(*) FROM sms_template_votes WHERE template_id = ${row.id}),
+           updated_at = now()
+     WHERE id = ${row.id}
+  `;
+  return true;
+}
+
+export interface TemplateRow {
+  skeleton: string;
+  direction: 'debit' | 'credit' | 'bill';
+  kind: string;
+  currency: string | null;
+}
+
+/** Every template enough devices agree on, or reviewed into the repo. Small — one row per bank format. */
+export async function publishedTemplates(): Promise<TemplateRow[]> {
+  return (await sql`
+    SELECT skeleton, direction, kind, currency
+      FROM sms_templates
+     WHERE blocked = FALSE AND (devices >= ${MIN_TEMPLATE_DEVICES} OR shipped)
+     ORDER BY devices DESC, id ASC
+     LIMIT 2000
+  `) as TemplateRow[];
 }

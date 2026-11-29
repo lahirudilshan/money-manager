@@ -12,6 +12,7 @@
  * that reason — it reads board state it does not own.
  */
 
+import { aiHintFeedback, aiRuleBehind, teachSmartDetect, templateFeedback } from '~/features/sms/services/smartLearn';
 import type { StateCreator } from 'zustand';
 import {
   extractStatementBill,
@@ -21,7 +22,8 @@ import {
   splitItemisedFee,
   type ParsedSms,
 } from '~/features/sms/logic/smsParser';
-import { orderDraftsWithFees, reconcileSms } from '~/features/sms/logic/smsReconcile';
+import { declaredIncomeFor, orderDraftsWithFees, reconcileSms } from '~/features/sms/logic/smsReconcile';
+import { buildCategoryHistory, type CategoryHistory } from '~/features/sms/logic/categoryHistory';
 import {
   isGenericTypeLabel,
   payeeAccountKey,
@@ -38,7 +40,7 @@ import {
   ownerOfAccount,
   matchAccountLeg,
 } from '~/features/sms/logic/accountMasks';
-import { alertMoment, checkpointFromSms } from '~/features/accounts/logic/balanceCheckpoints';
+import { alertMoment, checkpointFromSms, legOf } from '~/features/accounts/logic/balanceCheckpoints';
 
 /** "YYYY-MM-DD" of a local date, for same-day comparisons. */
 function periodDay(date: Date): string {
@@ -49,6 +51,8 @@ import { selectAccountTransfers } from '~/store/selectors';
 import {
   pairInternalTransfers,
   cardPaymentTwins,
+  bankTwinOfCardPayment,
+  notAMovementReason,
   cancelReversals,
   reversalHasLoggedCharge,
   inferOwnAccounts,
@@ -75,6 +79,7 @@ import {
   smsLogRepo,
   stateRepo,
   transactionRepo,
+  subcategoryRepo,
   transactionSplitRepo,
   SETTINGS_KEYS,
 } from '~/db/repositories';
@@ -147,6 +152,8 @@ export type SmsSlice = Pick<
   | 'syncSmsNow'
   | 'confirmDraft'
   | 'dismissDraft'
+  | 'linkAccountToBill'
+  | 'ignoreUnknownAccount'
 >;
 
 /**
@@ -168,6 +175,7 @@ export function recordBalanceCheckpoints(
       at: checkpoint.at,
       source: 'sms',
       note: checkpoint.note,
+      leg: checkpoint.leg,
       fingerprint: fingerprintMessage(entry.raw),
     });
     if (isNew) added += 1;
@@ -251,6 +259,36 @@ function markFundedByMove(
   const row = pending.find((account) => account.cardId === cardId);
   if (!row || row.toTransferMinor <= 0 || amountMinor < row.toTransferMinor) return false;
   return get().markAccountTransferred(cardId, amountMinor);
+}
+
+
+/**
+ * The confirmed-history model, rebuilt only when what it reads changed.
+ *
+ * `loadSmsDrafts` runs on every foreground and drain tick; re-parsing every
+ * confirmed message each time would be the slowest thing it does. The query is
+ * cheap, the parsing is not, so the parse is cached on a fingerprint of the
+ * rows (message + chosen line) and the live line set.
+ */
+let historyCache: { key: string; history: CategoryHistory } | null = null;
+
+function confirmedHistory(lineIds: readonly string[]): CategoryHistory {
+  const rows = smsInboxRepo.confirmedWithLine();
+  let hash = 0;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+  };
+  for (const row of rows) {
+    mix(row.raw);
+    mix(row.subcategoryId ?? '-');
+  }
+  for (const id of lineIds) mix(id);
+  const key = `${rows.length}:${lineIds.length}:${hash}`;
+  if (historyCache?.key === key) return historyCache.history;
+
+  const history = buildCategoryHistory(rows, parseSms, new Set(lineIds));
+  historyCache = { key, history };
+  return history;
 }
 
 export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, get) => ({
@@ -684,6 +722,33 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       }
     }
 
+    /*
+     * Not money moving: a bill notice, or a biller's receipt the bank's own
+     * debit already covers — see `notAMovementReason`. Every stored message
+     * is compared, so a receipt arriving after its debit was confirmed still
+     * finds it.
+     */
+    const everyMessage = smsInboxRepo
+      .everyRawMessage()
+      .map((raw) => parseSms(raw))
+      .filter((sms): sms is ParsedSms => sms !== null);
+    for (const entry of ordered) {
+      if (doomed.has(entry.row.id)) continue;
+      const reason = notAMovementReason(entry.sms, everyMessage);
+      if (!reason) continue;
+      doomed.add(entry.row.id);
+      smsLogRepo.record({
+        raw: entry.row.raw,
+        fingerprint: fingerprintMessage(entry.row.raw),
+        outcome: 'skipped',
+        reason,
+        amountMinor: entry.sms.amountMinor,
+        merchant: entry.sms.merchant,
+        kind: entry.sms.kind,
+        occurredOn: entry.sms.date,
+      });
+    }
+
     for (const id of doomed) smsInboxRepo.resolve(id, 'dismissed');
 
     /*
@@ -707,6 +772,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
    * between is picked up instead of the draft being stuck with a stale guess.
    */
   loadSmsDrafts() {
+    const history = confirmedHistory(get().subcategories.map((sub) => sub.id));
     const recentParsed = smsInboxRepo
       .recentRawMessages(60)
       .map((raw) => parseSms(raw))
@@ -715,6 +781,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       recentAccountFragments: recentParsed.map((sms) => accountFragmentOf(sms)),
       // The messages themselves, so an unknown account can show what named it.
       recentAccountMessages: recentParsed,
+      ignoredAccountTails: readIgnoredTails(),
     });
     const { subcategories, categories, cards, merchantRules, currency, usdRate } = get();
 
@@ -762,6 +829,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         // entirely in one currency, so an unconverted figure would match nothing
         // and record a salary as pocket change.
         { currency, usdRate },
+        history,
       );
 
       /*
@@ -775,6 +843,15 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         !reversalHasLoggedCharge(draft.parsed, loggedDebits)
       ) {
         return { ...draft, subcategoryId: '', hint: null, confidence: 'unknown' as const };
+      }
+      // A credit that is exactly a declared income (a USD salary by SWIFT).
+      // `transfer` is only the default reading of a credit, so a declared income outranks it.
+      if (
+        !draft.subcategoryId &&
+        (!draft.hint || draft.hint === 'transfer') &&
+        declaredIncomeFor(draft.parsed, get().incomes, currency)
+      ) {
+        return { ...draft, hint: 'income' as const };
       }
       return draft;
     });
@@ -1319,6 +1396,14 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
        */
       void notifyDraftsImported(queued);
 
+      /*
+       * Let AI teach Smart Detect from what this batch could not handle — an
+       * unreadable format, a shop nothing recognised. Un-awaited and
+       * self-limiting (switch, AI readiness, at most once a minute); the
+       * drafts above are already final without it.
+       */
+      if (queued > 0 || ignored > 0) void teachSmartDetect(() => get());
+
       return {
         queued,
         duplicates,
@@ -1444,7 +1529,23 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * and lands on the previous day anywhere west of Greenwich. A date the user
      * picked keeps the message's time when it is the same day.
      */
-    const messageMoment = alertMoment(draft.parsed.date, draft.parsed.time);
+    /*
+     * A card issuer's receipt is booked when, and from where, the BANK moved
+     * the money — its twin debit. See `bankTwinOfCardPayment`.
+     */
+    const bankTwin =
+      draft.parsed.payeeAccount && !draft.parsed.time
+        ? bankTwinOfCardPayment(
+            draft.parsed,
+            smsInboxRepo
+              .everyRawMessage()
+              .map((raw) => parseSms(raw))
+              .filter((sms): sms is ParsedSms => sms !== null),
+          )
+        : null;
+    const messageMoment = bankTwin
+      ? alertMoment(bankTwin.date, bankTwin.time)
+      : alertMoment(draft.parsed.date, draft.parsed.time);
     const occurredAt =
       overrides?.date && !(messageMoment && periodDay(overrides.date) === periodDay(messageMoment))
         ? overrides.date
@@ -1481,6 +1582,21 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     const target = get().subcategories.find((s) => s.id === subcategoryId);
 
     /*
+     * "Thank you for your payment … made to Card # …3055" filed on a line
+     * teaches that line which credit card it pays: from now on every payment
+     * on it also lands on the card, so the card's owed balance drops by it.
+     */
+    const paidCard = draft.parsed.payeeAccount
+      ? matchAccountLeg(
+          get().cards.filter((c) => c.isCard),
+          draft.parsed.payeeAccount,
+        )?.account
+      : undefined;
+    if (target && paidCard && target.type === 'expense' && !target.paysCardId) {
+      subcategoryRepo.update(target.id, { paysCardId: paidCard.id });
+    }
+
+    /*
      * Which way the money went, as the LINE sees it.
      *
      * A credit confirmed against a spending line is a REFUND: it comes off the
@@ -1504,7 +1620,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     const lineCardId = target?.cardId ?? category?.cardId ?? null;
     // Matched on full numbers (and masks), not the stored tail — a stale tail
     // sent the user's Salary (…5584) and Online (…6796) messages nowhere.
-    const messageLeg = matchAccountLeg(get().cards, accountFragmentOf(draft.parsed));
+    const messageLeg = matchAccountLeg(get().cards, accountFragmentOf(bankTwin ?? draft.parsed));
     const messageCardId = messageLeg?.account.id ?? null;
     const paymentCardId = messageCardId && messageCardId !== lineCardId ? messageCardId : null;
     /*
@@ -1512,7 +1628,25 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * Recorded so the ledger leaves the rupee balance alone — see `cardLeg` in
      * schema.ts — and always as an entry, since only an entry can carry it.
      */
-    const cardLeg = messageLeg?.leg === 'foreign' ? ('foreign' as const) : null;
+    const cardLeg =
+      messageLeg &&
+      legOf(messageLeg.account, messageLeg.leg, draft.parsed.currency, get().currency) === 'foreign'
+        ? ('foreign' as const)
+        : null;
+    /*
+     * What the bank moved, in the currency it said: "USD5.51" stays 5.51 USD
+     * on the account it landed in, so that balance matches the bank exactly.
+     * `amountMinor` is the home-currency figure the board sums. Dropped when
+     * the user typed a different amount — the message's figure no longer
+     * describes the entry.
+     */
+    const statedCurrency = draft.parsed.currency?.toUpperCase() ?? null;
+    const keepsForeign =
+      statedCurrency !== null &&
+      statedCurrency !== (get().currency || 'LKR').toUpperCase() &&
+      (overrides?.amountMinor == null || overrides.amountMinor === draft.amountMinor);
+    const foreignAmountMinor = keepsForeign ? draft.parsed.amountMinor : null;
+    const foreignCurrency = keepsForeign ? statedCurrency : null;
 
     /*
      * A SPLIT is always recorded as a transaction, whatever its lines are.
@@ -1592,6 +1726,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         houseId: overrides?.houseId ?? null,
         cardId: paymentCardId,
         cardLeg,
+        foreignAmountMinor,
+        foreignCurrency,
       });
 
       entryId = created.id;
@@ -1612,6 +1748,9 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       (reversed ||
         paymentCardId !== null ||
         cardLeg !== null ||
+        foreignAmountMinor !== null ||
+        // Only an entry carries the twin's moment; a month's figure cannot.
+        bankTwin !== null ||
         /*
          * A dated bill that already holds ENTRIES this month: its total is the
          * sum of those entries (see `billActual`), so writing this payment as
@@ -1648,6 +1787,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         houseId: overrides?.houseId ?? null,
         cardId: paymentCardId,
         cardLeg,
+        foreignAmountMinor,
+        foreignCurrency,
       }).id;
     } else {
       /*
@@ -1710,11 +1851,29 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * Nothing is lost by not learning: the merchant's own bill line keeps its
      * existing rule, and the house is chosen per payment anyway.
      */
+    // The AI hint behind this draft, if any — read before the rule is rewritten.
+    const aiRule = aiRuleBehind(draft.parsed, get().merchantRules);
+
     const upsert =
       isFeeRow || filedUnder
         ? null
         : planRuleUpsert(draft.parsed.merchant, subcategoryId, draft.hint, get().merchantRules);
     if (upsert) merchantRuleRepo.apply(upsert);
+
+    /*
+     * Score what AI taught against what the user did: an AI hint the chosen
+     * line contradicts is dropped (never uploaded as a vote), and a learned
+     * template is trusted — or, if the amount had to be fixed, blamed.
+     */
+    if (aiRule && subcategoryId && !filedUnder) {
+      const line = get().subcategories.find((s) => s.id === subcategoryId);
+      const group = get().categories.find((c) => c.id === line?.categoryId);
+      if (line) aiHintFeedback(aiRule, draft.parsed.merchant, `${line.name} ${group?.name ?? ''}`);
+    }
+    templateFeedback(
+      draft.parsed.raw,
+      overrides?.amountMinor !== undefined && overrides.amountMinor !== draft.amountMinor ? 'corrected' : 'confirmed',
+    );
 
     /*
      * Learn the PAYEE ACCOUNT too, when the message named no merchant.
@@ -1747,8 +1906,13 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       if (amountUpsert) merchantRuleRepo.apply(amountUpsert);
     }
 
+    /*
+     * A payee's receipt ("payment made to Card # …3055") is learned by the
+     * account even though it carries a merchant: "Card Payment" is the same
+     * words for every card, the account is what tells two cards apart.
+     */
     const payeeAccount = draft.parsed.payeeAccount;
-    if (payeeAccount && !draft.parsed.merchant) {
+    if (payeeAccount && (!draft.parsed.merchant || draft.parsed.kind === 'bill_payment')) {
       const payeeUpsert = planRuleUpsert(
         payeeAccountKey(payeeAccount),
         subcategoryId,
@@ -1808,12 +1972,34 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     void get().contributeDraft(draft, subcategoryId);
   },
 
+  linkAccountToBill(accounts, subcategoryId) {
+    const seen = new Set<string>();
+    for (const account of accounts) {
+      const key = payeeAccountKey(account);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const upsert = planRuleUpsert(key, subcategoryId, null, get().merchantRules, true);
+      if (upsert) merchantRuleRepo.apply(upsert);
+      get().refreshMerchantRules();
+    }
+    get().loadSmsDrafts();
+  },
+
+  ignoreUnknownAccount(tail) {
+    const next = [...new Set([...get().ignoredAccountTails, tail])];
+    settingsRepo.set(SETTINGS_KEYS.ignoredAccountTails, JSON.stringify(next));
+    set({ ignoredAccountTails: next });
+  },
+
   dismissDraft(draftId) {
     const draft = get().smsDrafts.find((d) => d.id === draftId);
 
     // Kept as a `dismissed` row rather than deleted, so its fingerprint still
     // rejects the same message if the automation delivers it again.
     smsInboxRepo.resolve(draftId, 'dismissed');
+
+    // A learned template whose draft is thrown away read a non-transaction.
+    if (draft) templateFeedback(draft.parsed.raw, 'dismissed');
 
     // The log follows the inbox, for the same reason as `confirmDraft` above:
     // otherwise a dismissed message reads as still queued.
@@ -1833,3 +2019,13 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     set({ smsDrafts: get().smsDrafts.filter((d) => d.id !== draftId) });
   },
 });
+
+/** The hidden-account list, tolerant of a missing or hand-edited setting. */
+function readIgnoredTails(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(settingsRepo.get(SETTINGS_KEYS.ignoredAccountTails) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === 'string') : [];
+  } catch {
+    return [];
+  }
+}

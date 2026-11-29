@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { useAiBlocked } from '~/features/ai/components/useAiBlocked';
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { Screen } from '~/shared/components/Screen';
@@ -253,7 +254,7 @@ function AiCard({ data, goal }: { data: CycleData; goal: Goal }) {
   const [busy, setBusy] = useState(false);
   const [insight, setInsight] = useState<CycleInsight | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const blocked = useMemo(() => cycleAiBlocked(), []);
+  const blocked = cycleAiBlocked(useAiBlocked());
 
   async function ask() {
     if (!data.model) return;

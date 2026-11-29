@@ -79,7 +79,7 @@ export const HINT_META: Record<CategoryHint, { label: string; icon: string }> = 
   fuel: { label: 'Fuel', icon: 'car-outline' },
   subscription: { label: 'Subscription', icon: 'repeat-outline' },
   loan: { label: 'Loan payment', icon: 'trending-down-outline' },
-  transfer: { label: 'Transfer', icon: 'swap-horizontal-outline' },
+  transfer: { label: 'Bank transfer', icon: 'swap-horizontal-outline' },
   atm: { label: 'ATM cash', icon: 'cash-outline' },
   income: { label: 'Income', icon: 'arrow-down-circle-outline' },
   bank_charge: { label: 'Bank charge', icon: 'receipt-outline' },
@@ -268,6 +268,8 @@ const HINT_KEYWORDS: [CategoryHint, RegExp[]][] = [
     'health',
     [
       /\bphar(?:a)?mac/i,
+      // "CFC HEALTH CARE - MAKOLA" — a pharmacy/clinic that calls itself health care.
+      /\bhealth\s*care\b/i,
       // "Ayana Medicals PVT Ltd" — a pharmacy chain's own word for itself.
       /\bmedicals\b/i,
       /\bchemist/i,
@@ -355,6 +357,44 @@ const HINT_KEYWORDS: [CategoryHint, RegExp[]][] = [
   ],
 ];
 
+export type MoneyDirection = 'credit' | 'debit' | 'bill';
+
+/** The only things money ARRIVING can be. A refund is a `reversal` kind, handled before any tag. */
+const CREDIT_HINTS: ReadonlySet<CategoryHint> = new Set(['income', 'transfer']);
+
+/**
+ * Whether a tag is possible for money moving this way — the first filter every
+ * reader applies, before any keyword or score.
+ *
+ * Every reader used to be direction-blind. "+15,000 credited … ATM" (money
+ * moved in from the user's own other account) read as `atm`, and the card said
+ * "Looks like ATM cash" on money that ARRIVED. Cash withdrawals, groceries,
+ * fuel and every other spend tag describe money leaving; income describes money
+ * arriving. Only a transfer goes both ways.
+ */
+export function hintFitsDirection(hint: CategoryHint, direction?: MoneyDirection | null): boolean {
+  if (!direction) return true;
+  if (direction === 'credit') return CREDIT_HINTS.has(hint);
+  return hint !== 'income';
+}
+
+/** Words that make a credit EARNED money rather than money moved. */
+const EARNED_CREDIT =
+  /\bsalary\b|\bpayroll\b|\bwages?\b|\bdividends?\b|\bbonus\b|\binterest\b|\bInt\.?\s*Pd\b|\bcommission\s+(?:paid|credit)/i;
+
+/**
+ * What a credit is, when nothing learned says otherwise: earned income when it
+ * names a salary, interest or dividend, and a bank transfer otherwise.
+ *
+ * "Transfer" is the honest default for an unexplained arrival — CEFTS inward,
+ * a deposit, money from a friend or the user's own other account all read the
+ * same, and the history learner (categoryHistory.ts) is what tells a client's
+ * fee from the user's own top-up once they have filed one.
+ */
+export function creditHint(text: string): 'income' | 'transfer' {
+  return EARNED_CREDIT.test(text) ? 'income' : 'transfer';
+}
+
 /**
  * Infer the single best category tag for a piece of SMS text.
  *
@@ -378,13 +418,18 @@ const HINT_KEYWORDS: [CategoryHint, RegExp[]][] = [
  * (utilities ahead of the generic transfer bucket) still holds when two rules
  * match equally well.
  */
-export function inferCategoryHint(text: string): CategoryHint | null {
+export function inferCategoryHint(
+  text: string,
+  /** Which way the money moved; a tag that cannot happen that way is skipped. */
+  direction?: MoneyDirection,
+): CategoryHint | null {
   if (!text) return null;
 
   let best: CategoryHint | null = null;
   let bestScore = 0;
 
   for (const [hint, patterns] of HINT_KEYWORDS) {
+    if (!hintFitsDirection(hint, direction)) continue;
     const score = specificity(text, patterns);
     // Strictly greater, so an earlier entry wins a tie — see above.
     if (score > bestScore) {
@@ -456,7 +501,12 @@ const HINT_SELF_WORDS: Record<CategoryHint, RegExp[]> = {
   fuel: [/\bfuel\b/i, /\bpetrol\b/i, /\bdiesel\b/i, /\bgas\b/i],
   subscription: [/\bsubscription(?:s)?\b/i, /\bstreaming\b/i],
   loan: [/\bloan(?:s)?\b/i, /\blease\b/i, /\bdebt\b/i, /\bcredit\b/i],
-  transfer: [/\btransfer(?:s)?\b/i, /\bcash\b/i],
+  /*
+   * No `cash` here. It made every transfer — in or out — answer to the
+   * "Cash / pocket money" line, so a +15,000 sent from the user's own other
+   * account was proposed as ATM cash.
+   */
+  transfer: [/\btransfer(?:s)?\b/i],
   atm: [/\batm\b/i, /\bcash\b/i, /\bwithdrawal\b/i],
   income: [/\bsalary\b/i, /\bincome\b/i, /\bwage(?:s)?\b/i, /\bpay\b/i, /\binterest\b/i],
   bank_charge: [/\bbank\b/i, /\bcharge(?:s)?\b/i, /\bfee(?:s)?\b/i, /\bduty\b/i],

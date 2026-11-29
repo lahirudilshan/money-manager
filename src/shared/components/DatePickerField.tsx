@@ -149,7 +149,7 @@ export function DatePickerField({
         <Ionicons name="chevron-down" size={15} color={colors.inkMuted} />
       </Pressable>
 
-      <BottomSheet
+      <BottomSheet bare
         visible={open}
         onClose={() => setOpen(false)}
         title="Pick a date"

@@ -19,7 +19,19 @@ import {
 } from './smsParser';
 import { resolveCardId } from '~/features/budget/logic/planning';
 import { matchAccountLeg, ownerOfAccount } from './accountMasks';
-import { billMatchesHint, inferCategoryHint, type CategoryHint } from './smsCategoryHints';
+import {
+  billMatchesHint,
+  creditHint,
+  hintFitsDirection,
+  inferCategoryHint,
+  type CategoryHint,
+} from './smsCategoryHints';
+import {
+  EMPTY_HISTORY,
+  combineEvidence,
+  historyVotes,
+  type CategoryHistory,
+} from './categoryHistory';
 import {
   guessCategories,
   lineMatchesCategory,
@@ -228,6 +240,50 @@ export function convertToHomeMinor(
   return amountMinor;
 }
 
+/**
+ * The figure the bank stated, when it was not the home currency — "USD 5.51".
+ *
+ * Read from the message itself, not only `draft.foreign`: that is set only
+ * when a rate converted it, and with no rate the USD figure was shown as if it
+ * were rupees.
+ */
+export function statedForeign(
+  draft: Pick<SmsDraft, 'foreign' | 'parsed'>,
+  homeCurrency: string,
+): { currency: string; amountMinor: Minor } | null {
+  if (draft.foreign) return draft.foreign;
+  const code = draft.parsed.currency?.toUpperCase();
+  if (!code || code === (homeCurrency || 'LKR').toUpperCase()) return null;
+  return { currency: code, amountMinor: draft.parsed.amountMinor };
+}
+
+/**
+ * The declared income (Income screen) a credit IS, by its exact amount.
+ *
+ * A salary paid in USD arrives as "credited with USD2,500.00 … Inward SWIFT
+ * Payment" — no word in it says salary, so it got no suggestion at all. The
+ * Income screen already knows "Salary, USD 2,500": the same figure in the
+ * same currency is that salary. A rupee credit matches the rupee amount.
+ * Interest never matches — it is its own income.
+ */
+export function declaredIncomeFor<T extends { name: string; amountMinor: Minor; foreignAmount?: number | null; isActive?: boolean }>(
+  parsed: Pick<ParsedSms, 'direction' | 'amountMinor' | 'currency' | 'merchant'>,
+  incomes: readonly T[],
+  homeCurrency: string,
+): T | null {
+  if (parsed.direction !== 'credit' || /\binterest\b/i.test(parsed.merchant)) return null;
+  const code = parsed.currency?.toUpperCase();
+  const foreign = code !== undefined && code !== (homeCurrency || 'LKR').toUpperCase();
+  return (
+    incomes.find((income) =>
+      income.isActive !== false &&
+      (foreign
+        ? income.foreignAmount != null && Math.round(income.foreignAmount * 100) === parsed.amountMinor
+        : income.amountMinor === parsed.amountMinor),
+    ) ?? null
+  );
+}
+
 /** The board slices the reconciler needs — a subset of the store's arrays. */
 export interface BoardSlice {
   subcategories: readonly {
@@ -242,6 +298,8 @@ export interface BoardSlice {
      * marks the line as a fixed commitment for exact-amount matching.
      */
     loanId: string | null;
+    /** The credit card this line pays off — see `subcategories.paysCardId`. */
+    paysCardId?: string | null;
   }[];
   categories: readonly { id: string; name: string; cardId: string | null }[];
   cards: readonly {
@@ -652,6 +710,22 @@ function scoreSubcategory(
   return base;
 }
 
+/** A credit that is interest the bank paid — "Interest Capitalise", HNB's "Int.Pd". */
+export function isInterestCredit(parsed: Pick<ParsedSms, 'direction' | 'merchant' | 'raw'>): boolean {
+  if (parsed.direction !== 'credit') return false;
+  return /\binterest\b|\bInt\.?\s*Pd\b/i.test(parsed.merchant) ||
+    /\binterest\s*-?\s*(?:capitali[sz]e|credit(?:ed)?|paid|payment)\b|\bInt\.?\s*Pd\b/i.test(parsed.raw);
+}
+
+/** An income line that holds interest: "Interest / dividends", "FD interest". */
+export function isInterestLine(name: string): boolean {
+  return /\binterest\b|\bdividends?\b/i.test(name);
+}
+
+function looksLikeSalary(name: string): boolean {
+  return /\bsalary\b|\bwages?\b|\bpayroll\b|\bpay\s*cheque\b/i.test(name);
+}
+
 /** Below this, a guess is too weak to auto-select — the user picks instead. */
 export const CONFIDENT_MATCH_SCORE = 0.4;
 
@@ -676,6 +750,8 @@ export function reconcileSms(
    * LKR-only tests) behaving exactly as before.
    */
   money: { currency: string; usdRate: number } = { currency: 'LKR', usdRate: 300 },
+  /** Every message the user already filed — see categoryHistory.ts. */
+  history: CategoryHistory = EMPTY_HISTORY,
 ): SmsDraft {
   /*
    * A reversal that reached the queue undoes a charge already logged — so it
@@ -684,7 +760,7 @@ export function reconcileSms(
    * expense line negative, which takes the charge back off the line.
    */
   const charge = reversedCharge(parsed);
-  if (charge) return { ...reconcileSms(charge, board, id, rules, money), parsed };
+  if (charge) return { ...reconcileSms(charge, board, id, rules, money, history), parsed };
 
   /*
    * Tax withheld on interest belongs on the INTEREST line, as a deduction.
@@ -700,7 +776,7 @@ export function reconcileSms(
       (line) => line.type === 'income' && /\binterest\b/i.test(line.name),
     );
     if (interestLine) {
-      const base = reconcileSms({ ...parsed, kind: 'other' }, board, id, [], money);
+      const base = reconcileSms({ ...parsed, kind: 'other' }, board, id, [], money, history);
       return { ...base, parsed, subcategoryId: interestLine.id, confidence: 'likely' };
     }
   }
@@ -743,9 +819,18 @@ export function reconcileSms(
    * an account the user has taught us beats any keyword read of a message whose
    * text is entirely boilerplate.
    */
-  const payeeKey = parsed.payeeAccount ? payeeAccountKey(parsed.payeeAccount) : '';
+  /*
+   * A BILL's own account — the card a receipt says was paid, the electricity
+   * account a statement is for — is that bill's identity, not merely someone
+   * who was paid. So it is read for statements too, and it outranks even a
+   * merchant rule: "Card Payment" names every card's payment alike, while
+   * `376657*****3055` names exactly one. See `linkAccountToBill`.
+   */
+  const billAccountLink = parsed.kind === 'bill_payment' || parsed.kind === 'utility';
+  const payeeSource = parsed.payeeAccount ?? (parsed.kind === 'utility' ? parsed.account : '');
+  const payeeKey = payeeSource ? payeeAccountKey(payeeSource) : '';
   const learnedPayee =
-    !learned.subcategoryId && payeeKey
+    (!learned.subcategoryId || billAccountLink) && payeeKey
       ? (rules.find((rule) => rule.pattern === payeeKey) ?? null)
       : null;
 
@@ -779,6 +864,7 @@ export function reconcileSms(
     merchant: parsed.merchant,
     raw: categoryText,
     kind: parsed.kind,
+    direction: parsed.direction,
   });
 
   /*
@@ -796,7 +882,7 @@ export function reconcileSms(
    * different questions. This one decides which budget line the money lands on,
    * so it must stay as trustworthy as it was before the fallback existed.
    */
-  const keywordHint = inferCategoryHint(`${parsed.merchant} ${categoryText}`);
+  const keywordHint = inferCategoryHint(`${parsed.merchant} ${categoryText}`, parsed.direction);
 
   /*
    * The kind VETOES a bank_charge hint as well as promoting one.
@@ -832,7 +918,15 @@ export function reconcileSms(
    * does not weaken the rule system, it stops one stale answer outliving the
    * bug that produced it.
    */
-  const learnedHint = learned.hint ?? learnedPayee?.hint ?? null;
+  /*
+   * A remembered hint is held to the direction gate too: a merchant rule
+   * learned from a cash withdrawal must not label money arriving.
+   */
+  const rememberedHint = learned.hint ?? learnedPayee?.hint ?? null;
+  const learnedHint =
+    rememberedHint && hintFitsDirection(rememberedHint as CategoryHint, parsed.direction)
+      ? rememberedHint
+      : null;
   const learnedHintStale =
     learnedHint !== null &&
     learnedHint !== 'bank_charge' &&
@@ -851,18 +945,40 @@ export function reconcileSms(
     isGenericTypeLabel(parsed.merchant) &&
     (parsed.kind === 'transfer_out' || parsed.kind === 'transfer_in' || parsed.kind === 'other');
 
-  const scoringHint = mechanismOnly
+  const readHint = mechanismOnly
     ? null
     : (learnedHintStale ? null : learnedHint) ??
       (parsed.kind === 'bank_charge'
         ? 'bank_charge'
         : ((vetoed ? null : keywordHint) ?? hintFromGuesses(guesses)));
 
+  /*
+   * Money that ARRIVED always has a reading: earned (salary, interest) or a
+   * bank transfer. Even a bare "CEFTS Inward Transfer" — the mechanism label
+   * that says nothing about a spend says exactly what a credit is.
+   */
+  const scoringHint: CategoryHint | null =
+    parsed.direction === 'credit' && parsed.kind !== 'reversal'
+      ? ((readHint as CategoryHint | null) ?? creditHint(`${parsed.merchant} ${parsed.raw}`))
+      : (readHint as CategoryHint | null);
+
+  /*
+   * What the user's own filing history says — scored per line and fused with
+   * the message reading below, so agreement between the two is what makes a
+   * suggestion confident.
+   */
+  const votes = new Map(
+    historyVotes(scoringParsed, history).map((vote) => [vote.subcategoryId, vote.score]),
+  );
+
   const matches: DraftMatch[] = board.subcategories
     .filter((sub) => sub.type === wantType)
     .map((sub) => ({
       subcategoryId: sub.id,
-      score: scoreSubcategory(scoringParsed, sub, board, scoringHint, guesses),
+      score: combineEvidence(
+        scoreSubcategory(scoringParsed, sub, board, scoringHint, guesses),
+        votes.get(sub.id) ?? 0,
+      ),
     }))
     .filter((match) => match.score > 0)
     .sort((a, b) => b.score - a.score);
@@ -879,7 +995,7 @@ export function reconcileSms(
    * row without silently choosing which budget line the money comes out of.
    * The user still picks; they just start from a suggestion instead of a blank.
    */
-  const hint = scoringHint ?? (mechanismOnly ? null : weakHintFromGuesses(guesses));
+  const hint: CategoryHint | null = scoringHint ?? (mechanismOnly ? null : weakHintFromGuesses(guesses));
 
   /*
    * A learned rule pointing at a line that still exists and is the right type
@@ -919,11 +1035,20 @@ export function reconcileSms(
    * line must still exist and still be the right direction. Ranked under the
    * merchant rule and over the score, mirroring the hint cascade.
    */
+  /*
+   * A payment MADE TO one of the user's credit cards goes on the line that
+   * pays that card — the card number says which, whatever the words are.
+   */
+  const paidCard = parsed.payeeAccount ? cardForAccount(parsed.payeeAccount, board.cards) : undefined;
+  const cardLine = paidCard
+    ? board.subcategories.find((sub) => sub.paysCardId === paidCard.id && sub.type === wantType)
+    : undefined;
   const payeeTarget =
-    learnedPayee?.subcategoryId &&
+    cardLine?.id ??
+    (learnedPayee?.subcategoryId &&
     board.subcategories.find((sub) => sub.id === learnedPayee.subcategoryId && sub.type === wantType)
       ? learnedPayee.subcategoryId
-      : null;
+      : null);
 
   /*
    * A payee-less transfer the user has filed before at this exact amount from
@@ -939,7 +1064,35 @@ export function reconcileSms(
 
   const best = matches[0];
   const scoreTarget = best && best.score >= CONFIDENT_MATCH_SCORE ? best.subcategoryId : '';
-  const subcategoryId = learnedTarget ?? payeeTarget ?? amountTarget ?? scoreTarget;
+  const billTarget = billAccountLink ? payeeTarget : null;
+  let subcategoryId = billTarget ?? learnedTarget ?? payeeTarget ?? amountTarget ?? scoreTarget;
+
+  /*
+   * Interest the bank pays is never the salary.
+   *
+   * "credited with USD6.47 … ref: Interest Capitalise" carries the `income`
+   * hint, and the only income line most boards have is Salary — so it was
+   * filed there, and confirming it taught a rule that made every later interest
+   * credit an "exact" Salary match. Interest goes on the interest line; with
+   * none, the draft asks (and offers to create "Interest / dividends") rather
+   * than inflating the salary. A learned rule to any OTHER line is honoured.
+   */
+  let interestOverride = false;
+  if (isInterestCredit(parsed)) {
+    const chosen = board.subcategories.find((sub) => sub.id === subcategoryId);
+    if (!chosen || !isInterestLine(chosen.name)) {
+      const interestLine = board.subcategories.find(
+        (sub) => sub.type === 'income' && isInterestLine(sub.name),
+      );
+      if (interestLine) {
+        subcategoryId = interestLine.id;
+        interestOverride = true;
+      } else if (!chosen || looksLikeSalary(chosen.name)) {
+        subcategoryId = '';
+        interestOverride = true;
+      }
+    }
+  }
 
   // `exact` is reserved for a learned rule that resolved to a real line: only
   // then can the UI honestly offer a one-tap confirm. A rule whose line was
@@ -953,7 +1106,13 @@ export function reconcileSms(
    * That is a strong suggestion, so it fills the target and reads as 'likely',
    * but it should not offer the one-tap confirm that 'exact' unlocks.
    */
-  const confidence: MatchConfidence = learnedTarget
+  const confidence: MatchConfidence = interestOverride
+    ? subcategoryId
+      ? 'likely'
+      : 'unknown'
+    : billTarget
+    ? 'exact'
+    : learnedTarget
     ? learned.confidence
     : subcategoryId
       ? 'likely'

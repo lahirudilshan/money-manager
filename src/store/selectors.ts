@@ -10,6 +10,7 @@
  * subscribes to the slice it renders rather than to the whole store.
  */
 
+import { isIncomeCategory } from '~/features/budget/logic/incomeCategory';
 import {
   buildSchedule,
   paymentsElapsed,
@@ -62,6 +63,7 @@ import {
 } from '~/features/accounts/logic/accountCurrency';
 import {
   buildLedgers,
+  foreignLegId,
   monthlyPlanOf,
   periodFlow,
   resolveSourceCardId,
@@ -73,8 +75,9 @@ import { rateBetween } from '~/features/rates/logic/rateTable';
 import { stateRepo, transactionRepo, transactionSplitRepo } from '~/db/repositories';
 import { isOngoing } from '~/db/schema';
 import { accountFragmentOf, ownerOfAccount } from '~/features/sms/logic/accountMasks';
+import { payeeAccountKey } from '~/features/sms/logic/merchantRules';
 import { parseSms, type ParsedSms } from '~/features/sms/logic/smsParser';
-import { alertMoment } from '~/features/accounts/logic/balanceCheckpoints';
+import { alertMoment, withForeignAmount } from '~/features/accounts/logic/balanceCheckpoints';
 import type {
   Subcategory,
   Transaction,
@@ -273,7 +276,7 @@ function buildCategoryViews(state: AppState): CategoryView[] {
       // Scoped to the viewed month so a one-time cost counts only in its own.
       summary: summariseCategory(planned, funded, state.period),
       transferStatus: state.categoryStates.get(category.id)?.status ?? 'pending',
-      isIncomeOnly: subs.length > 0 && subs.every((s) => s.type === 'income'),
+      isIncomeOnly: isIncomeCategory(category, subs),
     };
   });
 }
@@ -524,6 +527,17 @@ export interface CardView {
    * no SMS, and nothing on screen said the figure was a guess.
    */
   estimated: boolean;
+  /**
+   * The card's foreign-currency leg (DFCC USD ...7427), as its own balance in
+   * its own currency. Null for a single-currency account.
+   */
+  foreignLeg: {
+    currency: string;
+    balanceMinor: Minor;
+    flow: PeriodFlow;
+    /** No USD balance has been reported or typed yet. */
+    estimated: boolean;
+  } | null;
   categoryNames: string[];
 }
 
@@ -596,13 +610,15 @@ export function selectAccountLedgers(state: AppState): Map<string, AccountLedger
       id: card.id,
       openingBalanceMinor: card.openingBalanceMinor,
       startPeriod: periodKey(new Date(card.createdAt)),
+      currency: accountCurrency(card, state.currency),
+      foreignCurrency: card.foreignCurrency ?? null,
     })),
     lines,
     states: history.states.map((state) => ({
       ...state,
       eventAt: smsMomentOf(state.note),
     })),
-    transactions: history.transactions,
+    transactions: history.transactions.map(withForeignAmount),
     transfers: history.transfers,
     moves: (history.moves ?? []).map((move) => ({
       fromCardId: move.fromCardId,
@@ -618,6 +634,7 @@ export function selectAccountLedgers(state: AppState): Map<string, AccountLedger
       at: cp.at,
       source: cp.source,
       note: cp.note,
+      leg: cp.leg ?? null,
     })),
     incomes,
     sourceCardId: resolveSourceCardId({
@@ -644,7 +661,11 @@ export function selectAccountLedgers(state: AppState): Map<string, AccountLedger
 export function selectCardViews(state: AppState): CardView[] {
   const views = selectCategoryViews(state);
   const ledgers = selectAccountLedgers(state);
-  const anchored = new Set((state.history?.checkpoints ?? []).map((cp) => cp.cardId));
+  const anchored = new Set(
+    (state.history?.checkpoints ?? []).map((cp) =>
+      cp.leg === 'foreign' ? foreignLegId(cp.cardId) : cp.cardId,
+    ),
+  );
 
   return state.cards.map((card) => {
     const categoryNames = new Set<string>();
@@ -680,8 +701,21 @@ export function selectCardViews(state: AppState): CardView[] {
     const ledger = ledgers.get(card.id) ?? { cardId: card.id, balanceMinor: card.openingBalanceMinor, movements: [] };
     const flow = periodFlow(ledger, state.period);
 
+    const foreignCurrency = card.foreignCurrency?.trim().toUpperCase();
+    const legLedger = foreignCurrency ? ledgers.get(foreignLegId(card.id)) : undefined;
+    const foreignLeg =
+      foreignCurrency && legLedger
+        ? {
+            currency: foreignCurrency,
+            balanceMinor: legLedger.balanceMinor,
+            flow: periodFlow(legLedger, state.period),
+            estimated: !anchored.has(foreignLegId(card.id)),
+          }
+        : null;
+
     return {
       card,
+      foreignLeg,
       estimated: !anchored.has(card.id),
       balanceMinor: ledger.balanceMinor,
       fundedInMinor: flow.inMinor,
@@ -1204,6 +1238,20 @@ export interface UnknownAccount {
   count: number;
   /** Those messages, newest first — what the detail sheet shows. */
   messages: ParsedSms[];
+  /**
+   * Set when the messages are a BILL's — a card issuer's payment receipt, a
+   * utility statement or receipt. The number is then the card being paid or
+   * the electricity account, so the useful action is "link it to that bill",
+   * not "add it as one of your accounts".
+   */
+  bill: { card: boolean; biller: string | null; accounts: string[] } | null;
+}
+
+/** The bill's own account a message names, or '' — see `UnknownAccount.bill`. */
+export function billAccountOf(sms: ParsedSms): string {
+  if (sms.kind === 'bill_payment') return sms.payeeAccount ?? '';
+  if (sms.kind === 'utility') return sms.account;
+  return '';
 }
 
 /**
@@ -1235,7 +1283,32 @@ export function selectUnknownAccounts(state: AppState): UnknownAccount[] {
     const sms = parsed[index];
     if (sms) byTail.set(tail, [...(byTail.get(tail) ?? []), sms]);
   });
+  const ignored = new Set(state.ignoredAccountTails ?? []);
+  const linked = new Set(
+    (state.merchantRules ?? []).filter((rule) => rule.subcategoryId).map((rule) => rule.pattern),
+  );
   return [...counts.entries()]
-    .map(([tail, count]) => ({ tail, count, messages: byTail.get(tail) ?? [] }))
+    .filter(([tail]) => !ignored.has(tail))
+    .map(([tail, count]): UnknownAccount => {
+      const messages = byTail.get(tail) ?? [];
+      const billMessages = messages.filter((sms) => billAccountOf(sms));
+      const accounts = [...new Set(billMessages.map(billAccountOf))];
+      return {
+        tail,
+        count,
+        messages,
+        bill: accounts.length
+          ? {
+              // A card receipt names no biller ("Card Payment" is the type).
+              card: billMessages.every((sms) => sms.kind === 'bill_payment' && !sms.account && /card/i.test(sms.merchant)),
+              biller:
+                billMessages.find((sms) => sms.merchant && !/^card payment$/i.test(sms.merchant))?.merchant ?? null,
+              accounts,
+            }
+          : null,
+      };
+    })
+    // A bill account already linked to a line is handled — nothing to ask.
+    .filter((account) => !account.bill || !account.bill.accounts.every((a) => linked.has(payeeAccountKey(a))))
     .sort((a, b) => b.count - a.count);
 }

@@ -5,7 +5,7 @@
  *
  * Backups land in the app's Documents folder — the same one the SMS intake
  * uses — which iOS exposes in the Files app under "On My iPhone >
- * money-manager" (see `UIFileSharingEnabled` / `LSSupportsOpeningDocumentsInPlace`
+ * Dayly" (see `UIFileSharingEnabled` / `LSSupportsOpeningDocumentsInPlace`
  * in app.json). That single fact is what makes this useful without any cloud
  * integration at all: from the Files app the user can move a backup into Google
  * Drive, iCloud, or anywhere else, with the system share sheet doing the work.
@@ -27,11 +27,10 @@ import { Directory, File, Paths } from 'expo-file-system';
 import {
   describeSnapshot,
   isSnapshotFilename,
-  parseSnapshot,
-  serialiseSnapshot,
   snapshotFilename,
   type Snapshot,
 } from '~/features/backup/logic/backup';
+import { decodeSnapshotFile, encodeSnapshotFile, type Decoded } from '~/features/backup/logic/backupCodec';
 
 /** Where backups live: the app's Documents root, visible in the Files app. */
 function backupDir(): Directory {
@@ -59,10 +58,12 @@ export interface SaveResult {
 export function saveBackup(snapshot: Snapshot): SaveResult {
   try {
     const filename = snapshotFilename(new Date(snapshot.createdAt));
+    // Encrypt FIRST: with no backup password this throws before a file exists.
+    const contents = encodeSnapshotFile(snapshot);
     const file = new File(backupDir(), filename);
 
     file.create();
-    file.write(serialiseSnapshot(snapshot));
+    file.write(contents);
 
     return { ok: true, filename, path: file.uri.replace(/^file:\/\//, '') };
   } catch (error) {
@@ -91,6 +92,8 @@ export interface StoredBackup {
   summary: string;
   /** The user's own name for it, when they gave one. */
   label?: string;
+  /** Password-encrypted (every backup since encryption shipped). */
+  encrypted?: boolean;
 }
 
 /**
@@ -114,9 +117,8 @@ export function listBackups(): StoredBackup[] {
       backups.push({
         filename: name,
         size: file.size ?? 0,
-        // "dayly-2026-08-04T12-00-00.json" -> the timestamp portion. Older
-        // backups carry the pre-rename "money-manager-" prefix.
-        createdAt: name.replace(/^(dayly|money-manager)-/i, '').replace(/\.json$/i, ''),
+        // "dayly-2026-08-04T12-00-00.json" -> the timestamp portion.
+        createdAt: name.replace(/^dayly-/i, '').replace(/\.json$/i, ''),
         ...readMeta(file),
       });
     }
@@ -134,13 +136,23 @@ export function listBackups(): StoredBackup[] {
  * can see it exists and delete it, rather than vanishing from the screen and
  * leaving them wondering where it went.
  */
-function readMeta(file: File): { summary: string; label?: string } {
+function readMeta(file: File): { summary: string; label?: string; encrypted?: boolean } {
   try {
-    const snapshot = parseSnapshot(file.textSync());
-    if (!snapshot) return { summary: '' };
-
+    const decoded = decodeSnapshotFile(file.textSync());
+    if (!decoded.ok) {
+      if (decoded.needsPassword) {
+        return {
+          summary: 'Encrypted · needs its backup password',
+          encrypted: true,
+          ...(decoded.header.label ? { label: decoded.header.label } : {}),
+        };
+      }
+      return { summary: '' };
+    }
+    const snapshot = decoded.value;
     return {
       summary: describeSnapshot(snapshot),
+      encrypted: decoded.encrypted,
       ...(snapshot.label ? { label: snapshot.label } : {}),
     };
   } catch {
@@ -156,12 +168,18 @@ function readMeta(file: File): { summary: string; label?: string } {
  * case: tell the user this file cannot be restored. `validateSnapshot` then
  * decides whether the CONTENT is sound.
  */
-export function readBackup(filename: string): Snapshot | null {
+export function readBackup(filename: string): Decoded<Snapshot> {
+  const contents = readBackupContents(filename);
+  if (contents === null) return { ok: false, needsPassword: false, error: 'The backup file could not be read.' };
+  return decodeSnapshotFile(contents);
+}
+
+/** The raw file text — what a password prompt unlocks against. */
+export function readBackupContents(filename: string): string | null {
   try {
     const file = new File(backupDir(), filename);
     if (!file.exists) return null;
-
-    return parseSnapshot(file.textSync());
+    return file.textSync();
   } catch {
     return null;
   }

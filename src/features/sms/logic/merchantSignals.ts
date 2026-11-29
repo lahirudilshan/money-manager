@@ -35,7 +35,7 @@
  * merchant is one line.
  */
 
-import type { CategoryHint } from './smsCategoryHints';
+import { hintFitsDirection, type CategoryHint, type MoneyDirection } from './smsCategoryHints';
 
 /**
  * The categories a message can be scored against.
@@ -269,6 +269,8 @@ export function guessCategories(input: {
   merchant: string;
   raw: string;
   kind?: string;
+  /** Spend categories are dropped for a credit, income for a debit. */
+  direction?: MoneyDirection;
 }): CategoryGuess[] {
   const merchant = input.merchant ?? '';
   const body = input.raw ?? '';
@@ -338,7 +340,7 @@ export function guessCategories(input: {
     return [{ category: 'bank_charge', score: 1, reasons: ['bank fee'] }];
   }
 
-  return rank(signals);
+  return rank(signals).filter((guess) => hintFitsDirection(guess.category, input.direction));
 }
 
 /**

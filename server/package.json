@@ -2,7 +2,7 @@
   "name": "dayly-catalog-api",
   "version": "1.0.0",
   "private": true,
-  "description": "Shared merchant→category catalog. Deploys separately from the Expo app and owns the DATABASE_URL the app must never hold.",
+  "description": "Shared merchant\u2192category catalog. Deploys separately from the Expo app and owns the DATABASE_URL the app must never hold.",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -11,7 +11,9 @@
     "typecheck": "tsc --noEmit",
     "schema": "node --env-file-if-exists=.env apply-schema.mjs",
     "seed": "node --env-file-if-exists=.env seed.mjs",
-    "test:e2e": "node --env-file-if-exists=.env e2e.mjs"
+    "test:e2e": "node --env-file-if-exists=.env e2e.mjs",
+    "learned:export": "node --env-file-if-exists=.env export-learned.mjs",
+    "learned:apply": "node --env-file-if-exists=.env apply-schema.mjs learned/learned.sql"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.1.0",

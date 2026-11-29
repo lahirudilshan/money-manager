@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, ScrollView, View } from 'react-native';
 import { Field, PillSelect } from '~/shared/components/forms';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
@@ -9,6 +9,7 @@ import { AppHeader, BottomSheet, Button, Divider, Empty, GradientButton, Gradien
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { convertToLocalMinor, formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
 import { accountName, resolveBrand } from '~/shared/data/banks';
+import { describeIncomeRate, incomeUsdRate } from '~/features/rates/logic/incomeRate';
 import {
   selectBoardTotals,
   selectCategoryViews,
@@ -225,8 +226,39 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
         : formatAmountInput(String(existing.amountMinor / 100))
       : '',
   );
-  const [rate, setRate] = useState(existing?.foreignRate ? String(existing.foreignRate) : String(state.usdRate));
   const [cardId, setCardId] = useState<string | null>(existing?.cardId ?? state.cards[0]?.id ?? null);
+
+  /*
+   * The rate comes from the account it is PAID INTO: that bank's TT buying
+   * rate, else the average banks pay today (see `incomeUsdRate`). It follows
+   * the account until the user types their own; an existing income keeps the
+   * rate it was saved at and is offered today's instead.
+   */
+  const card = state.cards.find((c) => c.id === cardId) ?? null;
+  const brand = card ? resolveBrand(card) : null;
+  const bankId = brand && brand.id !== 'other' ? brand.id : null;
+  const liveRate = useMemo(
+    () =>
+      incomeUsdRate({
+        bankId,
+        bankRates: state.bankRates,
+        rates: state.rates,
+        homeCurrency: state.currency,
+        savedUsdRate: state.usdRate,
+      }),
+    [bankId, state.bankRates, state.rates, state.currency, state.usdRate],
+  );
+  const [rate, setRate] = useState(
+    existing?.foreignRate ? String(existing.foreignRate) : String(liveRate?.rate ?? state.usdRate),
+  );
+  const [rateTouched, setRateTouched] = useState(Boolean(existing?.foreignRate));
+  useEffect(() => {
+    if (!rateTouched && liveRate) setRate(String(liveRate.rate));
+  }, [liveRate, rateTouched]);
+  const rateCaption = liveRate
+    ? describeIncomeRate(liveRate, bankId ? brand!.shortName : null)
+    : null;
+  const rateDiffers = liveRate !== null && Math.abs((Number.parseFloat(rate) || 0) - liveRate.rate) >= 0.01;
 
   const preview = isForeign
     ? convertToLocalMinor(Number.parseFloat(amount) || 0, Number.parseFloat(rate) || 0)
@@ -301,7 +333,33 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
           />
           {isForeign ? (
             <>
-              <Field label="Exchange rate" value={rate} onChangeText={setRate} keyboardType="decimal-pad" />
+              <Field
+                label="Exchange rate"
+                value={rate}
+                onChangeText={(next) => {
+                  setRate(next);
+                  setRateTouched(true);
+                }}
+                keyboardType="decimal-pad"
+              />
+              {liveRate && rateCaption ? (
+                rateDiffers ? (
+                  <Button
+                    label={`Use ${liveRate.rate.toFixed(2)} — ${rateCaption}`}
+                    icon="refresh-outline"
+                    variant="ghost"
+                    size="sm"
+                    onPress={() => {
+                      setRate(String(liveRate.rate));
+                      setRateTouched(false);
+                    }}
+                  />
+                ) : (
+                  <Text variant="caption" tone="muted">
+                    {rateCaption}
+                  </Text>
+                )
+              ) : null}
               <Surface style={{ backgroundColor: colors.accentSoft }}>
                 <Row justify="space-between">
                   <Text variant="small">Converts to</Text>

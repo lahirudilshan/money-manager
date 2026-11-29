@@ -1,12 +1,12 @@
 /** Ask AI about a cycle — optional; the add-on works fully without it. */
 
-import { aiFillBlocked } from '~/features/ai/services/aiFill';
+import { aiFillBlocked, aiReady } from '~/features/ai/services/aiFill';
 import { generateAnalysisJson } from '~/features/health/services/firebaseAi';
 import type { CycleModel, Goal } from '../logic/cycle';
 import { CYCLE_AI_SCHEMA, CYCLE_AI_SYSTEM, cycleAiPrompt, readCycleInsight, type CycleInsight } from '../logic/cycleAi';
 
-export function cycleAiBlocked(): string | null {
-  return aiFillBlocked()?.replace('to fill this in from a photo', 'to ask about these days') ?? null;
+export function cycleAiBlocked(blocked = aiFillBlocked()): string | null {
+  return blocked?.replace('to fill this in from a photo', 'to ask about these days') ?? null;
 }
 
 export async function askCycleAi(
@@ -14,6 +14,7 @@ export async function askCycleAi(
   goal: Goal,
   today: string,
 ): Promise<{ ok: true; insight: CycleInsight } | { ok: false; error: string }> {
+  await aiReady();
   const blocked = cycleAiBlocked();
   if (blocked) return { ok: false, error: blocked };
   const result = await generateAnalysisJson({

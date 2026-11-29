@@ -188,3 +188,76 @@ export const detectSchema = z
     lines: z.array(boardLineSchema).max(MAX_LINES).default([]),
   })
   .strict();
+
+/* ------------------------------------------------------------------------- */
+/* Message templates                                                         */
+/* ------------------------------------------------------------------------- */
+
+/** Must stay in step with TEMPLATE_SLOTS in src/features/sms/logic/smsTemplates.ts. */
+export const TEMPLATE_SLOTS = ['amount', 'balance', 'merchant', 'account', 'payee', 'date', 'time', 'n', 'any'] as const;
+
+/** Must stay in step with SmsKind in src/features/sms/logic/smsParser.ts. */
+export const TEMPLATE_KINDS = [
+  'purchase',
+  'atm',
+  'transfer_out',
+  'transfer_in',
+  'loan_payment',
+  'utility',
+  'reversal',
+  'bank_charge',
+  'bill_payment',
+  'other',
+] as const;
+
+/** Must match MAX_SKELETON_LENGTH on the device. */
+export const MAX_SKELETON = 800;
+
+const SLOT_TOKEN = /\{([a-z]+)(?:\|([^{}]*))?\}/g;
+
+/**
+ * A template skeleton — the PRIVACY BOUNDARY for this table.
+ *
+ *  - no digit, anywhere: amounts, accounts, dates, reference numbers are all
+ *    slots, so a skeleton holding a digit is a client bug leaking one;
+ *  - only known slots, with shapes drawn from the shape alphabet;
+ *  - an {amount} slot, without which it is not a transaction template.
+ */
+export const skeletonSchema = z
+  .string()
+  .min(1)
+  .max(MAX_SKELETON)
+  .refine((s) => !/\d/.test(s), 'skeleton must contain no digits')
+  .refine((s) => s.includes('{amount}'), 'skeleton needs an {amount} slot')
+  .refine((s) => {
+    for (const match of s.matchAll(SLOT_TOKEN)) {
+      if (!(TEMPLATE_SLOTS as readonly string[]).includes(match[1])) return false;
+      if (match[2] !== undefined && (match[2].length > 24 || !/^[#A* /:.,\-]+$/.test(match[2]))) return false;
+    }
+    // A brace outside a well-formed slot is malformed.
+    return !/[{}]/.test(s.replace(SLOT_TOKEN, ''));
+  }, 'skeleton has an unknown or malformed slot');
+
+export const templateSchema = z
+  .object({
+    skeleton: skeletonSchema,
+    direction: z.enum(['debit', 'credit', 'bill']),
+    kind: z.enum(TEMPLATE_KINDS),
+    currency: z
+      .string()
+      .regex(/^[A-Z]{3}$/)
+      .nullable(),
+  })
+  .strict();
+
+export type TemplateInput = z.infer<typeof templateSchema>;
+
+/** Templates per request — a device rarely has more than a handful. */
+export const MAX_TEMPLATES = 20;
+
+export const contributeTemplatesSchema = z
+  .object({
+    deviceId: z.uuid(),
+    templates: z.array(templateSchema).min(1).max(MAX_TEMPLATES),
+  })
+  .strict();

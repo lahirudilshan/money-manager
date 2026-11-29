@@ -433,6 +433,48 @@ for (const [name, payload] of rejects) {
   check(name, res.status === 400, { got: res.status, body: res.body });
 }
 
+// ----------------------------------------------------------- templates ----
+
+const SKELETON = `Etest${Date.now().toString(36).replace(/\d/g, 'x')} Bank: Purchase LKR {amount} at {merchant} with card ending {account|#} thank you`;
+const tpl = { skeleton: SKELETON, direction: 'debit', kind: 'purchase', currency: 'LKR' };
+
+const firstTpl = await post('/api/templates', { deviceId: dev(1), templates: [tpl] });
+check('a template is accepted', firstTpl.status === 200 && firstTpl.body?.accepted === 1, firstTpl);
+await new Promise((r) => setTimeout(r, 1500));
+let tplServed = await get('/api/templates');
+check(
+  'one device is not enough to publish a template',
+  !tplServed.body?.templates?.some((t) => t.skeleton === SKELETON),
+);
+
+await post('/api/templates', { deviceId: dev(1), templates: [tpl] });
+await new Promise((r) => setTimeout(r, 1500));
+tplServed = await get('/api/templates');
+check(
+  'the same device twice is still one device',
+  !tplServed.body?.templates?.some((t) => t.skeleton === SKELETON),
+);
+
+await post('/api/templates', { deviceId: dev(2), templates: [tpl] });
+let tplPublished = false;
+for (let i = 0; i < 10 && !tplPublished; i++) {
+  await new Promise((r) => setTimeout(r, 1000));
+  tplServed = await get('/api/templates');
+  tplPublished = !!tplServed.body?.templates?.some((t) => t.skeleton === SKELETON);
+}
+check('two devices publish it', tplPublished, tplServed.body);
+
+const templateRejects = [
+  ['rejects a skeleton holding a digit', { ...tpl, skeleton: SKELETON.replace('{amount}', '{amount} 4150') }],
+  ['rejects a skeleton with no amount', { ...tpl, skeleton: 'Purchase at {merchant} thank you very much' }],
+  ['rejects an unknown slot', { ...tpl, skeleton: `${SKELETON} {name}` }],
+  ['rejects extra fields', { ...tpl, raw: 'Purchase LKR 1,250.00' }],
+];
+for (const [name, template] of templateRejects) {
+  const res = await post('/api/templates', { deviceId: dev(3), templates: [template] });
+  check(name, res.status === 400, { got: res.status, body: res.body });
+}
+
 // ------------------------------------------------------------- cleanup ----
 
 const { neon } = await import('@neondatabase/serverless');
@@ -448,6 +490,7 @@ const testMerchants = [
 await sql`DELETE FROM merchant_votes WHERE merchant = ANY(${testMerchants})`;
 await sql`DELETE FROM merchant_hints WHERE merchant = ANY(${testMerchants})`;
 await sql`DELETE FROM merchant_signals WHERE merchant = ANY(${testMerchants})`;
+await sql`DELETE FROM sms_templates WHERE skeleton = ${SKELETON}`;
 const [{ count }] = await sql`SELECT count(*)::int AS count FROM merchant_hints`;
 console.log(`\ncleaned up; catalog back to ${count} rows`);
 

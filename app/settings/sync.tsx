@@ -26,6 +26,8 @@ import { useModalClose } from '~/shared/hooks/useModalClose';
 import { useAppStore } from '../../src/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import type { SyncResult } from '~/features/sync/logic/syncDrive';
+import { BackupPasswordSheet, type BackupPasswordMode } from '~/features/backup/components/BackupPasswordSheet';
+import { ClearTextButton } from '~/shared/components/forms';
 
 /**
  * Sharing the app with a second phone, by invitation.
@@ -189,17 +191,26 @@ export default function SyncSettings() {
     );
   }
 
+  const [passwordMode, setPasswordMode] = useState<BackupPasswordMode | null>(null);
+  const probeSyncFile = useAppStore((s) => s.probeSyncFile);
+  const unlockSync = useAppStore((s) => s.unlockSync);
+
   const sync = useCallback(async () => {
     setBusy(true);
     try {
       const outcome = await runDriveSync();
+      if (outcome.needsPassword) {
+        // Encrypted by another phone → ask for THAT password; no file yet → choose one.
+        const probe = await probeSyncFile();
+        setPasswordMode(probe === 'encrypted' ? 'unlock' : 'set');
+      }
       setResult(outcome);
       if (outcome.ok) setLastSyncAt(settingsRepo.get(SETTINGS_KEYS.lastSyncAt) ?? null);
       if (outcome.signedOut) setSignedIn(false);
     } finally {
       setBusy(false);
     }
-  }, [runDriveSync]);
+  }, [runDriveSync, probeSyncFile]);
 
   /** Everyone except the account signed in here — the people invited. */
   const invited = members.filter((member) => !member.owner);
@@ -224,6 +235,26 @@ export default function SyncSettings() {
         ) : undefined
       }
     >
+      {passwordMode ? (
+        <BackupPasswordSheet
+          visible
+          mode={passwordMode}
+          reason={
+            passwordMode === 'unlock'
+              ? 'The shared sync file is encrypted. Enter the backup password set on your other phone.'
+              : 'Sync is encrypted end to end. Choose a backup password — the other phone will need the same one.'
+          }
+          onSubmit={async (password) => {
+            const ok = await unlockSync(password);
+            if (ok) {
+              setPasswordMode(null);
+              void sync();
+            }
+            return ok;
+          }}
+          onClose={() => setPasswordMode(null)}
+        />
+      ) : null}
       {blocker !== 'none' ? (
         <Surface style={{ padding: space.md }}>
           <Text variant="body">
@@ -295,6 +326,9 @@ export default function SyncSettings() {
                     keyboardType="email-address"
                     style={{ flex: 1, paddingVertical: 11, fontSize: 15, color: colors.ink }}
                   />
+                  {email.length > 0 ? (
+                    <ClearTextButton onPress={() => setEmail('')} label="email" style={{ marginRight: -6 }} />
+                  ) : null}
                 </View>
 
                 <Button

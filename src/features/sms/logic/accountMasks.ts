@@ -241,9 +241,28 @@ export function isForeignAccountMessage(options: {
  * masked number as the message printed it ("13802XXXXX50"), which keeps the
  * bank's prefix and so still names one account.
  */
-export function accountFragmentOf(parsed: { account: string; raw: string }): string {
+export function accountFragmentOf(parsed: {
+  account: string;
+  raw: string;
+  payeeAccount?: string | null;
+  direction?: string;
+}): string {
   if (digitsOf(parsed.account).length >= MIN_IDENTIFYING_DIGITS) return parsed.account;
   const masked = parsed.raw.match(/\b\d{3,}[X*•x]{2,}\d{2,}\b/);
+  /*
+   * The number money was paid TO is not the account it came from. A card
+   * issuer's "payment … made to Card # 376657*****3055" names only the card
+   * being paid; reading it as the paying account booked the payment against
+   * the card itself (charged and credited at once) and never off the bank.
+   */
+  if (
+    masked &&
+    parsed.direction === 'debit' &&
+    parsed.payeeAccount &&
+    masked[0] === parsed.payeeAccount.trim()
+  ) {
+    return parsed.account;
+  }
   return masked ? masked[0] : parsed.account;
 }
 

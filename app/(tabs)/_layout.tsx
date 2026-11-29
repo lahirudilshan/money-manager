@@ -1,5 +1,6 @@
 import { Tabs } from 'expo-router';
 import React from 'react';
+import { AreaLock } from '~/shared/components/AppLockGate';
 import { TabBar } from '~/shared/components/TabBar';
 
 /**
@@ -11,18 +12,21 @@ export default function TabsLayout() {
   return (
     <Tabs
       tabBar={(props) => <TabBar {...props} />}
+      // Tabs are judged one by one: Settings can be locked while Home is not.
+      screenLayout={({ route, children }) => (
+        <AreaLock routeName={route.name}>{children}</AreaLock>
+      )}
       screenOptions={{ headerShown: false }}
     >
-      <Tabs.Screen name="index" options={{ title: 'Dashboard' }} />
+      <Tabs.Screen name="index" options={{ title: 'Home' }} />
       <Tabs.Screen name="list" options={{ title: 'List' }} />
+      <Tabs.Screen name="cards" options={{ title: 'Accounts' }} />
       <Tabs.Screen name="loans" options={{ title: 'Loans' }} />
       <Tabs.Screen name="settings" options={{ title: 'Settings' }} />
       {/*
-        Accounts & income are managed screens reached from the dashboard and
-        settings, not primary destinations — kept as routes but pulled off the
-        dock with href:null so the bar stays to four clear tabs.
+        Income is a managed screen reached from the dashboard and settings, not
+        a primary destination — kept as a route but pulled off the dock.
       */}
-      <Tabs.Screen name="cards" options={{ href: null }} />
       <Tabs.Screen name="income" options={{ href: null }} />
     </Tabs>
   );

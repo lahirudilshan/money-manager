@@ -90,3 +90,11 @@ export async function getSuggestions(
 
   return rankSuggestions(byMerchant, bySignal, bySender);
 }
+
+/** Published message templates — cached like the catalog, same tag. */
+export async function getPublishedTemplates(): Promise<repo.TemplateRow[]> {
+  'use cache';
+  cacheLife('minutes');
+  cacheTag(CATALOG_TAG);
+  return repo.publishedTemplates();
+}

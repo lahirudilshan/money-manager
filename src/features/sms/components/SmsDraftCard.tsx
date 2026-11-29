@@ -8,7 +8,8 @@ import { HINT_META } from '~/features/sms/logic/smsCategoryHints';
 import { proposalKeyFor } from '~/features/sms/logic/hintCatalog';
 import { accountFragmentOf } from '~/features/sms/logic/accountMasks';
 import { extractStatementBill, type StatementBill } from '~/features/sms/logic/smsParser';
-import { accountLabelFor, cardForAccount, type SmsDraft } from '~/features/sms/logic/smsReconcile';
+import { accountLabelFor, cardForAccount, statedForeign, type SmsDraft } from '~/features/sms/logic/smsReconcile';
+import { useAppSelector } from '~/store/useAppStore';
 import type { Card } from '~/db/schema';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { Text } from '~/shared/components/ui';
@@ -138,6 +139,7 @@ export function SmsDraftCard({
     // shows for a reversal whose charge was not in the same batch.
     reversal: 'Refund',
     loan_payment: 'Loan payment',
+    bill_payment: 'Bill paid',
     // Filed automatically onto the shared charges line, so this label is only
     // seen on a fee the user opened from history.
     bank_charge: 'Bank charge',
@@ -168,7 +170,18 @@ export function SmsDraftCard({
    */
   const statement = parsed.kind === 'utility' ? extractStatementBill(parsed.raw) : null;
 
-  const figure = `${isCredit ? '+' : ''}${formatMoney(draft.amountMinor, { showDecimals: true })}`;
+  /*
+   * A USD message reads in USD — "+USD 5.51", as the bank said it — with the
+   * rupee figure the budget counts beneath it. Leading with the converted
+   * rupees made USD interest and a USD salary look like rupee money.
+   */
+  const homeCurrency = useAppSelector((s) => s.currency);
+  const foreign = statedForeign(draft, homeCurrency);
+  const figure = `${isCredit ? '+' : ''}${
+    foreign
+      ? formatMoney(foreign.amountMinor, { currency: foreign.currency, showDecimals: true })
+      : formatMoney(draft.amountMinor, { showDecimals: true })
+  }`;
 
   // Two things are deliberately off the provenance line: the detected category,
   // which is the suggestion being proposed and so belongs in the highlighted
@@ -297,16 +310,11 @@ export function SmsDraftCard({
                 The figure on the right is the converted, home-currency amount
                 that will be logged — without this line the user cannot reconcile
                 it against the message they just read on their phone. */}
-            {draft.foreign ? (
+            {foreign && draft.foreign ? (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <Ionicons name="swap-horizontal" size={11} color={colors.inkMuted} />
                 <Text variant="caption" tone="muted" numberOfLines={1}>
-                  {draft.foreign.currency}{' '}
-                  {(draft.foreign.amountMinor / 100).toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}{' '}
-                  in the message
+                  ≈ {formatMoney(draft.amountMinor, { showDecimals: true })} in your budget
                 </Text>
               </View>
             ) : null}

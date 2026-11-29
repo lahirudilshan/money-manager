@@ -4,9 +4,7 @@ import {
   parseAccountEmail,
   backupsToPrune,
   BACKUP_FOLDER_NAME,
-  LEGACY_FOLDER_NAME,
   pickFolder,
-  renameFolderRequest,
   createFolderRequest,
   DRIVE_SCOPE,
   findFolderRequest,
@@ -41,35 +39,16 @@ describe('the backup folder', () => {
     expect(BACKUP_FOLDER_NAME).toBe('Dayly');
   });
 
-  it('looks for an existing folder, under the new OR the pre-rename name', () => {
-    /*
-     * Searching only for "Dayly" would miss every existing user's folder,
-     * create an empty one, and strand their backups and sync pairing.
-     */
+  it('looks for an existing Dayly folder', () => {
     const url = decodeURIComponent(findFolderRequest(TOKEN).url);
     expect(url).toContain("name='Dayly'");
-    expect(url).toContain(`name='${LEGACY_FOLDER_NAME}'`);
+    expect(url).not.toContain('money-manager');
     expect(url).toContain('mimeType=');
   });
 
-  it('prefers the old folder when both exist — it holds the history', () => {
-    expect(
-      pickFolder({
-        files: [
-          { id: 'new', name: 'Dayly' },
-          { id: 'old', name: 'money-manager' },
-        ],
-      }),
-    ).toEqual({ id: 'old', name: 'money-manager' });
+  it('picks the first folder found', () => {
     expect(pickFolder({ files: [{ id: 'new', name: 'Dayly' }] })?.id).toBe('new');
     expect(pickFolder({ files: [] })).toBeNull();
-  });
-
-  it('renames an old folder to Dayly in place', () => {
-    const request = renameFolderRequest(TOKEN, 'old');
-    expect(request.method).toBe('PATCH');
-    expect(request.url).toContain('/old?');
-    expect(request.body).toBe(JSON.stringify({ name: 'Dayly' }));
   });
 
   it('excludes trashed folders from the search', () => {
@@ -109,7 +88,6 @@ describe('listBackupsRequest', () => {
     expect(q).toContain("mimeType != 'application/vnd.google-apps.folder'");
     expect(q).toContain("not mimeType contains 'application/vnd.google-apps'");
     expect(q).toContain("name != 'dayly-sync.json'");
-    expect(q).toContain("name != 'money-manager-sync.json'");
   });
 
   it('lists only what is inside the backup folder', () => {
@@ -199,7 +177,7 @@ describe('backupsToPrune', () => {
   function files(count: number): DriveFile[] {
     return Array.from({ length: count }, (_, i) => ({
       id: `f${i}`,
-      name: `money-manager-${i}.json`,
+      name: `dayly-${i}.json`,
       modifiedTime: '2026-08-04T00:00:00Z',
     }));
   }

@@ -31,7 +31,7 @@
  * The requested scope is OWNED BY driveSync.ts, not redeclared here.
  *
  * There were briefly two constants — this file asked for `drive.appdata` while
- * the Drive layer built requests against a visible `money-manager` folder,
+ * the Drive layer built requests against a visible `Dayly` Drive folder,
  * which needs `drive.file`. The consent screen would have granted access to the
  * hidden app folder and every subsequent Drive call would have failed with a
  * permission error that looks nothing like its cause.
@@ -61,7 +61,7 @@ export function redirectUriFor(clientId: string): string {
    * Google's iOS clients use the REVERSED client id as the URL scheme — the
    * documented convention, and the only redirect an iOS client accepts besides
    * a loopback address. `com.googleusercontent.apps.123-abc:/oauth` rather than
-   * the app's own `moneymanager://` scheme, which Google would reject.
+   * the app's own `dayly://` scheme, which Google would reject.
    *
    * One slash after the colon, not two: this is a path, not a host.
    */

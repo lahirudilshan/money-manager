@@ -108,7 +108,7 @@ export const MINI_APPS: MiniApp[] = [
     id: 'health',
     name: 'Health records',
     description:
-      'Medicines, doses taken, doctor visits, prescriptions and readings — one timeline per family member.',
+      'Medicines, doses taken, doctor visits, prescriptions, readings and lab reports — one timeline per family member.',
     icon: 'heart-outline',
     color: '#D6336C',
     route: '/mini/health',
@@ -117,7 +117,7 @@ export const MINI_APPS: MiniApp[] = [
     id: 'cycle',
     name: 'Periods & best days',
     description:
-      'Track her cycle, or your own: periods, the fertile window and the best days — to try for a baby or to take extra care. Worked out from research, with friendly reminders.',
+      'Track your cycle or your partner\'s: periods, the fertile window and the best days — to try for a baby or to take extra care. Worked out from research, with friendly reminders.',
     icon: 'flower-outline',
     /*
      * Fuchsia: soft and warm, and the one hue no other add-on uses — Health's

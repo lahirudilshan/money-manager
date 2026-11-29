@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   encodeAcceptance,
+  hasEverAccepted,
   isCurrentAcceptance,
   readAcceptance,
   TERMS,
@@ -17,6 +18,14 @@ describe('terms acceptance', () => {
     const at = new Date();
     expect(isCurrentAcceptance(encodeAcceptance(TERMS_VERSION, at))).toBe(true);
     expect(isCurrentAcceptance(encodeAcceptance(TERMS_VERSION - 1, at))).toBe(false);
+  });
+
+  it('asks only once: an older version still counts as agreed', () => {
+    const at = new Date();
+    expect(hasEverAccepted(encodeAcceptance(TERMS_VERSION - 1, at))).toBe(true);
+    expect(hasEverAccepted(encodeAcceptance(TERMS_VERSION, at))).toBe(true);
+    expect(hasEverAccepted(undefined)).toBe(false);
+    expect(hasEverAccepted('garbage')).toBe(false);
   });
 
   it('treats missing or broken values as not agreed', () => {

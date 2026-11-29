@@ -19,6 +19,7 @@ import { MAX_INLINE_BYTES } from '~/features/health/logic/gemini';
 import { shrinkPhoto } from '~/features/health/services/analyseReports';
 import { hasAiConsent, isAiEnabled } from '~/features/health/services/aiSettings';
 import { generateAnalysisJson, isAiAvailable } from '~/features/health/services/firebaseAi';
+import { userGeminiKey } from '~/features/health/services/userGemini';
 import { resolveImageUri } from '~/shared/lib/imageCache';
 import { parseImageRef } from '~/shared/lib/imageRef';
 import { withLiveWork } from '~/shared/lib/liveWork';
@@ -64,6 +65,19 @@ export function aiFillBlocked(): string | null {
   return null;
 }
 
+/**
+ * The same, after the keychain has been read.
+ *
+ * Whether AI is set up depends on the user's own Gemini key, and the keychain
+ * is read asynchronously. Asked before that read, `aiFillBlocked` answered
+ * "not set up" on every app start until something else happened to read it —
+ * which is why turning AI off and on again in Settings seemed to fix it.
+ */
+export async function aiReady(): Promise<string | null> {
+  await userGeminiKey();
+  return aiFillBlocked();
+}
+
 export interface AiFillRequest<S extends FormSpec> {
   /** The fields wanted, each with what to look for. */
   form: S;
@@ -85,14 +99,15 @@ export interface AiFillRequest<S extends FormSpec> {
 export async function aiFill<S extends FormSpec>(
   request: AiFillRequest<S>,
 ): Promise<{ ok: true; values: FormValues<S> } | { ok: false; error: string }> {
-  if (aiFillBlocked()) return { ok: false, error: aiFillBlocked()! };
+  const blocked = await aiReady();
+  if (blocked) return { ok: false, error: blocked };
   return live(request.live, () => readFile(request));
 }
 
 async function readFile<S extends FormSpec>(
   request: AiFillRequest<S>,
 ): Promise<{ ok: true; values: FormValues<S> } | { ok: false; error: string }> {
-  const blocked = aiFillBlocked();
+  const blocked = await aiReady();
   if (blocked) return { ok: false, error: blocked };
 
   const path = resolveImageUri(request.fileUri) ?? parseImageRef(request.fileUri).localUri ?? request.fileUri;
@@ -141,7 +156,7 @@ export async function aiAnswerForm<S extends FormSpec>(request: {
   onLog?: (line: string) => void;
   live?: AiLive;
 }): Promise<{ ok: true; values: FormValues<S> } | { ok: false; error: string }> {
-  const blocked = aiFillBlocked();
+  const blocked = await aiReady();
   if (blocked) return { ok: false, error: blocked };
   return live(request.live, async () => {
     const result = await generateAnalysisJson({

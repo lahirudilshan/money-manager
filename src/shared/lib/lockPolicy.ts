@@ -134,3 +134,119 @@ export function unlockMethod(canScan: boolean, pinStored: boolean): UnlockMethod
   if (canScan) return 'biometric';
   return pinStored ? 'pin' : 'unsatisfiable';
 }
+
+/*
+ * ─── What the lock covers ────────────────────────────────────────────────────
+ *
+ * The user picks how much of the app the lock guards:
+ *
+ *   - `all`     — the whole app, asked for on launch (the original behaviour);
+ *   - `private` — only the areas holding the most personal records (health,
+ *                 periods, documents), so the money board opens freely;
+ *   - `custom`  — exactly the areas the user ticks.
+ *
+ * One unlock opens every locked area for the session; the same idle rules above
+ * decide when it closes again.
+ */
+
+/** How much of the app the lock guards. */
+export type LockScope = 'all' | 'private' | 'custom';
+
+/** A part of the app a lock can be put on. Mini-app ids double as areas. */
+export type LockArea =
+  | 'money'
+  | 'settings'
+  | 'fuel'
+  | 'buddyloans'
+  | 'trackers'
+  | 'documents'
+  | 'links'
+  | 'trips'
+  | 'health'
+  | 'cycle';
+
+export const LOCK_AREAS: readonly LockArea[] = [
+  'money',
+  'settings',
+  'health',
+  'cycle',
+  'documents',
+  'buddyloans',
+  'fuel',
+  'trackers',
+  'links',
+  'trips',
+];
+
+/** What the `private` preset locks: medical, cycle and personal files. */
+export const PRIVATE_AREAS: readonly LockArea[] = ['health', 'cycle', 'documents'];
+
+export function parseLockScope(raw: string | null | undefined): LockScope {
+  return raw === 'private' || raw === 'custom' ? raw : 'all';
+}
+
+/** Stored as a comma list; unknown ids (a removed add-on) are dropped. */
+export function parseLockAreas(raw: string | null | undefined): LockArea[] {
+  if (!raw) return [];
+  const known = new Set<string>(LOCK_AREAS);
+  return [...new Set(raw.split(',').map((s) => s.trim()))].filter((s): s is LockArea =>
+    known.has(s),
+  );
+}
+
+export function serializeLockAreas(areas: readonly LockArea[]): string {
+  return LOCK_AREAS.filter((a) => areas.includes(a)).join(',');
+}
+
+/**
+ * Which area a route belongs to, from its navigator route name
+ * (`mini/health/index`, `settings/backup`, a tab name like `cards`).
+ * Null for routes that are never locked: onboarding, and the tab navigator's
+ * own wrapper (its tabs are judged one by one).
+ */
+export function areaForRoute(routeName: string): LockArea | null {
+  const name = routeName.replace(/^\/+/, '');
+  if (name === '(tabs)' || name.startsWith('onboarding')) return null;
+  const mini = /^mini\/([^/]+)/.exec(name);
+  if (mini) {
+    const id = mini[1];
+    return (LOCK_AREAS as readonly string[]).includes(id) ? (id as LockArea) : 'money';
+  }
+  if (name === 'settings' || name.startsWith('settings/')) return 'settings';
+  // Share-sheet intake lands in the add-on it saves into.
+  if (name.startsWith('save-file')) return 'documents';
+  if (name.startsWith('save-link')) return 'links';
+  return 'money';
+}
+
+/** The full set of areas a scope locks. `all` locks every area. */
+export function lockedAreas(scope: LockScope, custom: readonly LockArea[]): LockArea[] {
+  if (scope === 'all') return [...LOCK_AREAS];
+  if (scope === 'private') return [...PRIVATE_AREAS];
+  return LOCK_AREAS.filter((a) => custom.includes(a));
+}
+
+/** Whether a route's area sits behind the lock. */
+export function isAreaLocked(
+  scope: LockScope,
+  custom: readonly LockArea[],
+  area: LockArea | null,
+): boolean {
+  if (area === null) return false;
+  return lockedAreas(scope, custom).includes(area);
+}
+
+/**
+ * Whether moving from one lock setting to another takes protection away from
+ * any area — the change that must be confirmed with Face ID / the PIN first,
+ * exactly like turning the lock off. Adding protection never needs it.
+ */
+export function weakensLock(
+  from: { scope: LockScope; areas: readonly LockArea[] },
+  to: { scope: LockScope; areas: readonly LockArea[] },
+): boolean {
+  // Leaving `all` drops the launch lock itself, even if every area stays ticked.
+  if (from.scope === 'all' && to.scope !== 'all') return true;
+  const next = new Set(lockedAreas(to.scope, to.areas));
+  return lockedAreas(from.scope, from.areas).some((a) => !next.has(a));
+}

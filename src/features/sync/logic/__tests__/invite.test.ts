@@ -52,8 +52,7 @@ describe('findSharedFolderRequest', () => {
     const url = decodeURIComponent(findSharedFolderRequest('tok').url);
     expect(url).toContain('sharedWithMe=true');
     expect(url).toContain("name='Dayly'");
-    // A folder shared before the rename is still found.
-    expect(url).toContain("name='money-manager'");
+    expect(url).not.toContain('money-manager');
     expect(url).toContain('trashed=false');
   });
 });

@@ -2,7 +2,7 @@
  * The inbox file itself: create, read, rewrite, delete.
  *
  * Lives in the app's Documents folder, which iOS exposes in the Files app under
- * "On My iPhone > money-manager" once `UIFileSharingEnabled` and
+ * "On My iPhone > Dayly" once `UIFileSharingEnabled` and
  * `LSSupportsOpeningDocumentsInPlace` are set (see app.json). Both are needed:
  * the first makes the folder visible, and WITHOUT the second Shortcuts writes to
  * a sandboxed copy it can append to forever while the app sees nothing.
@@ -55,7 +55,6 @@ function inboxFile(): File {
  * an earlier build. Nothing else may reference these.
  */
 const LEGACY_INBOX_LOCATIONS: [folder: string | null, filename: string][] = [
-  ['money-manager', 'sms-inbox.txt'],
   ['files', 'sms-inbox.txt'],
   // Same folder as today, but the pre-"temp-" name.
   [null, 'sms-inbox.txt'],

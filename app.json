@@ -4,8 +4,7 @@
     "slug": "dayly",
     "version": "1.0.0",
     "scheme": [
-      "dayly",
-      "moneymanager"
+      "dayly"
     ],
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -27,7 +26,7 @@
         "LSSupportsOpeningDocumentsInPlace": true,
         "CFBundleURLTypes": [
           {
-            "CFBundleURLSchemes": ["dayly", "moneymanager"]
+            "CFBundleURLSchemes": ["dayly"]
           },
           {
             "CFBundleURLSchemes": [
@@ -54,7 +53,12 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-sqlite",
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
+      ],
       "expo-router",
       "expo-status-bar",
       "expo-font",

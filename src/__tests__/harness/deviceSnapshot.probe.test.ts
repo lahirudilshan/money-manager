@@ -43,6 +43,9 @@ describe.skipIf(!process.env.MM_TEST_DB)('device snapshot', () => {
           out: v.flow.outMinor / 100,
           close: v.flow.closingMinor / 100,
           toPay: v.committedMinor / 100,
+          foreignLeg: v.foreignLeg
+            ? { currency: v.foreignLeg.currency, balance: v.foreignLeg.balanceMinor / 100, estimated: v.foreignLeg.estimated, movements: v.foreignLeg.flow.movements.map((m) => [m.kind, m.label, m.amountMinor / 100]) }
+            : null,
         })),
       });
     }

@@ -9,7 +9,7 @@ import { parseInbox, planDrain } from '../smsInbox';
  * a record boundary is only ever a run of dashes, the header and the first
  * message land in the SAME record:
  *
- *   # money-manager SMS inbox — TEMPORARY HANDOFF FILE
+ *   # Dayly SMS inbox — TEMPORARY HANDOFF FILE
  *   # ...
  *   # End each message with three dash characters (a new line is optional).
  *   LKR 1,038.30 debited from AC 6796---
@@ -28,7 +28,7 @@ import { parseInbox, planDrain } from '../smsInbox';
 
 /** Byte-identical to `SEED_HEADER` in services/smsInboxFile.ts. */
 const SEED_HEADER = [
-  '# money-manager SMS inbox — TEMPORARY HANDOFF FILE',
+  '# Dayly SMS inbox — TEMPORARY HANDOFF FILE',
   '#',
   '# Your Shortcuts automation appends bank messages here. The app moves',
   '# each one into its database and clears them from this file, so seeing',

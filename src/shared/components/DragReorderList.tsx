@@ -1,4 +1,3 @@
-import * as Haptics from 'expo-haptics';
 import React, { useCallback, useMemo, useState } from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -12,7 +11,6 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { dropIndexByRest, moveItem, rowDisplacement } from '~/shared/lib/reorder';
-import { useAppStore } from '~/store/useAppStore';
 
 /**
  * Long-press-then-drag reorder for rows of DIFFERENT heights.
@@ -187,10 +185,6 @@ export function DragReorderList<T extends { id: string }>({
     [renderedIds, onReorder, resetDrag, onDragActiveChange],
   );
 
-  const tick = useCallback(() => {
-    if (useAppStore.getState().hapticsEnabled) Haptics.selectionAsync().catch(() => {});
-  }, []);
-
   return (
     <View style={{ gap }}>
       {ordered.map((item, index) => (
@@ -213,7 +207,6 @@ export function DragReorderList<T extends { id: string }>({
             onDragActiveChange?.(true);
           }}
           onCommit={commit}
-          onTick={tick}
         >
           {renderItem(item, index, draggingId === item.id)}
         </DragRow>
@@ -238,7 +231,6 @@ function DragRow({
   onMeasure,
   onStart,
   onCommit,
-  onTick,
 }: {
   rowId: string;
   index: number;
@@ -256,7 +248,6 @@ function DragRow({
   onMeasure: (id: string, height: number) => void;
   onStart: () => void;
   onCommit: (from: number, to: number) => void;
-  onTick: () => void;
 }) {
   /**
    * The dragged row's offset from its CURRENT layout slot. 0 on every other row.
@@ -314,7 +305,6 @@ function DragRow({
       grabTop.value = running;
 
       runOnJS(onStart)();
-      runOnJS(onTick)();
     })
     .onUpdate((event) => {
       /*
@@ -383,7 +373,6 @@ function DragRow({
       const target = dropIndexByRest(index, travel, tops, slots);
       if (target !== toIndex.value) {
         toIndex.value = target;
-        runOnJS(onTick)();
       }
     })
     .onEnd(() => {

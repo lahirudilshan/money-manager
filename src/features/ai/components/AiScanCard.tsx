@@ -16,7 +16,7 @@ import { resolveImageUri } from '~/shared/lib/imageCache';
 import { isPdfAttachment } from '~/shared/lib/imageRef';
 import { useDocumentViewer } from '~/shared/components/DocumentViewer';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { aiFillBlocked } from '~/features/ai/services/aiFill';
+import { useAiBlocked } from '~/features/ai/components/useAiBlocked';
 
 export type ReadOutcome = { ok: true; note?: string } | { ok: false; error: string };
 
@@ -59,7 +59,7 @@ export function AiScanCard({
   deleteOnReplace?: boolean;
 }) {
   const { colors, space } = useTheme();
-  const blocked = aiFillBlocked();
+  const blocked = useAiBlocked();
   const [reading, setReading] = useState(false);
   const [outcome, setOutcome] = useState<ReadOutcome | null>(null);
   const token = useRef(0);

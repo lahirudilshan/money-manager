@@ -23,7 +23,7 @@ import { parseInbox, planDrain, RECORD_SEPARATOR } from '../smsInbox';
 
 /** Byte-identical to `SEED_HEADER` in services/smsInboxFile.ts. */
 const SEED_HEADER = [
-  '# money-manager SMS inbox — TEMPORARY HANDOFF FILE',
+  '# Dayly SMS inbox — TEMPORARY HANDOFF FILE',
   '#',
   '# Your Shortcuts automation appends bank messages here. The app moves',
   '# each one into its database and clears them from this file, so seeing',

@@ -239,7 +239,7 @@ export function AccountPickerSheet({
   }
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} title="Choose account">
+    <BottomSheet bare visible={visible} onClose={onClose} title="Choose account">
       <ScrollView contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: space.md }}>
         {allowNone ? row(null, 'No account', 'Not funded from anywhere', null) : null}
         {cards.map((card) => {

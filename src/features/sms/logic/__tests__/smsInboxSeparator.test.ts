@@ -148,7 +148,7 @@ describe('two SMS separated by ---', () => {
    */
   it('does not split the header the drain writes back', () => {
     const header = [
-      '# money-manager SMS inbox — TEMPORARY HANDOFF FILE',
+      '# Dayly SMS inbox — TEMPORARY HANDOFF FILE',
       '#',
       '# End each message with three dash characters (a new line is optional).',
       '',
@@ -168,7 +168,7 @@ describe('two SMS separated by ---', () => {
    * parser and never inflates that count.
    */
   it('removes the seed header entirely rather than emitting a dead record', () => {
-    const withHeader = `# money-manager SMS inbox\n#\n# Separate messages with three dashes.\n---\n${WATER}\n---\n${ELECTRICITY}`;
+    const withHeader = `# Dayly SMS inbox\n#\n# Separate messages with three dashes.\n---\n${WATER}\n---\n${ELECTRICITY}`;
     const records = planDrain(withHeader, 99).messages;
 
     expect(records).toHaveLength(2);
@@ -181,7 +181,7 @@ describe('two SMS separated by ---', () => {
    * separator in between.
    */
   it('recovers the first message when it is glued to the header', () => {
-    const withHeader = `# money-manager SMS inbox\n#\n# End each message with three dash characters.\n${WATER}\n---\n${ELECTRICITY}`;
+    const withHeader = `# Dayly SMS inbox\n#\n# End each message with three dash characters.\n${WATER}\n---\n${ELECTRICITY}`;
     const records = planDrain(withHeader, 99).messages;
 
     expect(records).toHaveLength(2);

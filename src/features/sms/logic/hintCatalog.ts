@@ -26,6 +26,7 @@ import {
 } from '~/shared/data/categoryCatalog';
 import { type CategoryHint } from './smsCategoryHints';
 import { lineMatchesCategory } from './merchantSignals';
+import { isInterestCredit, isInterestLine } from './smsReconcile';
 
 /**
  * Which catalog line each hint proposes, as `[categoryId, subcategoryId]`.
@@ -61,6 +62,8 @@ const HINT_TARGET: Record<string, readonly [string, string]> = {
   income: ['income', 'salary'],
   // Interest is income, but it is not the salary — see `proposalKeyFor`.
   interest: ['income', 'interest'],
+  // A transfer that ARRIVED is income-side, never the outgoing Cash line.
+  transfer_in: ['income', 'transfers-in'],
   bank_charge: ['bank-fees', 'bank-charges'],
 
   /*
@@ -159,6 +162,11 @@ export function findLineForHint(
   const byName = live.find((line) => normalise(line.name) === wanted);
   if (byName) return byName;
 
+  // Interest has a home only on an interest line — "Salary" under an
+  // "Income" group is not one, however the group is named.
+  if (hint === 'interest') return live.find((line) => isInterestLine(line.name)) ?? null;
+  if (hint === 'transfer_in') return live.find((line) => /\btransfers?\b/i.test(line.name)) ?? null;
+
   // Keyword match over the line plus its group name, mirroring how the
   // reconciler decides a bill "belongs to" a hint.
   const groupName = new Map(groups.map((group) => [group.id, group.name]));
@@ -236,10 +244,11 @@ export function findGroupForProposal(
 export function proposalKeyFor(draft: {
   hint: CategoryHint | null;
   guesses?: readonly { category: string }[];
-  parsed: { direction: string; merchant: string };
+  parsed: { direction: string; merchant: string; raw?: string };
 }): string | null {
-  if (draft.parsed.direction === 'credit' && /\binterest\b|\bInt\.?\s*Pd\b/i.test(draft.parsed.merchant)) {
+  if (isInterestCredit({ ...draft.parsed, raw: draft.parsed.raw ?? '' } as Parameters<typeof isInterestCredit>[0])) {
     return 'interest';
   }
+  if (draft.parsed.direction === 'credit' && draft.hint === 'transfer') return 'transfer_in';
   return draft.hint ?? draft.guesses?.[0]?.category ?? null;
 }

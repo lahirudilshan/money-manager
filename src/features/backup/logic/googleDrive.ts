@@ -30,9 +30,7 @@ import {
   createFolderRequest,
   findFolderRequest,
   findSharedFolderRequest,
-  LEGACY_FOLDER_NAME,
   pickFolder,
-  renameFolderRequest,
   listPermissionsRequest,
   parsePermissions,
   revokePermissionRequest,
@@ -55,9 +53,10 @@ import {
   type DriveFile,
   type DriveRequest,
 } from '~/features/backup/logic/driveSync';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
+import { cachedKeyFor, currentBackupKey } from '~/features/backup/logic/backupKey';
+import { openBinary, readBinaryHeader, sealBinary } from '~/features/backup/logic/backupEnvelope';
 import { cachedPathFor, ensureCacheDir } from '~/shared/lib/imageCache';
-import { mimeTypeFor } from '~/shared/lib/fileKinds';
 
 type WebBrowser = typeof import('expo-web-browser');
 type SecureStore = typeof import('expo-secure-store');
@@ -456,12 +455,7 @@ async function folderId(token: string): Promise<string | null> {
    * person who set the app up first has their own backups here.
    */
   const own = pickFolder(await send(findFolderRequest(token)));
-  if (own) {
-    // Carry an old "money-manager" folder over to the new name. Best effort:
-    // a failed rename changes nothing, and the next call tries again.
-    if (own.name === LEGACY_FOLDER_NAME) await send(renameFolderRequest(token, own.id));
-    return own.id;
-  }
+  if (own) return own.id;
 
   /*
    * Then one shared WITH this account — the invited phone.
@@ -859,19 +853,38 @@ export async function uploadAttachment(
   const folder = await folderPathId(token, folders);
   if (!folder) return { ok: false, error: `Could not open the ${folders.join('/')} folder in Drive.` };
 
+  /*
+   * Encrypted before upload, like every other byte that goes to Drive: a
+   * document scan or lab report is as sensitive as the database. Without a
+   * backup password nothing is uploaded — it stays pending until one is set.
+   */
+  const key = currentBackupKey();
+  if (!key) return { ok: false, error: 'Set a backup password to upload attachments.', code: 'NO_BACKUP_PASSWORD' };
+
   let bytes: Blob;
+  let sealedFile: File | null = null;
   try {
-    const file = await fetch(localUri);
-    if (!file.ok) return { ok: false, error: 'Photo file is missing.', code: 'FILE_MISSING' };
-    bytes = await file.blob();
+    const source = new File(localUri);
+    if (!source.exists) return { ok: false, error: 'Photo file is missing.', code: 'FILE_MISSING' };
+    const sealed = sealBinary(await source.bytes(), key);
+    // Through a temp file so the upload keeps the proven Blob path.
+    ensureCacheDir();
+    sealedFile = new File(Paths.cache, `upload-${Date.now()}-${Math.random().toString(36).slice(2)}.enc`);
+    sealedFile.create();
+    sealedFile.write(sealed);
+    bytes = await (await fetch(sealedFile.uri)).blob();
   } catch {
     // The row still points at it, but the file is gone — a retry cannot help.
+    try {
+      sealedFile?.delete();
+    } catch {
+      // Temp file already gone.
+    }
     return { ok: false, error: 'Photo file could not be read.', code: 'FILE_MISSING' };
   }
 
-  // From the extension first: a local file's blob type is often empty or
-  // generic, and Drive would then store a PDF as an unopenable binary.
-  const contentType = mimeTypeFor(filename) ?? (bytes.type || 'image/jpeg');
+  // Ciphertext: Drive must not try to preview it as an image or PDF.
+  const contentType = 'application/octet-stream';
 
   try {
     const start = startImageUploadRequest(token, filename, folder, contentType);
@@ -906,6 +919,12 @@ export async function uploadAttachment(
     return id ? { ok: true, id } : { ok: false, error: 'Drive returned no file id.' };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'Upload failed.' };
+  } finally {
+    try {
+      sealedFile?.delete();
+    } catch {
+      // Temp file already gone.
+    }
   }
 }
 
@@ -932,9 +951,18 @@ export async function downloadAttachment(
     if (!response.ok) return null;
 
     ensureCacheDir();
-    const buffer = await response.arrayBuffer();
+    let data: Uint8Array = new Uint8Array(await response.arrayBuffer());
+    const encrypted = readBinaryHeader(data);
+    if (encrypted) {
+      // No key yet (password not entered on this phone): try again later.
+      const key = cachedKeyFor(encrypted.header);
+      const opened = key ? openBinary(data, key) : null;
+      if (!opened) return null;
+      data = opened;
+    }
+    const buffer = data;
     // "%PDF" — the bytes, not a guess from the name, decide the extension.
-    const head = new Uint8Array(buffer.slice(0, 4));
+    const head = buffer.subarray(0, 4);
     const isPdf = head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46;
     const destination = cachedPathFor(driveId, isPdf ? 'pdf' : extension || 'jpg');
     const file = new File(destination);

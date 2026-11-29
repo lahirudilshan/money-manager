@@ -5,22 +5,29 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BottomSheet, Button, Divider, Glyph, Label, ListRow, Row, Section, Surface, Text } from '~/shared/components/ui';
+import { BottomSheet, Button, Divider, Glyph, GradientButton, Label, ListRow, Row, Section, Surface, Text } from '~/shared/components/ui';
 import { MINI_APPS, parseEnabled } from '~/shared/lib/miniApps';
+import { AddOnsSheet } from '~/features/addons/components/AddOnsSheet';
 import { useTabBarClearance } from '~/shared/components/TabBar';
-import { syncCategoryReminders, unavailableReason } from '~/shared/lib/notifications';
 import { PinPad } from '~/shared/components/PinPad';
 import { SMART_DETECT_NAME } from '~/features/sms/components/SmartDetectBadge';
 import { canUse, inheritedPerks, planById, PLANS, type Perk } from '~/features/budget/logic/plans';
-import { clearPin, setPin } from '~/shared/lib/appPin';
+import { clearPin, hasPin, setPin, verifyPin } from '~/shared/lib/appPin';
+import { lockAreaName } from '~/shared/components/AppLockGate';
+import {
+  LOCK_AREAS,
+  lockedAreas,
+  PRIVATE_AREAS,
+  weakensLock,
+  type LockArea,
+  type LockScope,
+} from '~/shared/lib/lockPolicy';
 import {
   canUseBiometrics,
   confirmWithBiometrics,
   describeBiometric,
 } from '~/shared/lib/biometrics';
 import {
-  selectBoardTotals,
-  selectCategoryViews,
   useAppStore,
 } from '../../src/store/useAppStore';
 import { settingsRepo, SETTINGS_KEYS } from '../../src/db/repositories';
@@ -28,6 +35,8 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 import { CURRENCIES } from '~/features/rates/logic/currencies';
 import { ClearDataSheet } from '~/features/backup/components/ClearDataSheet';
 import { aiUsageToday, isAiEnabled } from '~/features/health/services/aiSettings';
+import { ClearTextButton, Field } from '~/shared/components/forms';
+import { exportDatabaseWithPassphrase } from '~/db/devExport';
 
 
 
@@ -64,12 +73,13 @@ export default function SettingsScreen() {
   const state = useAppStore();
   const enabled = parseEnabled(state.miniApps);
 
-  const views = useMemo(() => selectCategoryViews(state), [state]);
-  const totals = useMemo(() => selectBoardTotals(state), [state]);
 
   const [clearOpen, setClearOpen] = useState(false);
+  // Seven taps on the version line reveal the Developer section (this session only).
+  const [versionTaps, setVersionTaps] = useState(0);
+  const developerMode = versionTaps >= 7;
+  const [devExportOpen, setDevExportOpen] = useState(false);
   const [rateText, setRateText] = useState(String(state.usdRate));
-  const [syncing, setSyncing] = useState(false);
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [currencyQuery, setCurrencyQuery] = useState('');
 
@@ -99,21 +109,6 @@ export default function SettingsScreen() {
   const [biometricLabel, setBiometricLabel] = useState('');
   /** Whether the device can actually authenticate — gates the biometric row. */
   const [biometricsAvailable, setBiometricsAvailable] = useState(false);
-  /**
-   * The switch position while a biometric scan is in flight, or null when
-   * nothing is pending.
-   *
-   * The row is otherwise bound to store state, which only flips *after* the
-   * scan succeeds — so the switch sat visibly off for the second or two the
-   * Face ID sheet was up, as though the tap had not registered. Holding an
-   * optimistic value here moves it the instant it is tapped, and clearing it on
-   * failure lets the store's real value snap it back.
-   *
-   * Doubles as the in-flight guard: non-null means a prompt is already up, so
-   * the row is disabled and a second tap cannot stack another behind it.
-   */
-  const [pendingLock, setPendingLock] = useState<boolean | null>(null);
-
   // Name the enrolled biometric so the row says what will actually be asked
   // for, rather than listing every possibility on every device.
   useEffect(() => {
@@ -126,138 +121,123 @@ export default function SettingsScreen() {
   }, []);
   const [themeOpen, setThemeOpen] = useState(false);
   const [addOnsOpen, setAddOnsOpen] = useState(false);
-  const [addOnQuery, setAddOnQuery] = useState('');
+
+
+
 
   /**
-   * Add-ons matching the search, in registry order.
-   *
-   * Matches name AND description, so the words a feature is known by find it:
-   * "gas" and "cylinder" only appear in the Usage tracker's description, and a
-   * name-only filter would report no matches for either.
-   *
-   * Order is never re-ranked by relevance — with four items the list is read
-   * whole, and a set that reshuffles as you type is harder to use than one that
-   * simply shortens.
+   * A PIN check waiting on the verify sheet — set by `confirmIdentity` on a
+   * device with no biometric, resolved by the sheet.
    */
-  const visibleAddOns = useMemo(() => {
-    const q = addOnQuery.trim().toLowerCase();
-    if (!q) return MINI_APPS;
-    return MINI_APPS.filter(
-      (app) =>
-        app.name.toLowerCase().includes(q) || app.description.toLowerCase().includes(q),
+  const [pinVerify, setPinVerify] = useState<{ resolve: (ok: boolean) => void } | null>(null);
+  /** The one App lock sheet: off, whole app, private areas or custom. */
+  const [lockOpen, setLockOpen] = useState(false);
+  /** A choice waiting on PIN setup (no-biometric devices) before it applies. */
+  const pendingChoice = React.useRef<{ scope: LockScope; areas: LockArea[] } | null>(null);
+
+  /**
+   * Prove the person holding the phone is its owner before the lock is
+   * weakened: Face ID / Touch ID (falling back to the device passcode, as the
+   * unlock screen does), or the app PIN on a device without a biometric.
+   */
+  async function confirmIdentity(reason: string): Promise<boolean> {
+    if (biometricsAvailable) return confirmWithBiometrics(reason);
+    if (!(await hasPin())) return true; // Nothing to check against — see unlockMethod.
+    return new Promise<boolean>((resolve) =>
+      // After the App lock sheet has finished dismissing — iOS will not present
+      // a second modal while one is still animating away.
+      setTimeout(() => setPinVerify({ resolve }), 450),
     );
-  }, [addOnQuery]);
-
-
-
-
-  async function handleSyncReminders() {
-    const blocked = unavailableReason();
-    if (blocked) {
-      Alert.alert('Reminders unavailable', blocked);
-      return;
-    }
-
-    setSyncing(true);
-    try {
-      const reminders = views
-        .filter((view) => !view.summary.isFullyFunded)
-        .map((view) => ({
-          categoryId: view.category.id,
-          categoryName: view.category.name,
-          shortfallMinor: view.summary.shortfallMinor,
-          dueDay: view.category.dueDay,
-        }));
-
-      const count = await syncCategoryReminders(reminders);
-      Alert.alert(
-        count > 0 ? 'Reminders set' : 'Nothing to remind',
-        count > 0
-          ? `Scheduled ${count} reminder${count === 1 ? '' : 's'} a couple of days before each due date.`
-          : unavailableReason() ?? 'Everything is funded, so there is nothing to remind you about.',
-      );
-    } finally {
-      setSyncing(false);
-    }
   }
 
-
-
   /**
-   * Turn App Lock on or off.
+   * Apply a choice from the App lock sheet. One place for all four moves:
    *
-   * Enabling it on a biometric device **proves the biometric works first**.
-   * `canUseBiometrics()` only reports what is enrolled — it does not show that a
-   * scan of *this* user will actually succeed. Trusting it meant the switch
-   * could turn on for someone whose Face ID never passes, and the next launch
-   * would lock them out of their own data with no PIN to fall back on and the
-   * switch to undo it sitting behind that same screen. So the prompt runs here,
-   * where failing it costs nothing, rather than at the lock screen where it
-   * costs everything.
-   *
-   * A device WITHOUT a biometric routes through PIN setup instead, for the same
-   * reason: there must be a proven way in before the door is locked.
-   *
-   * Turning it off is never gated: someone who has already unlocked the app to
-   * reach this screen has cleared the bar the lock sets. Any stored PIN goes
-   * with it rather than being left behind in the keystore.
+   * - **Off** asks for Face ID / the PIN first. With a private or custom scope
+   *   the Settings tab may be open to anyone holding the phone, so switching
+   *   the lock off must not be one tap away. Any stored PIN goes with it.
+   * - **Turning on** proves the biometric works first (`biometricOnly`: the
+   *   device passcode is not proof the scan works, and the scan is what the
+   *   lock will ask for) — or, with no biometric, sets a PIN. There must be a
+   *   proven way in before the door is locked.
+   * - **Changing scope** re-asks only when it takes protection away.
    */
-  async function toggleAppLock(next: boolean) {
-    if (!next) {
+  async function applyLockChoice(choice: 'off' | LockScope, areas: LockArea[]) {
+    setLockOpen(false);
+    const name = biometricLabel || 'it is you';
+
+    if (choice === 'off') {
+      if (!state.appLockEnabled) return;
+      if (!(await confirmIdentity(`Confirm ${name} to turn off App lock`))) return;
       state.setAppLockEnabled(false);
       await clearPin();
       return;
     }
 
-    if (biometricsAvailable) {
-      // Move the switch NOW, before the sheet appears: the tap should look like
-      // it landed even though the decision is still a second or two away.
-      setPendingLock(true);
-      try {
-        // `biometricOnly` — the device passcode is not proof the *biometric*
-        // works, and the biometric is what the lock screen will ask for.
-        const ok = await confirmWithBiometrics(
-          `Confirm ${biometricLabel || 'your biometrics'} to turn on App Lock`,
-          { biometricOnly: true },
-        );
-
-        if (!ok) {
-          Alert.alert(
-            'App lock not enabled',
-            `${biometricLabel || 'Biometric'} could not be confirmed, so the lock was left off. Without a working scan you would have no way back into the app.`,
-          );
-          return;
-        }
-
-        state.setAppLockEnabled(true);
-      } finally {
-        // Cleared either way. On success the store now says `true` so the
-        // switch holds its position; on failure there is nothing behind the
-        // optimistic value and it snaps back to off.
-        setPendingLock(null);
+    if (!state.appLockEnabled) {
+      if (!biometricsAvailable) {
+        pendingChoice.current = { scope: choice, areas };
+        setTimeout(() => setPinSetup('enable'), 450);
+        return;
       }
+      const ok = await confirmWithBiometrics(
+        `Confirm ${biometricLabel || 'your biometrics'} to turn on App lock`,
+        { biometricOnly: true },
+      );
+      if (!ok) {
+        Alert.alert(
+          'App lock not enabled',
+          `${biometricLabel || 'Biometric'} could not be confirmed, so the lock was left off. Without a working scan you would have no way back into the app.`,
+        );
+        return;
+      }
+      state.setAppLockScope(choice, areas);
+      state.setAppLockEnabled(true);
       return;
     }
 
-    setPinSetup('enable');
+    const current = { scope: state.appLockScope, areas: state.appLockAreas };
+    if (weakensLock(current, { scope: choice, areas })) {
+      if (!(await confirmIdentity(`Confirm ${name} to change App lock`))) return;
+    }
+    state.setAppLockScope(choice, areas);
   }
 
   /** Called by the PIN sheet once a PIN is confirmed and stored. */
   function onPinStored(purpose: PinPurpose) {
-    if (purpose === 'enable') state.setAppLockEnabled(true);
     setPinSetup(null);
+    if (purpose === 'enable') {
+      const choice = pendingChoice.current ?? { scope: 'all' as LockScope, areas: [] };
+      pendingChoice.current = null;
+      state.setAppLockScope(choice.scope, choice.areas);
+      state.setAppLockEnabled(true);
+    }
   }
 
   /**
-   * What the App Lock row says once the lock is on.
-   *
-   * Written from the *user's* side — "You'll need…" — not the app's. "Ask for
-   * Face ID to open the app" describes what the software does, which reads like
-   * a spec; the user only wants to know what will be required of them.
+   * What the App lock row says. Written from the *user's* side — "You'll
+   * need…" — not the app's.
    */
-  const unlockMethodSummary = biometricsAvailable
-    ? `You'll need ${biometricLabel || 'biometrics'} to open the app`
-    : "You'll need your PIN to open the app";
+  const lockTarget =
+    state.appLockScope === 'all'
+      ? 'the app'
+      : (() => {
+          const names = lockedAreas(state.appLockScope, state.appLockAreas).map(lockAreaName);
+          if (names.length === 0) return 'nothing yet';
+          return names.length <= 2 ? names.join(' and ') : `${names.length} areas`;
+        })();
+  const lockSubtitle = !state.appLockEnabled
+    ? 'Ask for your face or PIN before opening'
+    : biometricsAvailable
+      ? `You'll need ${biometricLabel || 'biometrics'} to open ${lockTarget}`
+      : `You'll need your PIN to open ${lockTarget}`;
+  const lockValue = !state.appLockEnabled
+    ? 'Off'
+    : state.appLockScope === 'all'
+      ? 'Whole app'
+      : state.appLockScope === 'private'
+        ? 'Private'
+        : 'Custom';
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
@@ -297,33 +277,6 @@ export default function SettingsScreen() {
         showsVerticalScrollIndicator={false}
       >
 
-        {/* Your money — what the app manages. */}
-        <Section title="YOUR MONEY">
-          <SettingRow
-            icon="wallet-outline"
-            color={colors.accent}
-            title="Accounts"
-            subtitle={`${state.cards.length} account${state.cards.length === 1 ? '' : 's'}`}
-            onPress={() => router.push('/(tabs)/cards')}
-          />
-          <Divider />
-          <SettingRow
-            icon="trending-up-outline"
-            color={colors.completed}
-            title="Income"
-            subtitle={`${state.incomes.length} source${state.incomes.length === 1 ? '' : 's'}`}
-            onPress={() => router.push('/(tabs)/income')}
-          />
-          <Divider />
-          <SettingRow
-            icon="pie-chart-outline"
-            color={colors.pending}
-            title="Loans"
-            subtitle={`${state.loans.length} loan${state.loans.length === 1 ? '' : 's'}`}
-            onPress={() => router.push('/(tabs)/loans')}
-          />
-        </Section>
-
         {/* Plan — what the current tier is, and what the other one offers. */}
         <Section title="YOUR PLAN">
           {/*
@@ -344,13 +297,14 @@ export default function SettingsScreen() {
           />
         </Section>
 
-        {/* Automation — the SMS → draft pipeline setup guide. */}
+        {/* AI & automations — SMS → draft setup, the AI switch, and the terms. */}
         {/*
           Bordered in the Smart Detect gradient's start colour — the same blue
           the badge opens with — so the section reads as belonging to the
           feature rather than as generic settings. A single flat colour, not the
-          gradient: a gradient border would need an extra wrapper view on a card
-          whose only job is to hold one row.
+          gradient: a gradient border would need an extra wrapper view. Holds
+          Smart Detect, AI and the terms together — the things that decide what
+          happens to your data.
         */}
         {/*
           `sparkles` rather than a robot or a chip glyph: it is already the mark
@@ -358,7 +312,7 @@ export default function SettingsScreen() {
           the draft card — so reusing it makes the section obviously the same
           feature. A different "AI" icon here would read as a second thing.
         */}
-        <Section title="AUTOMATION" accent={colors.gradientStart} icon="sparkles">
+        <Section title="AI & AUTOMATIONS" accent={colors.gradientStart} icon="sparkles">
           <SettingRow
             icon="chatbox-ellipses-outline"
             color={colors.accent}
@@ -369,6 +323,32 @@ export default function SettingsScreen() {
             subtitle="Turn incoming bank SMS into drafts"
             valueLabel={canUse(state.plan, 'smartDetect') ? undefined : 'Premium'}
             onPress={() => router.push('/settings/sms-automation')}
+          />
+          <Divider />
+          <SettingRow
+            icon="sparkles-outline"
+            // AI's own pink → purple, not the Smart Detect blue above, so the
+            // AI row doesn't read as part of SMS setup.
+            color={colors.aiGradientEnd}
+            gradient={[colors.aiGradientStart, colors.aiGradientEnd]}
+            title="AI features"
+            subtitle={
+              aiEnabled
+                ? aiUsage.unlimited
+                  ? 'On · using your own Google AI'
+                  : `On · ${aiUsage.left} of ${aiUsage.limit} report reads left today`
+                : 'Off · nothing is sent to AI'
+            }
+            valueLabel={aiEnabled ? 'On' : 'Off'}
+            onPress={() => router.push('/settings/ai')}
+          />
+          <Divider />
+          <SettingRow
+            icon="document-text-outline"
+            color={colors.inkSecondary}
+            title="Terms & privacy"
+            subtitle="How Dayly uses your data, in plain words"
+            onPress={() => router.push('/settings/terms')}
           />
 
 
@@ -398,38 +378,13 @@ export default function SettingsScreen() {
           every real preference below the fold. The set only grows, so the list
           moved into its own sheet where the descriptions have room.
         */}
-        {/* AI in one place: the switch, today's use, and the terms. */}
-        <Section title="AI & PRIVACY" accent={colors.gradientStart} icon="sparkles">
-          <SettingRow
-            icon="sparkles-outline"
-            color={colors.accent}
-            gradient={[colors.gradientStart, colors.gradientEnd]}
-            title="AI features"
-            subtitle={
-              aiEnabled
-                ? aiUsage.unlimited
-                  ? 'On · using your own Google AI'
-                  : `On · ${aiUsage.left} of ${aiUsage.limit} report reads left today`
-                : 'Off · nothing is sent to AI'
-            }
-            valueLabel={aiEnabled ? 'On' : 'Off'}
-            onPress={() => router.push('/settings/ai')}
-          />
-          <SettingRow
-            icon="document-text-outline"
-            color={colors.inkSecondary}
-            title="Terms & privacy"
-            subtitle="How Dayly uses your data, in plain words"
-            onPress={() => router.push('/settings/terms')}
-          />
-        </Section>
 
         <Section title="ADD-ON FEATURES">
           <SettingRow
             icon="grid-outline"
             color={colors.accent}
             title="Add-ons"
-            subtitle={`${MINI_APPS.length} extra tools for the dashboard`}
+            subtitle="Tell us what you need — we'll suggest the right tools"
             /* The count IS the state: "5 of 8 on" answers both "did I enable
                that?" and "how many are there?" without opening anything.
                Counted against MINI_APPS so a stale id in settings (a retired
@@ -462,18 +417,9 @@ export default function SettingsScreen() {
             // what that screen already shows, so it was one tap of nothing.
             onPress={() => router.push('/settings/rates')}
           />
-          <Divider />
-          <SettingRow
-            icon="notifications-outline"
-            color={colors.pending}
-            title="Payment reminders"
-            subtitle={`Alert before ${totals.categoryCount} categor${totals.categoryCount === 1 ? 'y' : 'ies'} fall due`}
-            valueLabel={syncing ? 'Syncing…' : 'Sync'}
-            onPress={handleSyncReminders}
-          />
         </Section>
 
-        {/* Appearance & feedback. */}
+        {/* Appearance. */}
         <Section title="APPEARANCE">
           <SettingRow
             icon="contrast-outline"
@@ -485,15 +431,6 @@ export default function SettingsScreen() {
             }
             onPress={() => setThemeOpen(true)}
           />
-          <Divider />
-          <ToggleRow
-            icon="phone-portrait-outline"
-            color={colors.transferred}
-            title="Haptic feedback"
-            subtitle="Vibrate on drag and selection"
-            value={state.hapticsEnabled}
-            onValueChange={state.setHapticsEnabled}
-          />
         </Section>
 
         <Section title="SECURITY">
@@ -504,36 +441,18 @@ export default function SettingsScreen() {
             options screen to hold them. Only a device with no biometric needs
             the app's own PIN, which is why "Change PIN" appears just there.
           */}
-          <ToggleRow
+          {/*
+            ONE row for the whole lock — whether it is on and what it covers
+            live in the same sheet, so there is no switch-plus-settings pair
+            to puzzle over. Amber so it reads apart from Backup's green below.
+          */}
+          <SettingRow
             icon="lock-closed-outline"
-            /*
-             * Amber, so this and Backup & restore below are told apart.
-             *
-             * Both were `completed` green, which made two adjacent rows read as
-             * one group. Backup keeps the green — a saved copy is the safe
-             * state that screen is about — and the lock takes the palette's
-             * warm tone, which already means "needs your attention" elsewhere
-             * in the app and suits a switch that is off by default.
-             */
             color={colors.pending}
             title="App lock"
-            /*
-             * Both states are plain sentences addressed to the user, so flipping
-             * the switch changes one idea rather than swapping between two
-             * differently-shaped fragments.
-             */
-            subtitle={
-              state.appLockEnabled
-                ? unlockMethodSummary
-                : 'Enable App lock security'
-            }
-            value={pendingLock ?? state.appLockEnabled}
-            disabled={pendingLock !== null}
-            // The handler may prompt or open PIN setup, so it is async; the
-            // Switch wants a void callback. The store update it performs
-            // re-renders the row, which is what snaps the switch back if the
-            // scan fails.
-            onValueChange={(next) => void toggleAppLock(next)}
+            subtitle={lockSubtitle}
+            valueLabel={lockValue}
+            onPress={() => setLockOpen(true)}
           />
           {state.appLockEnabled && !biometricsAvailable ? (
             <>
@@ -594,12 +513,30 @@ export default function SettingsScreen() {
           />
         </Section>
 
-        <View style={{ alignItems: 'center', paddingTop: space.md }}>
+        {developerMode ? (
+          <Section
+            title="DEVELOPER"
+            note="Writes a passphrase-locked copy of this database for scripts/pull-device-db.sh. It is deleted after 10 minutes or on the next launch."
+          >
+            <SettingRow
+              icon="laptop-outline"
+              color={colors.accent}
+              title="Export database for Mac"
+              subtitle="Mirror this phone's data into the simulator"
+              onPress={() => setDevExportOpen(true)}
+            />
+          </Section>
+        ) : null}
+
+        <Pressable
+          onPress={() => setVersionTaps((n) => n + 1)}
+          style={{ alignItems: 'center', paddingTop: space.md }}
+        >
           <Text variant="caption" tone="muted">
             {Constants.expoConfig?.name ?? 'Dayly'}
             {Constants.expoConfig?.version ? ` · v${Constants.expoConfig.version}` : ''}
           </Text>
-        </View>
+        </Pressable>
       </ScrollView>
 
       <ClearDataSheet
@@ -613,11 +550,13 @@ export default function SettingsScreen() {
 
       {plansOpen ? <PlansSheet onClose={() => setPlansOpen(false)} /> : null}
 
+      {devExportOpen ? <DevExportSheet onClose={() => setDevExportOpen(false)} /> : null}
+
       {/* PIN setup — only ever reached on a device with no biometric, where
           these digits are the single way in. Full-screen so the keypad has the
           height it needs without scrolling under the thumb. */}
       {pinSetup ? (
-        <BottomSheet
+        <BottomSheet bare
           visible
           fullScreen
           onClose={() => setPinSetup(null)}
@@ -630,12 +569,46 @@ export default function SettingsScreen() {
         </BottomSheet>
       ) : null}
 
+      {lockOpen ? (
+        <LockScopeSheet
+          lockOn={state.appLockEnabled}
+          scope={state.appLockScope}
+          areas={state.appLockAreas}
+          enabledMiniApps={enabled}
+          onClose={() => setLockOpen(false)}
+          onSave={(choice, areas) => void applyLockChoice(choice, areas)}
+        />
+      ) : null}
+
+      {/* PIN check before the lock is weakened (no-biometric devices only). */}
+      {pinVerify ? (
+        <BottomSheet bare
+          visible
+          fullScreen
+          onClose={() => {
+            pinVerify.resolve(false);
+            setPinVerify(null);
+          }}
+          title="Enter your PIN"
+          eyebrow="App lock"
+          icon="keypad-outline"
+          iconColor={colors.accent}
+        >
+          <PinVerifyBody
+            onVerified={() => {
+              pinVerify.resolve(true);
+              setPinVerify(null);
+            }}
+          />
+        </BottomSheet>
+      ) : null}
+
       {/* USD exchange-rate editor — a bottom sheet with a live rate display, a
           one-tap fetch, and a conversion preview. */}
 
       {/* Currency picker — a bottom sheet listing each currency with its symbol,
           flag and full name. */}
-      <BottomSheet
+      <BottomSheet bare
         visible={currencyOpen}
         onClose={() => {
           setCurrencyOpen(false);
@@ -663,6 +636,9 @@ export default function SettingsScreen() {
               autoCapitalize="characters"
               style={{ flex: 1, paddingVertical: 11, fontSize: 15, color: colors.ink }}
             />
+            {currencyQuery.length > 0 ? (
+              <ClearTextButton onPress={() => setCurrencyQuery('')} label="search" style={{ marginRight: -6 }} />
+            ) : null}
           </View>
         </View>
         <ScrollView
@@ -711,191 +687,10 @@ export default function SettingsScreen() {
         </ScrollView>
       </BottomSheet>
 
+      <AddOnsSheet visible={addOnsOpen} onClose={() => setAddOnsOpen(false)} />
+
       {/* Theme picker — a bottom sheet with an icon and description per option. */}
-      {/*
-        The add-on picker.
-
-        Each row carries its own sentence, because the name alone does not say
-        what the thing is — "Usage tracker" could be almost anything until you
-        read that it measures how long a gas cylinder lasts. Inline in Settings
-        there was no room for that; here there is.
-
-        Switched ON in place rather than needing a save: the switch IS the
-        setting, and a sheet with a confirm button would imply the choice could
-        be abandoned, which it cannot — `setMiniAppEnabled` writes immediately.
-      */}
-      <BottomSheet
-        visible={addOnsOpen}
-        onClose={() => {
-          setAddOnsOpen(false);
-          // Cleared on close: a sheet reopening onto a stale filter looks like
-          // add-ons have gone missing.
-          setAddOnQuery('');
-        }}
-        title="Add-ons"
-        icon="grid-outline"
-        iconColor={colors.accent}
-        scroll
-      >
-        {/*
-          No padding of its own.
-
-          `BottomSheet`'s scroll container already applies `padding: space.lg`
-          on every side plus a `gap` between children, so a wrapper repeating it
-          produced 32pt gutters against the sheet's own 16 — and a doubled gap
-          under the last card. Only the vertical rhythm between rows is set
-          here; the sheet owns the outer frame.
-        */}
-        <View style={{ gap: space.sm }}>
-          {/*
-            Search matches the DESCRIPTION as well as the name.
-            
-            Nobody looking for the gas-cylinder tracker searches "usage" — they
-            type "gas", or "cylinder", which only appear in the description. A
-            name-only filter would answer "no matches" to the words the feature
-            is actually known by.
-          */}
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: space.sm,
-              backgroundColor: colors.surfaceSunken,
-              borderRadius: 12,
-              paddingHorizontal: space.md,
-            }}
-          >
-            <Ionicons name="search" size={16} color={colors.inkMuted} />
-            <TextInput
-              value={addOnQuery}
-              onChangeText={setAddOnQuery}
-              placeholder="Search add-ons…"
-              placeholderTextColor={colors.inkMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={{ flex: 1, paddingVertical: 11, fontSize: 15, color: colors.ink }}
-            />
-            {addOnQuery.length > 0 ? (
-              <Pressable onPress={() => setAddOnQuery('')} hitSlop={8}>
-                <Ionicons name="close-circle" size={17} color={colors.inkMuted} />
-              </Pressable>
-            ) : null}
-          </View>
-
-          {/*
-            A count, not a sentence. The live tally doubles as feedback when a
-            switch is flipped, and while searching it reports the match count
-            instead — the number the user is looking at.
-          */}
-          <Row align="center" gap={space.sm} style={{ paddingBottom: space.xs }}>
-            <Text variant="small" tone="muted" style={{ flex: 1 }}>
-              {addOnQuery.trim()
-                ? `${visibleAddOns.length} of ${MINI_APPS.length} shown`
-                : `${MINI_APPS.filter((a) => enabled.has(a.id)).length} of ${MINI_APPS.length} on — they appear under Your tools`}
-            </Text>
-          </Row>
-
-          {visibleAddOns.length === 0 ? (
-            <Text variant="small" tone="muted" style={{ paddingVertical: space.lg, textAlign: 'center' }}>
-              Nothing matches “{addOnQuery.trim()}”.
-            </Text>
-          ) : null}
-
-          {visibleAddOns.map((app) => {
-            const on = enabled.has(app.id);
-            return (
-              /*
-               * A CARD each, and the whole card is the switch.
-               *
-               * Four rows sharing one surface read as a settings list, where the
-               * eye goes to the switches and the sentences underneath become
-               * grey filler. Separating them makes each add-on a thing being
-               * offered rather than a line item.
-               *
-               * Tapping anywhere toggles it: the row is one decision, so
-               * requiring the 50pt switch specifically was a target the rest of
-               * the card only looked like.
-               */
-              <Pressable
-                key={app.id}
-                onPress={() => state.setMiniAppEnabled(app.id, !on)}
-                accessibilityRole="switch"
-                accessibilityState={{ checked: on }}
-                accessibilityLabel={`${app.name}. ${app.description}`}
-                style={({ pressed }) => ({
-                  borderRadius: radius.lg,
-                  padding: space.md,
-                  opacity: pressed ? 0.7 : 1,
-                  /*
-                   * ON is a filled card in the add-on's own colour; OFF is a
-                   * plain surface with a hairline. The difference has to survive
-                   * a glance across four of them, which a switch alone did not.
-                   */
-                  backgroundColor: on ? `${app.color}0D` : colors.surface,
-                  borderWidth: 1,
-                  borderColor: on ? `${app.color}33` : colors.hairline,
-                })}
-              >
-                <Row gap={space.md} align="center">
-                  {/*
-                    The same `Glyph` the dashboard uses, so an add-on looks
-                    identical wherever it appears. This sheet is where the user
-                    CHOOSES a tool and the chosen ones sit under Your tools —
-                    two hand-rolled tiles had already drifted to different
-                    alphas and radii. Off items grey out.
-                  */}
-                  <Glyph icon={app.icon} color={on ? app.color : colors.inkMuted} />
-
-                  <View style={{ flex: 1, gap: 3 }}>
-                    {/*
-                      The check sits on the TITLE line, not beside the whole
-                      card. Placed outside, it stole a column from every
-                      description — pushing them to three and four lines and
-                      leaving the cards at wildly different heights. Here the
-                      text runs the full width and the mark still lands where
-                      the eye scans for state.
-                    */}
-                    <Row align="center" gap={space.sm}>
-                      <Text variant="body" style={{ flex: 1, fontWeight: '600' }}>
-                        {app.name}
-                      </Text>
-                      {/*
-                        The switch is the control people reach for, so it is
-                        here as well as the whole-card tap — the card stays
-                        tappable for anyone who aims at the name.
-                      */}
-                      <Switch
-                        value={on}
-                        onValueChange={(next) => state.setMiniAppEnabled(app.id, next)}
-                        accessibilityLabel={`${app.name}, ${on ? 'on' : 'off'}`}
-                      />
-                    </Row>
-
-                    <Text variant="caption" tone="muted">
-                      {app.description}
-                    </Text>
-                  </View>
-                </Row>
-              </Pressable>
-            );
-          })}
-
-          {/*
-            Says what switching one OFF does, where the question is actually
-            asked. Nothing is deleted — that matters, because a toggle like this
-            looks exactly like the kind that would throw the data away.
-          */}
-          <Row gap={space.sm} align="flex-start" style={{ paddingTop: space.sm }}>
-            <Ionicons name="lock-closed-outline" size={14} color={colors.inkMuted} />
-            <Text variant="caption" tone="muted" style={{ flex: 1 }}>
-              Turning one off just hides it. Everything you logged stays, and comes back if you
-              switch it on again.
-            </Text>
-          </Row>
-        </View>
-      </BottomSheet>
-
-      <BottomSheet visible={themeOpen} onClose={() => setThemeOpen(false)} title="Appearance">
+      <BottomSheet bare visible={themeOpen} onClose={() => setThemeOpen(false)} title="Appearance">
         <View style={{ paddingHorizontal: space.lg, paddingBottom: space.md, gap: space.xs }}>
           {(
             [
@@ -1145,6 +940,300 @@ function PerkRow({
   );
 }
 
+/** Check the existing PIN before the lock is turned off or narrowed. */
+function PinVerifyBody({ onVerified }: { onVerified: () => void }) {
+  const { space } = useTheme();
+  const [value, setValue] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.lg, padding: space.lg }}>
+      <Text variant="small" tone="muted" style={{ textAlign: 'center' }}>
+        Confirm it is you before changing App Lock
+      </Text>
+      <PinPad
+        value={value}
+        onChange={(next) => {
+          setValue(next);
+          if (error) setError(null);
+        }}
+        onComplete={(entered) =>
+          void verifyPin(entered).then((ok) => {
+            setValue('');
+            if (ok) onVerified();
+            else setError('Wrong PIN');
+          })
+        }
+        error={error}
+      />
+    </View>
+  );
+}
+
+/**
+ * Pick what App Lock covers: the whole app, the private-areas preset, or a
+ * custom set of areas. Edits a draft; nothing applies until Save, and a save
+ * that takes protection away asks for Face ID / the PIN first.
+ */
+function LockScopeSheet({
+  scope,
+  areas,
+  enabledMiniApps,
+  lockOn,
+  onClose,
+  onSave,
+}: {
+  /** Whether App lock is on now — decides the starting choice and the button. */
+  lockOn: boolean;
+  scope: LockScope;
+  areas: LockArea[];
+  enabledMiniApps: ReadonlySet<string>;
+  onClose: () => void;
+  onSave: (choice: 'off' | LockScope, areas: LockArea[]) => void;
+}) {
+  const { colors, space, radius } = useTheme();
+  // Off opens on "Whole app" so the button already reads "Turn on".
+  const [draftScope, setDraftScope] = useState<'off' | LockScope>(lockOn ? scope : 'all');
+  // Seed custom with whatever the current scope locks, so switching to Custom
+  // starts from the present protection rather than from nothing.
+  const [draftAreas, setDraftAreas] = useState<LockArea[]>(
+    scope === 'custom' ? areas : lockedAreas(scope, areas),
+  );
+  // Money and Settings always; add-ons only when switched on, or already ticked.
+  const choices = LOCK_AREAS.filter(
+    (a) => a === 'money' || a === 'settings' || enabledMiniApps.has(a) || draftAreas.includes(a),
+  );
+
+  const options: {
+    key: 'off' | LockScope;
+    label: string;
+    desc: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    tint: string;
+    soft: string;
+  }[] = [
+    {
+      key: 'off',
+      label: 'Off',
+      desc: 'Dayly opens without asking. Anyone holding your phone can see everything.',
+      icon: 'lock-open-outline',
+      tint: colors.inkSecondary,
+      soft: colors.surfaceSunken,
+    },
+    {
+      key: 'all',
+      label: 'Whole app',
+      desc: 'Asks every time Dayly opens, and again after 5 minutes away. The most private.',
+      icon: 'phone-portrait-outline',
+      tint: colors.accent,
+      soft: colors.accentSoft,
+    },
+    {
+      key: 'private',
+      label: 'Private areas',
+      desc: 'Your money opens freely. Only your most personal records ask first.',
+      icon: 'heart-outline',
+      tint: colors.pending,
+      soft: colors.pendingSoft,
+    },
+    {
+      key: 'custom',
+      label: 'Custom',
+      desc: 'You choose exactly which parts of the app ask first.',
+      icon: 'options-outline',
+      tint: colors.completed,
+      soft: colors.completedSoft,
+    },
+  ];
+  const canSave = (draftScope !== 'custom' || draftAreas.length > 0) && !(draftScope === 'off' && !lockOn);
+  const buttonLabel =
+    draftScope === 'custom' && draftAreas.length === 0
+      ? 'Pick at least one area'
+      : draftScope === 'off'
+        ? lockOn
+          ? 'Turn off App lock'
+          : 'App lock is off'
+        : lockOn
+          ? 'Save'
+          : 'Turn on App lock';
+
+  return (
+    <BottomSheet
+      visible
+      scroll
+      onClose={onClose}
+      title="App lock"
+      eyebrow={lockOn ? 'On' : 'Off'}
+      icon="lock-closed-outline"
+      iconColor={colors.pending}
+      footer={
+        <GradientButton
+          label={buttonLabel}
+          icon={canSave ? (draftScope === 'off' ? 'lock-open-outline' : 'lock-closed-outline') : undefined}
+          disabled={!canSave}
+          onPress={() => onSave(draftScope, draftScope === 'custom' ? draftAreas : [])}
+        />
+      }
+    >
+      <Text variant="small" tone="secondary">
+        Choose how much of Dayly asks for your face or PIN first. Turning it off or locking less
+        asks you to confirm it is you.
+      </Text>
+
+      <View style={{ gap: space.sm }}>
+        <Label>WHAT TO LOCK</Label>
+        {options.map((opt) => {
+          const selected = opt.key === draftScope;
+          return (
+            <Pressable
+              key={opt.key}
+              onPress={() => setDraftScope(opt.key)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+              style={({ pressed }) => ({
+                gap: space.md,
+                padding: space.lg,
+                borderRadius: radius.lg,
+                borderWidth: 1.5,
+                borderColor: selected ? colors.accent : colors.hairline,
+                backgroundColor: pressed ? colors.surfaceSunken : colors.surface,
+              })}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+                <View
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: radius.md,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: opt.soft,
+                  }}
+                >
+                  <Ionicons name={opt.icon} size={22} color={opt.tint} />
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text variant="bodyStrong">{opt.label}</Text>
+                  <Text variant="caption" tone="secondary">
+                    {opt.desc}
+                  </Text>
+                </View>
+                <Ionicons
+                  name={selected ? 'radio-button-on' : 'radio-button-off'}
+                  size={22}
+                  color={selected ? colors.accent : colors.hairlineStrong}
+                />
+              </View>
+
+              {/* Private: name what the preset covers, so it is not a guess. */}
+              {opt.key === 'private' ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, paddingLeft: 44 + space.md }}>
+                  {PRIVATE_AREAS.map((a) => (
+                    <View
+                      key={a}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                        paddingHorizontal: space.sm,
+                        paddingVertical: 4,
+                        borderRadius: radius.pill,
+                        backgroundColor: colors.surfaceSunken,
+                      }}
+                    >
+                      <Ionicons name="lock-closed" size={11} color={colors.inkSecondary} />
+                      <Text variant="caption" tone="secondary">
+                        {lockAreaName(a)}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {draftScope === 'custom' ? (
+        <View style={{ gap: space.sm }}>
+          <Label>ASK BEFORE OPENING</Label>
+          <Surface padded={false}>
+            {choices.map((area, i) => {
+              const ticked = draftAreas.includes(area);
+              const info = areaInfo(area, colors);
+              return (
+                <React.Fragment key={area}>
+                  {i > 0 ? <Divider /> : null}
+                  <Pressable
+                    onPress={() =>
+                      setDraftAreas((prev) =>
+                        prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area],
+                      )
+                    }
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: ticked }}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: space.md,
+                      padding: space.md,
+                      backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+                    })}
+                  >
+                    <Glyph icon={info.icon} color={info.color} />
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text variant="bodyStrong">{lockAreaName(area)}</Text>
+                      <Text variant="caption" tone="secondary" numberOfLines={2}>
+                        {info.line}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={ticked}
+                      onValueChange={() =>
+                        setDraftAreas((prev) =>
+                          prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area],
+                        )
+                      }
+                    />
+                  </Pressable>
+                </React.Fragment>
+              );
+            })}
+          </Surface>
+        </View>
+      ) : null}
+    </BottomSheet>
+  );
+}
+
+/** Icon, colour and one short line for each lockable area. */
+function areaInfo(
+  area: LockArea,
+  colors: { accent: string; inkSecondary: string },
+): { icon: keyof typeof Ionicons.glyphMap; color: string; line: string } {
+  if (area === 'money')
+    return { icon: 'wallet-outline', color: colors.accent, line: 'Home, accounts, bills, transactions and SMS' };
+  if (area === 'settings')
+    return { icon: 'settings-outline', color: colors.inkSecondary, line: 'Backup, AI, add-ons and this lock' };
+  const app = MINI_APPS.find((m) => m.id === area);
+  return {
+    icon: app?.icon ?? 'apps-outline',
+    color: app?.color ?? colors.inkSecondary,
+    line: AREA_LINES[area] ?? app?.description ?? '',
+  };
+}
+
+/** Shorter than the add-on descriptions — one glance per row. */
+const AREA_LINES: Partial<Record<LockArea, string>> = {
+  health: 'Visits, lab reports, medicines and vitals',
+  cycle: 'Periods, best days and notes',
+  documents: 'Your saved files and photos',
+  buddyloans: 'Who owes you, and how much',
+  fuel: 'Vehicles, fill-ups and services',
+  trackers: 'Usage and refills you track',
+  links: 'Your saved links and collections',
+  trips: 'Trip plans and places',
+};
+
 /** Why the PIN sheet is open — decides the copy and what happens on success. */
 type PinPurpose = 'enable' | 'change';
 
@@ -1300,59 +1389,6 @@ function PinSetupBody({
   );
 }
 
-function ToggleRow({
-  icon,
-  color,
-  title,
-  subtitle,
-  value,
-  onValueChange,
-  disabled = false,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  color: string;
-  title: string;
-  subtitle: string;
-  value: boolean;
-  onValueChange: (value: boolean) => void;
-  /** Dims the row and blocks the switch — used when the device cannot honour it. */
-  disabled?: boolean;
-}) {
-  const { colors, space } = useTheme();
-  return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: space.md,
-        padding: space.lg,
-        // Dimmed rather than hidden: a missing row cannot explain itself, and
-        // "why is Face ID not offered here" is a question the subtitle answers.
-        opacity: disabled ? 0.5 : 1,
-      }}
-    >
-      <Glyph icon={icon} color={color} />
-      {/* Matches ListRow's title/subtitle spacing, so a switch row and a
-          tappable row sitting in the same section line up. */}
-      <View style={{ flex: 1, gap: 4 }}>
-        <Text variant="bodyStrong">{title}</Text>
-        <Text variant="caption" tone="muted">
-          {subtitle}
-        </Text>
-      </View>
-      <Switch
-        value={value}
-        onValueChange={onValueChange}
-        disabled={disabled}
-        trackColor={{ false: colors.surfaceSunken, true: colors.accent }}
-        thumbColor="#FFFFFF"
-        accessibilityLabel={title}
-        accessibilityState={{ disabled }}
-      />
-    </View>
-  );
-}
-
 /** A single tappable setting row: icon, title/subtitle, optional value + chevron. */
 function SettingRow({
   icon,
@@ -1394,5 +1430,50 @@ function SettingRow({
       onPress={disabled ? () => {} : onPress}
       accessibilityLabel={`${title}${valueLabel ? `, ${valueLabel}` : ''}`}
     />
+  );
+}
+
+/**
+ * Passphrase for the developer export. The passphrase is never stored: the
+ * Mac script asks for the same one to decrypt the pulled copy.
+ */
+function DevExportSheet({ onClose }: { onClose: () => void }) {
+  const { colors, space } = useTheme();
+  const [passphrase, setPassphrase] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const run = () => {
+    try {
+      const { tables } = exportDatabaseWithPassphrase(passphrase);
+      setError(null);
+      setPassphrase('');
+      setDone(`Exported ${tables} tables. Run scripts/pull-device-db.sh on the Mac within 10 minutes.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <BottomSheet visible onClose={onClose} title="Export database" eyebrow="Developer" icon="laptop-outline" iconColor={colors.accent}>
+      <View style={{ gap: space.md }}>
+        {done ? (
+          <Text variant="body">{done}</Text>
+        ) : (
+          <>
+            <Field
+              label="Passphrase"
+              value={passphrase}
+              onChangeText={setPassphrase}
+              placeholder="At least 8 characters"
+              secure="newPassword"
+              autoFocus
+              error={error}
+            />
+            <Button label="Export" icon="download-outline" onPress={run} disabled={passphrase.length < 8} />
+          </>
+        )}
+      </View>
+    </BottomSheet>
   );
 }

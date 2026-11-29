@@ -915,6 +915,64 @@ export function cardPaymentTwins<
   return twins;
 }
 
+/**
+ * Why a queued message is NOT money moving, or null when it is.
+ *
+ *   - A utility BILL NOTICE ("Monthly Bill … Total Due Rs. 15,524.81") says
+ *     what is owed, not that anything was paid. Logging it marked the bill
+ *     paid at Total Due, and the real bank payment was then added on top.
+ *     Its reading and amounts are kept on arrival (see `meterReadingRepo`),
+ *     so nothing is lost by leaving it out of review.
+ *   - A biller's RECEIPT ("Payment of Rs. 5,941.00 received to EDL A/C …")
+ *     for a payment the bank already reported (same amount, within 3 days):
+ *     the bank's debit is the movement; the receipt only repeats it. A card
+ *     issuer's receipt is handled by `cardPaymentTwins`, which keeps it.
+ */
+export function notAMovementReason<
+  T extends { direction: string; kind: string; amountMinor: number; date: string | null; raw: string },
+>(sms: T, everyMessage: readonly T[]): string | null {
+  if (sms.kind === 'utility') return 'Bill notice — not a payment';
+  if (sms.kind !== 'bill_payment' || /\bmade to card\b/i.test(sms.raw)) return null;
+  const bankDebit = everyMessage.some(
+    (e) =>
+      e !== sms &&
+      e.raw !== sms.raw &&
+      e.direction === 'debit' &&
+      e.kind !== 'bill_payment' &&
+      e.kind !== 'utility' &&
+      e.amountMinor === sms.amountMinor &&
+      withinDays(e.date, sms.date, 3),
+  );
+  return bankDebit ? 'Biller’s receipt — the bank already reported this payment' : null;
+}
+
+/**
+ * The bank's debit a card issuer's receipt stands in for — see
+ * `cardPaymentTwins`, which retires it from review.
+ *
+ * The receipt says WHAT was paid (the card) but not when or from where: it
+ * prints a date with no time and names no paying account. The bank's debit
+ * has both, and its alert's balance already includes the payment — booking
+ * the payment at the receipt's end-of-day counted it a second time.
+ */
+export function bankTwinOfCardPayment<
+  T extends { direction: string; kind: string; amountMinor: number; merchant: string; date: string | null; raw: string; account: string },
+>(receipt: T, candidates: readonly T[]): T | null {
+  if (!/\bpayment of\b.{0,40}?\bmade to card\b/i.test(receipt.raw)) return null;
+  return (
+    candidates.find(
+      (e) =>
+        e !== receipt &&
+        e.direction === 'debit' &&
+        e.kind === 'transfer_out' &&
+        isGenericTypeLabel(e.merchant) &&
+        e.amountMinor === receipt.amountMinor &&
+        e.account.replace(/\D/g, '').length >= 4 &&
+        withinDays(e.date, receipt.date, 3),
+    ) ?? null
+  );
+}
+
 function withinDays(a: string | null, b: string | null, days: number): boolean {
   if (!a || !b) return false;
   const gap = Math.abs(new Date(`${a}T00:00:00`).getTime() - new Date(`${b}T00:00:00`).getTime());

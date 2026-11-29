@@ -65,14 +65,39 @@ describe('checkpointFromSms', () => {
       balanceMinor: 28_582_528,
       at: new Date(2026, 10, 1, 13, 44, 59),
       note: 'CEFTS Transfer Charges',
+      leg: null,
     });
   });
 
-  it('never lets a USD leg overwrite the rupee balance', () => {
+  it('anchors the USD leg to its own USD balance, never the rupee one', () => {
     const usd = parseSms(
       'Your A/C No: ********7427 is debited with USD1,800.00 on 30 OCT 2026 ref: Transfer Debit. Your bal is USD5,912.67. If unauthorized call 0112350035',
     )!;
-    expect(checkpointFromSms(usd, CARDS, 'LKR')).toBeNull();
+    expect(checkpointFromSms(usd, CARDS, 'LKR')).toMatchObject({
+      cardId: 'salary',
+      balanceMinor: 591_267,
+      leg: 'foreign',
+    });
+  });
+
+  it('puts a one-number bank’s USD balance on the foreign leg by its currency', () => {
+    const oneNumber = [{ id: 'sav', accountNumber: '100200300400', foreignCurrency: 'USD', currency: null }];
+    const usd = parseSms(
+      'Your A/C No: ********0400 is credited with USD5.51 on 26 OCT 2026 ref: Interest Capitalise. Your bal is USD5,212.67.',
+    )!;
+    expect(checkpointFromSms(usd, oneNumber, 'LKR')).toMatchObject({ cardId: 'sav', leg: 'foreign' });
+    const lkr = parseSms(
+      'Your A/C No: ********0400 is credited with LKR100.00 on 26 OCT 2026 ref: Interest Capitalise. Your bal is LKR9,000.00.',
+    )!;
+    expect(checkpointFromSms(lkr, oneNumber, 'LKR')).toMatchObject({ cardId: 'sav', leg: null });
+  });
+
+  it('refuses a balance in a currency the account does not hold', () => {
+    const rupeeOnly = [{ id: 'r', accountNumber: '100200300400', currency: null }];
+    const usd = parseSms(
+      'Your A/C No: ********0400 is credited with USD5.51 on 26 OCT 2026 ref: Interest Capitalise. Your bal is USD5,212.67.',
+    )!;
+    expect(checkpointFromSms(usd, rupeeOnly, 'LKR')).toBeNull();
   });
 
   it('takes a message with no clock as the end of its day', () => {

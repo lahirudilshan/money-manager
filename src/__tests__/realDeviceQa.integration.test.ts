@@ -17,6 +17,8 @@ const ids: Record<string, string> = {};
 
 const balance = (nickname: string) =>
   selectors.selectCardViews(S()).find((v) => v.card.nickname === nickname)!.balanceMinor;
+const usdLeg = () =>
+  selectors.selectCardViews(S()).find((v) => v.card.nickname === 'Salary')!.foreignLeg!;
 const card = (nickname: string) => S().cards.find((c) => c.nickname === nickname)!;
 
 function deliver(...messages: string[]) {
@@ -152,11 +154,19 @@ describe('interest', () => {
     expect(usd.subcategoryId).not.toBe('');
     S().confirmDraft(usd.id);
     expect(balance('Salary')).toBe(rs(1_000));
+    // …and lands on the USD leg, in USD, exactly what the bank reports.
+    const leg = usdLeg();
+    expect([leg.currency, leg.balanceMinor, leg.estimated]).toEqual(['USD', 521_267, false]);
+    const entry = S().history.transactions.find((t) => t.note?.includes('USD5.51'))!;
+    expect([entry.foreignAmountMinor, entry.foreignCurrency]).toEqual([551, 'USD']);
+    expect(leg.flow.movements.find((m) => m.label === 'Interest Capitalise')?.amountMinor).toBe(551);
   });
 
   it('a USD debit filed as spending leaves the rupee balance alone too', () => {
     deliver('Your A/C No: ********7427 is debited with USD1,800.00 on 09 NOV 2026 ref: Transfer Debit. Your bal is USD3,412.67. If unauthorized call 0112350035');
     S().confirmDraft(drafts('USD1,800.00')[0].id, { subcategoryId: ids.cash });
     expect(balance('Salary')).toBe(rs(1_000));
+    expect(usdLeg().balanceMinor).toBe(341_267);
+    expect(usdLeg().flow.movements.find((m) => m.label === 'Transfer Debit')?.amountMinor).toBe(-180_000);
   });
 });

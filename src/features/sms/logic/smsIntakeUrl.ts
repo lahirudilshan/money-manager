@@ -2,7 +2,7 @@
  * Recover the SMS body from whatever the iOS Shortcut actually delivered.
  *
  * The documented setup asks the user to add a "URL Encode" action before
- * building `moneymanager://sms?text=…`. That step is the single most fragile
+ * building `dayly://sms?text=…`. That step is the single most fragile
  * part of the automation, and getting it wrong fails in ways that look like
  * "the app just doesn't open":
  *

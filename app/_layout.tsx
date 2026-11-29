@@ -1,18 +1,21 @@
 import { Stack, usePathname, useRouter } from 'expo-router';
+import { sweepStaleDevExport } from '~/db/devExport';
 import { hasAcceptedTerms } from '~/features/terms/components/termsStore';
 import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, LogBox, ScrollView, View } from 'react-native';
+import { Alert, AppState, ScrollView, View } from 'react-native';
 import Constants from 'expo-constants';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AppLockGate } from '~/shared/components/AppLockGate';
+import { AppLockGate, AreaLock } from '~/shared/components/AppLockGate';
+import { enableAppSwitcherProtection } from '~/shared/lib/screenPrivacy';
 import { SplashOverlay, SPLASH_THEME } from '~/shared/components/SplashOverlay';
 import { ThemeProvider, useTheme } from '~/shared/theme/ThemeProvider';
 import { extractSmsFromUrl, looksTruncated } from '~/features/sms/logic/smsIntakeUrl';
 import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { selectCategoryViews, selectSavingPlans, useAppStore } from '../src/store/useAppStore';
+import { userGeminiKey } from '~/features/health/services/userGemini';
 import { onNotificationRoute, syncCategoryReminders } from '~/shared/lib/notifications';
 import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanceReminders';
 import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
@@ -165,16 +168,6 @@ registerAttachmentGate({
  * single-presentation behaviour as the inline "add bill" sheet. One constant so
  * every sheet route is configured identically.
  */
-/*
- * expo-router builds its root URL with `Linking.createURL('/')`, naming no
- * scheme, and app.json declares two (`dayly`, plus the legacy `moneymanager`
- * older Shortcuts automations still open). expo-linking then warns on every
- * launch that it picked `dayly` — which is the right answer. The legacy
- * scheme cannot be dropped, and the call is inside expo-router, so this one
- * known message is silenced rather than left to bury real warnings.
- */
-LogBox.ignoreLogs(['Linking found multiple possible URI schemes']);
-
 const SHEET_ROUTE = { presentation: 'modal' } as const;
 
 /**
@@ -224,7 +217,12 @@ function RootNavigator() {
    */
   const [timedOut, setTimedOut] = useState(false);
 
-  const appLockEnabled = useAppStore((s) => s.appLockEnabled);
+  /*
+   * Whether the lock holds the app at LAUNCH — only in whole-app mode. With a
+   * private/custom scope the app opens straight away and locked areas ask on
+   * their own screens (AreaLock), so the splash must not wait for an unlock.
+   */
+  const appLockEnabled = useAppStore((s) => s.appLockEnabled && s.appLockScope === 'all');
 
   /*
    * Stable identity, deliberately.
@@ -266,6 +264,11 @@ function RootNavigator() {
    * gates `contentReady` and the paint frame, and holding those back would
    * delay the dashboard's own layout for no reason.
    */
+  // Blur the app in the iOS app switcher: its snapshot would show balances.
+  useEffect(enableAppSwitcherProtection, []);
+  // A developer export (Settings → version ×7) never outlives its session.
+  useEffect(sweepStaleDevExport, []);
+
   const [splashArmed, setSplashArmed] = useState(false);
   useEffect(() => {
     if (!unlockedOnce) return;
@@ -466,6 +469,9 @@ function RootNavigator() {
           if (fetched) useAppStore.getState().refreshSettings();
         });
 
+        // Read the user's own AI key now, so no screen asks before it is known.
+        void userGeminiKey().catch(() => null);
+
         /*
          * Push any photo that is not in Drive yet.
          *
@@ -663,8 +669,8 @@ function RootNavigator() {
   }, [ready, needsOnboarding, router]);
 
   /*
-   * Someone who set the app up before the terms existed (or before they
-   * changed) sees them once, on the board. Only from the board: a launch that
+   * Someone who set the app up before the terms existed sees them once, on
+   * the board. A newer terms version does not ask again (see hasAcceptedTerms). Only from the board: a launch that
    * came in through a link — the Shortcuts `/sms` intake above all — must land
    * where it was sent, and the terms will be there on the next normal open.
    */
@@ -726,6 +732,11 @@ function RootNavigator() {
         {holdContent ? null : (
         <>
         <Stack
+          // Every screen passes through the area lock — see AreaLock for why
+          // it lives inside the screen rather than over the navigator.
+          screenLayout={({ route, children }) => (
+            <AreaLock routeName={route.name}>{children}</AreaLock>
+          )}
           screenOptions={{
             headerShown: false,
             contentStyle: { backgroundColor: theme.colors.canvas },

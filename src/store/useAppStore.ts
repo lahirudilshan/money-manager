@@ -8,6 +8,12 @@ import { faceValue, plannedForAccount, toLedgerLines } from '~/features/accounts
 import { fromHomeMinor } from '~/features/accounts/logic/accountCurrency';
 import type { PlanId } from '~/features/budget/logic/plans';
 import {
+  INCOME_CATEGORY_COLOR,
+  INCOME_CATEGORY_ICON,
+  INCOME_CATEGORY_NAME,
+  planIncomeCategory,
+} from '~/features/budget/logic/incomeCategory';
+import {
   hasSiblingTie,
   nextSiblingSortOrder,
 } from '~/features/budget/logic/sortOrder';
@@ -20,7 +26,16 @@ import { parseHeldBack } from '~/features/sync/logic/holdBack';
 import { parseSyncFile, runSync, type SyncResult } from '~/features/sync/logic/syncDrive';
 import { findSyncFileRequest, parseSyncFileId } from '~/features/backup/logic/driveSync';
 import { exportSnapshot, insertMissingRows } from '~/features/backup/logic/backupRepo';
-import { ALL_PARTS, serialiseSnapshot, snapshotFilename } from '~/features/backup/logic/backup';
+import { ALL_PARTS, snapshotFilename } from '~/features/backup/logic/backup';
+import {
+  parseLockAreas,
+  parseLockScope,
+  serializeLockAreas,
+  type LockArea,
+  type LockScope,
+} from '~/shared/lib/lockPolicy';
+import { backupHeader, decodeSyncContents, encodeSnapshotFile, unlockWithPassword } from '~/features/backup/logic/backupCodec';
+import { hasBackupPassword, setBackupPassword } from '~/features/backup/logic/backupKey';
 import {
   AUTO_BACKUP_LABEL,
   autoBackupFrequency,
@@ -98,6 +113,7 @@ import {
   type ParsedSms,
 } from '~/features/sms/logic/smsParser';
 import {
+  declaredIncomeFor,
   isBankChargeLine,
   orderDraftsWithFees,
   reconcileSms,
@@ -121,6 +137,7 @@ import type { CategoryHint } from '~/features/sms/logic/smsCategoryHints';
 import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { isCatalogConfigured, pullRules, pushObservations } from '~/shared/lib/catalogApi';
 import { getDeviceId } from '~/shared/lib/deviceId';
+import { reloadTemplates, seedAndReloadTemplates, syncTemplates, teachSmartDetect } from '~/features/sms/services/smartLearn';
 import { onForeground, onNetworkRestored } from '~/shared/lib/network';
 import {
   cancelInternalTransfers,
@@ -314,13 +331,16 @@ export interface AppState {
   bankRates: BankRate[];
   /** 'system' follows the OS; 'light'/'dark' force a mode. */
   themeMode: 'system' | 'light' | 'dark';
-  hapticsEnabled: boolean;
   /**
    * Whether Face ID / Touch ID / passcode is required before the app's contents
    * are shown. Off by default — this is a local-only budgeting app, and locking
    * it should be the user's choice rather than a hurdle everyone inherits.
    */
   appLockEnabled: boolean;
+  /** How much of the app the lock covers — whole app, private areas, or a custom pick. */
+  appLockScope: LockScope;
+  /** The areas a `custom` scope locks. */
+  appLockAreas: LockArea[];
   /**
    * Subscription tier. Local-only for now — there is no billing behind it, so
    * it shapes what the UI offers rather than enforcing anything.
@@ -341,6 +361,8 @@ export interface AppState {
   recentAccountFragments: string[];
   /** The recent bank messages those fragments came from, same order. */
   recentAccountMessages: ParsedSms[];
+  /** Tails hidden from the unknown-account rows — see `ignoreUnknownAccount`. */
+  ignoredAccountTails: string[];
 
   /**
    * The learned merchant → line map, mirrored from the database so
@@ -425,6 +447,13 @@ export interface AppState {
    * a failure needs a message the user can act on.
    */
   runDriveSync: () => Promise<SyncResult>;
+  /** Whether the shared sync file is password-encrypted ('none' when there is no file yet). */
+  probeSyncFile: () => Promise<'encrypted' | 'plain' | 'none' | 'offline'>;
+  /**
+   * Give this phone the backup password for sync: unlocks the shared file's
+   * key when it is encrypted, otherwise sets `password` as the new one.
+   */
+  unlockSync: (password: string) => Promise<boolean>;
   /**
    * Push any photo not yet in Drive, a batch at a time.
    *
@@ -501,8 +530,9 @@ export interface AppState {
   setCurrency: (currency: string) => void;
   setUsdRate: (rate: number) => void;
   setThemeMode: (mode: 'system' | 'light' | 'dark') => void;
-  setHapticsEnabled: (enabled: boolean) => void;
   setAppLockEnabled: (enabled: boolean) => void;
+  /** Set what the lock covers. Callers confirm identity first when it weakens the lock. */
+  setAppLockScope: (scope: LockScope, areas: LockArea[]) => void;
   setPlan: (plan: PlanId) => void;
   /**
    * Mirror the shared catalog locally, then push this device's corrections.
@@ -560,7 +590,8 @@ export interface AppState {
    * The user says this account holds `balanceMinor` NOW — from their banking
    * app. Recorded as a checkpoint the ledger anchors to.
    */
-  setAccountBalance: (cardId: string, balanceMinor: Minor) => void;
+  /** `leg: 'foreign'` sets the card's second-currency balance, in that currency. */
+  setAccountBalance: (cardId: string, balanceMinor: Minor, leg?: 'foreign') => void;
   /**
    * Mark every category an account funds as transferred — one-way, for the
    * automatic confirmation from a matching bank credit. Returns whether
@@ -785,6 +816,15 @@ export interface AppState {
   ) => void;
   /** Discard a queued draft without logging it. */
   dismissDraft: (draftId: string) => void;
+  /**
+   * "This account is my <bill>": teach every account named by these messages
+   * to land on that line — a card's payment receipts on the card's bill, the
+   * electricity account's statements and receipts on Electricity — then
+   * re-match the queue so drafts already waiting pick it up.
+   */
+  linkAccountToBill: (accounts: readonly string[], subcategoryId: string) => void;
+  /** Hide an unknown account's row for good ("not mine, not a bill"). */
+  ignoreUnknownAccount: (tail: string) => void;
   /**
    * Record a detected transfer as a LOAN instead of an expense.
    *
@@ -1028,6 +1068,28 @@ function repairAccountTails(): void {
   }
 }
 
+/**
+ * Every board has an Income category, at the top, in green/blue — everyone has
+ * at least one income. Created empty when missing; see `planIncomeCategory`.
+ */
+function ensureIncomeCategory(): void {
+  const categories = categoryRepo.all();
+  const plan = planIncomeCategory(categories, subcategoryRepo.all());
+  if (plan.create) {
+    const created = categoryRepo.create({
+      name: INCOME_CATEGORY_NAME,
+      icon: INCOME_CATEGORY_ICON,
+      color: INCOME_CATEGORY_COLOR,
+      defaultFrequency: 'monthly',
+      sortOrder: 0,
+    });
+    categoryRepo.reorder([created.id, ...categories.map((category) => category.id)]);
+    return;
+  }
+  if (plan.recolorId) categoryRepo.update(plan.recolorId, { color: INCOME_CATEGORY_COLOR });
+  if (plan.reorder) categoryRepo.reorder(plan.reorder);
+}
+
 function repairCategorySortOrder(): void {
   const categories = categoryRepo.all();
   if (!hasSiblingTie(categories)) return;
@@ -1190,6 +1252,24 @@ async function uploadUntilDone(get: () => AppState): Promise<ImageSyncReport> {
   return { ...report, uploaded: sent };
 }
 
+/** The shared sync file's contents, null when there is none, 'offline' when Drive is unreachable. */
+async function locateSyncFile(): Promise<{ fileId: string; contents: string } | null | 'offline'> {
+  const token = await driveGateway.token();
+  if (!token) return 'offline';
+  let fileId: string | null | undefined = settingsRepo.get(SETTINGS_KEYS.syncFileId);
+  if (!fileId) {
+    const folder = await driveGateway.folder(token);
+    if (!folder) return 'offline';
+    const found = await driveGateway.send(findSyncFileRequest(token, folder));
+    if (!found) return 'offline';
+    fileId = parseSyncFileId(found);
+  }
+  if (!fileId) return null;
+  const downloaded = await driveGateway.download(fileId);
+  if (!downloaded.ok || !downloaded.contents) return 'offline';
+  return { fileId, contents: downloaded.contents };
+}
+
 export const useAppStore = create<AppState>((set, get, api) => ({
   ready: false,
   needsOnboarding: false,
@@ -1221,13 +1301,15 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   rates: {},
   bankRates: [],
   themeMode: 'system',
-  hapticsEnabled: true,
   appLockEnabled: false,
+  appLockScope: 'all',
+  appLockAreas: [],
   // Premium for now: the paid tier is enabled by default until billing exists.
   plan: 'premium',
   smsDrafts: [],
   recentAccountFragments: [],
   recentAccountMessages: [],
+  ignoredAccountTails: [],
   merchantRules: [],
   catalogSyncEnabled: true,
   catalogSyncedAt: null,
@@ -1246,6 +1328,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     merchantRuleRepo.seed();
     repairGenericCategoryIcons();
     repairCategorySortOrder();
+    ensureIncomeCategory();
     repairSubcategorySortOrder();
     // Items added before "adding = first one in use" get their first entry.
     try {
@@ -1323,6 +1406,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * on before closing the app was gone, because the file had already been
      * cleared and the draft only ever lived in memory.
      */
+    // Templates AI taught this device must be in the parser before the queue
+    // is re-parsed, or a learned format reads as unreadable until next launch.
+    seedAndReloadTemplates();
     get().loadSmsDrafts();
 
     /*
@@ -1339,6 +1425,10 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * must not sit behind a download. Data lands whenever it lands.
      */
     void get().syncCatalog();
+
+    // Let AI teach Smart Detect from whatever it could not handle offline.
+    // Background and self-limiting — see features/sms/services/smartLearn.ts.
+    void teachSmartDetect(() => get());
 
     /*
      * ...and again whenever the app returns to the foreground.
@@ -1358,6 +1448,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      */
     onNetworkRestored(() => {
       void get().syncCatalog();
+      void teachSmartDetect(() => get());
     });
   },
 
@@ -1449,9 +1540,10 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       ),
       themeMode:
         (settingsRepo.get(SETTINGS_KEYS.themeMode) as 'system' | 'light' | 'dark') ?? 'system',
-      hapticsEnabled: settingsRepo.get(SETTINGS_KEYS.haptics) !== 'false',
-      // Opt-in, so an absent key means off — the opposite default to haptics.
+      // Opt-in, so an absent key means off.
       appLockEnabled: settingsRepo.get(SETTINGS_KEYS.appLock) === 'true',
+      appLockScope: parseLockScope(settingsRepo.get(SETTINGS_KEYS.appLockScope)),
+      appLockAreas: parseLockAreas(settingsRepo.get(SETTINGS_KEYS.appLockAreas)),
       // Defaults to premium while there is no billing to buy it with.
       plan: (settingsRepo.get(SETTINGS_KEYS.plan) as PlanId) ?? 'premium',
       // Opt-out, so an absent key means on — the opposite default to app lock.
@@ -1541,7 +1633,13 @@ export const useAppStore = create<AppState>((set, get, api) => ({
         log(`download ${fileId} failed: ${lastError}`);
         continue;
       }
-      const theirs = parseSyncFile(downloaded.contents);
+      const decoded = decodeSyncContents(downloaded.contents, parseSyncFile);
+      if (!decoded.ok && decoded.needsPassword) {
+        lastError = 'The sync file is encrypted with a backup password this phone does not have yet. Enter it in Settings → Backup.';
+        log(`file ${fileId} needs the backup password`);
+        continue;
+      }
+      const theirs = decoded.ok ? decoded.value : null;
       if (!theirs) {
         lastError = 'The sync file could not be read.';
         log(`parse ${fileId} failed (${downloaded.contents.length} bytes)`);
@@ -1583,6 +1681,12 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       return 'skipped';
     }
 
+    // Never upload plaintext: no backup password, no automatic backup.
+    if (!hasBackupPassword()) {
+      console.warn('[auto-backup] skipped: no backup password set');
+      return 'skipped';
+    }
+
     autoBackupRunning = true;
     try {
       // Photos first: the backup records where each photo lives in Drive, so
@@ -1593,7 +1697,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       const snapshot = exportSnapshot(appVersion, { parts: ALL_PARTS, label: AUTO_BACKUP_LABEL });
       const result = await uploadBackup(
         snapshotFilename(new Date(snapshot.createdAt)),
-        serialiseSnapshot(snapshot),
+        encodeSnapshotFile(snapshot),
         snapshot.label,
       );
       if (!result.ok) {
@@ -1639,6 +1743,24 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       get().refreshMiniAppData();
     }
     return fetched;
+  },
+
+  async probeSyncFile() {
+    const located = await locateSyncFile();
+    if (located === 'offline') return 'offline';
+    if (!located) return 'none';
+    return backupHeader(located.contents) ? 'encrypted' : 'plain';
+  },
+
+  async unlockSync(password) {
+    const located = await locateSyncFile();
+    if (located && located !== 'offline' && backupHeader(located.contents)) {
+      // makeCurrent: write with the family's key rather than forking it.
+      return unlockWithPassword(located.contents, password, true);
+    }
+    if (located === 'offline') return false;
+    await setBackupPassword(password);
+    return true;
   },
 
   async runDriveSync() {
@@ -1866,6 +1988,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
 
   refreshMerchantRules() {
     set({ merchantRules: merchantRuleRepo.all() });
+    // Templates are learned knowledge too, and a restore or a Drive sync can
+    // change them — keep the parser's copy in step.
+    reloadTemplates();
   },
 
   refresh() {
@@ -1976,13 +2101,14 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     get().refreshSettings();
   },
 
-  setHapticsEnabled(enabled) {
-    settingsRepo.set(SETTINGS_KEYS.haptics, enabled ? 'true' : 'false');
+  setAppLockEnabled(enabled) {
+    settingsRepo.set(SETTINGS_KEYS.appLock, enabled ? 'true' : 'false');
     get().refreshSettings();
   },
 
-  setAppLockEnabled(enabled) {
-    settingsRepo.set(SETTINGS_KEYS.appLock, enabled ? 'true' : 'false');
+  setAppLockScope(scope, areas) {
+    settingsRepo.set(SETTINGS_KEYS.appLockScope, scope);
+    settingsRepo.set(SETTINGS_KEYS.appLockAreas, serializeLockAreas(areas));
     get().refreshSettings();
   },
 
@@ -2069,6 +2195,14 @@ export const useAppStore = create<AppState>((set, get, api) => ({
         // per-launch id, which would let one device stuff the ballot.
         if (deviceId) shared = await pushObservations(deviceId, observations);
       }
+
+      /*
+       * Message formats too: pull the ones the crowd agreed on (so a new bank
+       * format reads offline here without AI), offer the ones this user
+       * confirmed. Failure-swallowing like the rest of the sync.
+       */
+      const templates = await syncTemplates().catch(() => ({ pulled: 0, shared: 0 }));
+      if (templates.pulled > 0) get().loadSmsDrafts();
 
       const syncedAt = new Date().toISOString();
       settingsRepo.set(SETTINGS_KEYS.catalogSyncedAt, syncedAt);
@@ -2177,11 +2311,18 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * lands as the logged actual, so the line shows as ongoing spending —
      * the honest reading of "this happened and you had not budgeted for it".
      */
+    /*
+     * A credit that is a DECLARED income becomes a line named and planned like
+     * it, so the month's income counts it once — `selectTotalIncome` pairs a
+     * line with its declared twin by name and amount. Planned 0 counted a USD
+     * salary twice: 750,000 declared plus 820,125 received.
+     */
+    const declared = category === 'income' ? declaredIncomeFor(draft.parsed, get().incomes, get().currency) : null;
     const created = get().addSubcategory({
-      name: proposal.subcategory.name,
+      name: declared?.name ?? proposal.subcategory.name,
       type: proposal.type,
       categoryId: group.id,
-      plannedMinor: 0,
+      plannedMinor: declared?.amountMinor ?? 0,
       frequency: proposal.subcategory.frequency ?? 'monthly',
       dueDay: proposal.subcategory.dueDay ?? null,
       icon: proposal.subcategory.icon,
@@ -2245,6 +2386,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   completeOnboarding() {
     settingsRepo.set(SETTINGS_KEYS.onboarded, 'true');
     set({ needsOnboarding: false });
+    // A plan picked without an income line still gets its Income group, first.
+    ensureIncomeCategory();
+    get().refreshBoard();
   },
 
   cycleStatus(subcategoryId) {
@@ -2396,12 +2540,13 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     return true;
   },
 
-  setAccountBalance(cardId, balanceMinor) {
+  setAccountBalance(cardId, balanceMinor, leg) {
     balanceCheckpointRepo.create({
       cardId,
       balanceMinor,
       at: new Date(),
       source: 'manual',
+      leg: leg ?? null,
       fingerprint: null,
     });
     get().refreshBoard();
@@ -2463,6 +2608,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
 
   reorderCategories(orderedIds) {
     categoryRepo.reorder(orderedIds);
+    // Income stays first whatever the drag did.
+    ensureIncomeCategory();
     get().refreshBoard();
   },
 

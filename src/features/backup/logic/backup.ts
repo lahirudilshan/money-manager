@@ -93,6 +93,7 @@ export const SNAPSHOT_TABLES = [
   'subcategories',
   // Reference subcategories.
   'merchant_rules',
+  'sms_templates',
   'transactions',
   /*
    * AFTER `transactions`, which is a real dependency and not just tidiness: a
@@ -609,9 +610,7 @@ export function titleFor(label: string | undefined, stamp: string): string {
 
 /** Whether a filename is one of ours, for filtering the Drive folder listing. */
 export function isSnapshotFilename(name: string): boolean {
-  // "money-manager-" is the name backups had before the app became Dayly;
-  // those files are still the user's backups and must stay restorable.
-  return /^(dayly|money-manager)-.*\.json$/i.test(name);
+  return /^dayly-.*\.json$/i.test(name);
 }
 
 /**
@@ -695,8 +694,8 @@ export const BACKUP_PARTS: readonly BackupPart[] = [
   {
     key: 'rules',
     label: 'Learned merchants',
-    hint: 'What the app has learned about your shops',
-    tables: ['merchant_rules'],
+    hint: 'What the app has learned about your shops and bank messages',
+    tables: ['merchant_rules', 'sms_templates'],
   },
   {
     key: 'history',
@@ -910,6 +909,7 @@ const TABLE_LABELS: Record<string, string> = {
   maintenance_marks: 'Maintenance done',
   maintenance_overrides: 'Maintenance schedule',
   merchant_rules: 'Learned merchants',
+  sms_templates: 'Learned message formats',
   transactions: 'Transactions',
   subcategory_states: 'Monthly bill states',
   category_states: 'Monthly group states',

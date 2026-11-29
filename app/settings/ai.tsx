@@ -14,6 +14,7 @@ import {
   Text,
 } from '~/shared/components/ui';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+import { isSmartLearnEnabled, setSmartLearnEnabled, smartLearnStats } from '~/features/sms/services/smartLearn';
 import { freeAllowance } from '~/features/health/services/aiQuotaStore';
 import { questionsAskedToday } from '~/features/health/services/askHealth';
 import { hasAreaConsent, setAreaConsent } from '~/features/ask/services/askConsent';
@@ -37,6 +38,8 @@ export default function AiSettingsSheet() {
   const { colors, radius, space } = useTheme();
   const router = useRouter();
   const [enabled, setEnabled] = useState(isAiEnabled());
+  const [learn, setLearn] = useState(isSmartLearnEnabled());
+  const [learnStats] = useState(smartLearnStats);
   const [consent, setConsent] = useState(aiConsentDate());
   // Bumped when the own-account card changes who pays, so the numbers re-read.
   const [, setOwnerVersion] = useState(0);
@@ -223,7 +226,16 @@ export default function AiSettingsSheet() {
               body="In Periods & best days, AI can read past period dates from text you paste, and Ask AI explains the predicted days with tips for your goal. Lengths and days are worked out on your phone; AI never changes them."
               badge={enabled ? 'ON' : 'OFF'}
               badgeColor={enabled ? colors.gradientStart : colors.inkSecondary}
-            />            <Divider />
+            />
+            <Divider />
+            <Point
+              tile={<Glyph icon="grid" color={colors.gradientStart} gradient={ai} />}
+              title="Suggesting add-ons"
+              body="In Settings → Add-ons, type what you need and the phone suggests add-ons by itself. Tap Ask AI for a second opinion: only your sentence is sent."
+              badge={enabled ? 'ON' : 'OFF'}
+              badgeColor={enabled ? colors.gradientStart : colors.inkSecondary}
+            />
+            <Divider />
             <Point
               tile={<Glyph icon="chatbubble-ellipses" color={colors.gradientStart} gradient={ai} />}
               title="Ask AI"
@@ -233,10 +245,43 @@ export default function AiSettingsSheet() {
             />
             <Divider />
             <Point
+              tile={<Glyph icon="sparkles" color={colors.gradientStart} gradient={ai} />}
+              title="Teaching Smart Detect"
+              body="When a bank SMS can't be read, or a shop isn't known, AI teaches your phone once in the background. After that the phone reads that format and knows that shop by itself, with no internet and no AI. Every number in the SMS is hidden before it is sent."
+              badge={enabled && learn ? 'ON' : 'OFF'}
+              badgeColor={enabled && learn ? colors.gradientStart : colors.inkSecondary}
+            />
+            <Divider />
+            <Point
               tile={<Glyph icon="wallet-outline" color={colors.completed} />}
               title="Money works without AI"
               body="Bills, SMS and balances are worked out on your phone. Money is only sent to AI if you allow it below — and then only totals."
             />
+          </Surface>
+        </View>
+
+        {/* Smart Detect learning — its own switch, under the master one. */}
+        <View style={{ gap: space.sm }}>
+          <Label>SMART DETECT LEARNING</Label>
+          <Surface padded={false} style={{ overflow: 'hidden' }}>
+            <Row gap={space.md} style={{ padding: space.lg, alignItems: 'flex-start' }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="bodyStrong">Let AI teach Smart Detect</Text>
+                <Text variant="caption" tone="secondary">
+                  {`Learned ${learnStats.formatsTaught} message formats and ${learnStats.merchantsTaught} shops. Your choices agreed with AI ${learnStats.hintAgreed} of ${learnStats.hintAgreed + learnStats.hintOverruled} times; a wrong guess is dropped as soon as you pick another line.`}
+                </Text>
+              </View>
+              <Switch
+                value={learn}
+                onValueChange={(on) => {
+                  setSmartLearnEnabled(on);
+                  setLearn(on);
+                }}
+                disabled={!enabled}
+                trackColor={{ true: colors.accent, false: colors.surfaceSunken }}
+                accessibilityLabel="Let AI teach Smart Detect"
+              />
+            </Row>
           </Surface>
         </View>
 
@@ -278,13 +323,13 @@ export default function AiSettingsSheet() {
             <Point
               tile={<Glyph icon="arrow-up" color={colors.accent} />}
               title="Sent to Google Gemini"
-              body="The report photos or PDFs you choose, and the person's name, age and known health conditions. A garage bill or fill-up photo you attach, or your vehicle's make, model and year, with its maintenance list. For a trip plan: its place, dates and preferences, and the titles, captions, addresses and your notes of the links in its collections. For Periods & best days: cycle lengths, cycle day, test results and the goal — no name or notes; and the past-period text you paste, only when you tap to read it. With a question: only the parts you allowed above."
+              body="The report photos or PDFs you choose, and the person's name, age and known health conditions. A garage bill or fill-up photo you attach, or your vehicle's make, model and year, with its maintenance list. For a trip plan: its place, dates and preferences, and the titles, captions, addresses and your notes of the links in its collections. For Periods & best days: cycle lengths, cycle day, test results and the goal — no name or notes; and the past-period text you paste, only when you tap to read it. To suggest add-ons: only the sentence you typed. To ask what an unknown account is: only the few SMS messages about it, with long numbers hidden, and your bill line names — only when you tap Ask AI. To teach Smart Detect: a bank SMS your phone could not read, with every number hidden, and the names of shops it did not know — never amounts, account numbers or your line names. With a question: only the parts you allowed above."
             />
             <Divider />
             <Point
               tile={<Glyph icon="lock-closed" color={colors.completed} />}
               title="Stays on your phone"
-              body="Account and card numbers, SMS text, notes, names in personal loans, and any part you did not allow."
+              body="Account and card numbers, all other SMS text, notes, names in personal loans, and any part you did not allow."
             />
             <Divider />
             <Point

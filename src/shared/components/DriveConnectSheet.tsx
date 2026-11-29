@@ -128,7 +128,7 @@ function DriveConnectSheet({
       <View style={{ gap: space.md }}>
         <Point
           icon="folder-open-outline"
-          text="Saved in a money-manager folder in your Drive, where you can open them yourself."
+          text="Saved in a Dayly folder in your Drive, where you can open them yourself."
         />
         <Point
           icon="phone-portrait-outline"

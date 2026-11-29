@@ -24,6 +24,7 @@ import {
 } from '~/features/ask/logic/askScope';
 import { askBlocked, askQuestion, missingAreas, type AskBlock } from '~/features/ask/services/askService';
 import { hasAreaConsent, setAreaConsent } from '~/features/ask/services/askConsent';
+import { ClearTextButton } from '~/shared/components/forms';
 
 /**
  * Ask AI — one chat screen for every part of the app.
@@ -312,6 +313,9 @@ export function AskScreen({
               color: colors.ink,
             }}
           />
+          {draft.length > 0 && blocked === null ? (
+            <ClearTextButton onPress={() => setDraft('')} label="question" style={{ marginBottom: 3, marginRight: -4 }} />
+          ) : null}
           <Pressable
             onPress={() => ask(draft)}
             disabled={!draft.trim() || busy || blocked !== null}

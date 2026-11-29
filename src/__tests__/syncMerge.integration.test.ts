@@ -1,5 +1,6 @@
 import './harness/nativeMocks';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { unseal, useTestBackupKey } from './harness/testBackupKey';
 
 /**
  * Drive sync on a board shaped like a real one: categories, lines, learned
@@ -22,7 +23,7 @@ const gateway = {
     if (request.method === 'GET') return findFails ? null : { files: file ? [{ id: 'sync' }] : [] };
     const body = request.body ?? '';
     if (request.method !== 'PATCH') created++;
-    file = JSON.parse(request.method === 'PATCH' ? body : body.split('\r\n').filter((l) => l.startsWith('{'))[1]);
+    file = JSON.parse(unseal(request.method === 'PATCH' ? body : body.split('\r\n').filter((l) => l.startsWith('{'))[1]));
     return { id: 'sync' };
   },
   download: async () => {
@@ -47,6 +48,7 @@ const syncNow = (extra: Row = {}) => sync.runSync(gateway as never, { fileId: fi
 const logged = () => all('SELECT table_name, row_id FROM sync_deletions');
 
 beforeAll(async () => {
+  await useTestBackupKey();
   client = await import('~/db/client');
   client.initialiseDatabase();
   sync = await import('~/features/sync/logic/syncDrive');

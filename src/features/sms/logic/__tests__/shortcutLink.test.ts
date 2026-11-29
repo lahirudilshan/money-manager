@@ -19,7 +19,7 @@ describe('isShortcutLink', () => {
       'https://evil.example/shortcuts/1c6f472795854c769e76e9639ee8eb81',
       'https://www.icloud.com/shortcuts/1c6f4727',
       `${GOOD}?next=https://evil.example`,
-      'moneymanager://sms?text=x',
+      'dayly://sms?text=x',
     ]) {
       expect(isShortcutLink(bad)).toBe(false);
     }

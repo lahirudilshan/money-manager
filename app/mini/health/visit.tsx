@@ -104,7 +104,7 @@ export default function HealthVisitForm() {
 
   if (!person) {
     return (
-      <BottomSheet visible asRoute onClose={closeModal} title="Add a visit" icon="medkit-outline">
+      <BottomSheet bare visible asRoute onClose={closeModal} title="Add a visit" icon="medkit-outline">
         <Text variant="small" tone="secondary" style={{ padding: 16 }}>
           Add a person first.
         </Text>

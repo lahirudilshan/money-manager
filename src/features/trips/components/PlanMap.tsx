@@ -1,88 +1,130 @@
-import React, { useMemo } from 'react';
-import { View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import React, { useMemo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { Text } from '~/shared/components/ui';
 import { loadWebView } from '~/shared/lib/webView';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-import { PLACE_KINDS, scriptSafeJson, type PlanPlace } from '../logic/tripPlan';
+import { scriptSafeJson } from '../logic/tripPlan';
 
-/** The map page loads only these: Leaflet from unpkg and OpenStreetMap tiles. */
-const ALLOWED_ORIGINS = ['https://localhost', 'https://unpkg.com', 'https://tile.openstreetmap.org', 'about:blank'];
+/** The map page loads only these: MapLibre from unpkg and OpenFreeMap's tiles. */
+const ALLOWED_ORIGINS = ['https://localhost', 'https://unpkg.com', 'https://tiles.openfreemap.org', 'about:blank'];
 
-export interface MapPin extends PlanPlace {
-  suggested: boolean;
-  /** Small number drawn on the pin — the day it is visited, if planned. */
-  label?: string | null;
+export interface MapPin {
+  lat: number;
+  lng: number;
+  name: string;
+  /** Drawn on the pin — the visiting order, or "+" for an idea. */
+  label: string;
+  color: string;
+  /** An idea, not a stop: hollow pin, no route line. */
+  idea: boolean;
+  /** 0-based day; pins of one day are joined by a line in visiting order. */
+  day: number | null;
 }
 
 /**
- * A free, key-less map of a plan's places: Leaflet over OpenStreetMap tiles,
- * in a WebView. No Google Maps SDK, no API key, no billing — and each pin
- * hands off to the Google Maps app for directions (see the plan screen).
- *
- * Saved places are solid pins in their kind's colour; suggestions are hollow.
- * The tiles are OpenStreetMap's standard road map, light in both themes: a
- * map inverted for dark mode read like a satellite view. (CARTO's Voyager
- * style was tried and now answers "API key required"; Google's own tiles need
- * a key too.) Every pin and route opens the real Google Maps instead.
+ * A free, key-less map of a trip: MapLibre over OpenFreeMap's "liberty"
+ * style — a clean street map in the spirit of Google's, with no API key, no
+ * account and no billing. (OSM's raw tiles were busy; CARTO now wants a key;
+ * Google's own tiles need one too.) Each day's stops are numbered and joined
+ * by a line in its colour; ideas are hollow "+" pins. Directions always hand
+ * off to the real Google Maps.
  */
 export function PlanMap({
   pins,
+  paths,
   height,
   onSelect,
-  focus,
+  onOpenAll,
 }: {
   pins: readonly MapPin[];
+  /** A day's real road route ([lng, lat] points), drawn instead of the straight line. */
+  paths?: Readonly<Record<number, readonly [number, number][]>>;
   height: number;
   onSelect?: (index: number) => void;
-  /** Index of the pin to centre on. */
-  focus?: number | null;
+  /** The "Open in Google Maps" button over the map. */
+  onOpenAll?: () => void;
 }) {
-  const { colors, radius } = useTheme();
+  const { colors, radius, space } = useTheme();
   const WebView = useMemo(loadWebView, []);
+  const [failed, setFailed] = useState(false);
 
   const html = useMemo(() => {
-    const data = pins.map((p) => ({
-      lat: p.lat,
-      lng: p.lng,
-      name: p.name,
-      area: p.area ?? '',
-      color: PLACE_KINDS[p.kind]?.color ?? '#475569',
-      hollow: p.suggested,
-      label: p.label ?? '',
-    }));
+    const lines: Record<string, [number, number][]> = {};
+    const lineColor: Record<string, string> = {};
+    pins.forEach((p) => {
+      if (p.idea || p.day === null) return;
+      (lines[p.day] ??= []).push([p.lng, p.lat]);
+      lineColor[p.day] = p.color;
+    });
+    const routes = Object.keys(lines)
+      .filter((d) => lines[d].length > 1)
+      .map((d) => {
+        const road = paths?.[Number(d)];
+        return road && road.length > 1
+          ? { coords: road, color: lineColor[d], road: true }
+          : { coords: lines[d], color: lineColor[d], road: false };
+      });
+    const data = pins.map((p) => ({ lat: p.lat, lng: p.lng, color: p.color, idea: p.idea, label: p.label }));
     return `<!doctype html><html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous"></script>
 <style>
-  html,body,#map{margin:0;height:100%;background:#f2efe9;font-family:-apple-system,system-ui,sans-serif}
-  .pin{width:26px;height:26px;border-radius:13px;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.35);
-       display:flex;align-items:center;justify-content:center;color:#fff;font:700 11px -apple-system,system-ui}
-  .pin.hollow{background:#fff !important;border-width:3px}
-  .leaflet-control-attribution{font-size:9px}
+  html,body,#map{margin:0;height:100%;background:#f8f4f0;font-family:-apple-system,system-ui,sans-serif}
+  .pin{width:28px;height:28px;border-radius:14px;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.35);
+       display:flex;align-items:center;justify-content:center;color:#fff;font:800 12px -apple-system,system-ui;cursor:pointer}
+  .pin.idea{background:#fff !important;border-width:2.5px;border-style:dashed;width:24px;height:24px;font-size:14px}
+  .maplibregl-ctrl-attrib{font-size:9px}
 </style></head><body><div id="map"></div><script>
-  var pins = ${scriptSafeJson(data)};
-  var focus = ${focus ?? -1};
-  var map = L.map('map', { zoomControl: false, attributionControl: true });
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, attribution: '&copy; OpenStreetMap'
-  }).addTo(map);
-  var bounds = [];
-  pins.forEach(function (p, i) {
-    var style = p.hollow ? 'border-color:' + p.color + ';color:' + p.color : 'background:' + p.color;
-    var icon = L.divIcon({ className: '', iconSize: [26, 26], iconAnchor: [13, 13],
-      html: '<div class="pin' + (p.hollow ? ' hollow' : '') + '" style="' + style + '">' + (p.label || (p.hollow ? '+' : '&bull;')) + '</div>' });
-    L.marker([p.lat, p.lng], { icon: icon }).addTo(map).on('click', function () {
-      window.ReactNativeWebView && window.ReactNativeWebView.postMessage(String(i));
+  function post(m){ window.ReactNativeWebView && window.ReactNativeWebView.postMessage(m); }
+  try {
+    var pins = ${scriptSafeJson(data)};
+    var routes = ${scriptSafeJson(routes)};
+    var map = new maplibregl.Map({
+      container: 'map',
+      style: 'https://tiles.openfreemap.org/styles/liberty',
+      center: [80.77, 7.87], zoom: 6.5,
+      attributionControl: { compact: true },
+      dragRotate: false, pitchWithRotate: false, touchPitch: false
     });
-    bounds.push([p.lat, p.lng]);
-  });
-  if (focus >= 0 && pins[focus]) map.setView([pins[focus].lat, pins[focus].lng], 14);
-  else if (bounds.length === 1) map.setView(bounds[0], 13);
-  else if (bounds.length > 1) map.fitBounds(bounds, { padding: [36, 36], maxZoom: 14 });
-  else map.setView([7.87, 80.77], 7);
+    map.touchZoomRotate.disableRotation();
+    map.on('error', function (e) { if (!map.isStyleLoaded()) post('error'); });
+    map.on('load', function () {
+      // Start the credit folded into its (i) button; a tap still shows it.
+      var attrib = document.querySelector('.maplibregl-ctrl-attrib');
+      if (attrib) attrib.classList.remove('maplibregl-compact-show');
+      routes.forEach(function (r, i) {
+        map.addSource('r' + i, { type: 'geojson', data: { type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords } } });
+        map.addLayer({ id: 'r' + i + 'c', type: 'line', source: 'r' + i,
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.9 } });
+        map.addLayer({ id: 'r' + i, type: 'line', source: 'r' + i,
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: r.road
+            ? { 'line-color': r.color, 'line-width': 4 }
+            : { 'line-color': r.color, 'line-width': 3, 'line-dasharray': [2, 1.5] } });
+      });
+    });
+    var bounds = new maplibregl.LngLatBounds();
+    // Ideas first, so the numbered stops draw on top of them.
+    pins.map(function (p, i) { return [p, i]; })
+      .sort(function (a, b) { return (b[0].idea ? 1 : 0) - (a[0].idea ? 1 : 0); })
+      .forEach(function (pair) {
+        var p = pair[0], i = pair[1];
+        var el = document.createElement('div');
+        el.className = 'pin' + (p.idea ? ' idea' : '');
+        el.style.cssText = p.idea ? 'border-color:' + p.color + ';color:' + p.color : 'background:' + p.color;
+        el.textContent = p.label;
+        el.addEventListener('click', function (ev) { ev.stopPropagation(); post(String(i)); });
+        new maplibregl.Marker({ element: el }).setLngLat([p.lng, p.lat]).addTo(map);
+        bounds.extend([p.lng, p.lat]);
+      });
+    if (pins.length === 1) map.jumpTo({ center: [pins[0].lng, pins[0].lat], zoom: 13 });
+    else if (pins.length > 1) map.fitBounds(bounds, { padding: 44, maxZoom: 14, duration: 0 });
+  } catch (e) { post('error'); }
 </script></body></html>`;
-  }, [pins, focus]);
+  }, [pins, paths]);
 
   return (
     <View
@@ -95,31 +137,65 @@ export function PlanMap({
         backgroundColor: colors.surfaceSunken,
       }}
     >
-      {WebView ? (
-      <WebView
-        originWhitelist={ALLOWED_ORIGINS}
-        // The map never navigates: a tap on the OSM attribution or anything
-        // injected must not turn this view into a browser.
-        onShouldStartLoadWithRequest={(req: { url: string }) => req.url === 'about:blank' || req.url.startsWith('https://localhost')}
-        source={{ html, baseUrl: 'https://localhost/' }}
-        onMessage={(e: { nativeEvent: { data: string } }) => {
-          const i = Number(e.nativeEvent.data);
-          if (Number.isInteger(i)) onSelect?.(i);
-        }}
-        scrollEnabled={false}
-        bounces={false}
-        setSupportMultipleWindows={false}
-        javaScriptEnabled
-        accessibilityLabel={`Map with ${pins.length} places`}
-        style={{ backgroundColor: 'transparent' }}
-      />
+      {WebView && !failed ? (
+        <WebView
+          originWhitelist={ALLOWED_ORIGINS}
+          // The map never navigates: a tap on the attribution or anything
+          // injected must not turn this view into a browser.
+          onShouldStartLoadWithRequest={(req: { url: string }) =>
+            req.url === 'about:blank' || req.url.startsWith('https://localhost') || req.url.startsWith('blob:')
+          }
+          source={{ html, baseUrl: 'https://localhost/' }}
+          onMessage={(e: { nativeEvent: { data: string } }) => {
+            const msg = e.nativeEvent.data;
+            if (msg === 'error') return setFailed(true);
+            const i = Number(msg);
+            if (Number.isInteger(i)) onSelect?.(i);
+          }}
+          scrollEnabled={false}
+          bounces={false}
+          setSupportMultipleWindows={false}
+          javaScriptEnabled
+          accessibilityLabel={`Map with ${pins.length} places`}
+          style={{ backgroundColor: 'transparent' }}
+        />
       ) : (
-        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <Text variant="caption" tone="secondary">
-            The map needs the latest build of Dayly. Your places are still listed.
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 6 }}>
+          <Ionicons name="map-outline" size={26} color={colors.inkMuted} />
+          <Text variant="caption" tone="secondary" style={{ textAlign: 'center' }}>
+            {WebView ? 'The map could not load. Check your internet.' : 'The map needs the latest build of Dayly.'}
           </Text>
         </View>
       )}
+      {onOpenAll ? (
+        <Pressable
+          onPress={onOpenAll}
+          accessibilityRole="button"
+          accessibilityLabel="Open all places in Google Maps"
+          style={({ pressed }) => ({
+            position: 'absolute',
+            right: space.sm,
+            top: space.sm,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 5,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: radius.pill,
+            backgroundColor: '#FFFFFF',
+            opacity: pressed ? 0.8 : 1,
+            shadowColor: '#000',
+            shadowOpacity: 0.18,
+            shadowRadius: 6,
+            shadowOffset: { width: 0, height: 2 },
+          })}
+        >
+          <Ionicons name="expand-outline" size={14} color="#1F2937" />
+          <Text variant="caption" color="#1F2937" style={{ fontWeight: '700' }}>
+            Google Maps
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

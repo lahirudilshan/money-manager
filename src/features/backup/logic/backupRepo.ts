@@ -12,6 +12,7 @@ import { DELETION_LOGGED_TABLES, expoDb, forgetDeletions } from '~/db/client';
 import { NATURAL_KEYS } from '~/features/sync/logic/collisions';
 import { rowTime, TOMBSTONE_TTL_MS } from '~/features/sync/logic/merge';
 import { missingRows, onlyColumns } from './recoverRows';
+import { isSealedColumn, openRow, sealValue } from '~/shared/lib/crypto/secretField';
 import {
   ALL_PARTS,
   buildSnapshot,
@@ -95,7 +96,11 @@ export function exportSnapshot(
      * dismiss beats a queue of decisions they must make twice.
      */
     const where = table === 'sms_inbox' ? " WHERE status = 'pending'" : '';
-    tables[table] = expoDb.getAllSync(`SELECT * FROM ${table}${where}`) as TableRows;
+    // Card secrets leave sealed-with-this-phone's-key; the backup carries them
+    // in plaintext INSIDE its own password-encrypted envelope.
+    tables[table] = (expoDb.getAllSync(`SELECT * FROM ${table}${where}`) as TableRows).map((row) =>
+      openRow(table, row as Record<string, unknown>),
+    ) as TableRows;
   }
 
   return buildSnapshot(tables, { appVersion, parts, label: options.label });
@@ -221,7 +226,7 @@ export function restoreSnapshot(
         if (columns.length === 0) continue;
 
         const placeholders = columns.map(() => '?').join(', ');
-        const values = columns.map((column) => normalise(migrateValue(table, column, row[column])));
+        const values = columns.map((column) => normalise(writeValue(table, column, row[column])));
 
         expoDb.runSync(
           `INSERT OR REPLACE INTO ${table} (${quoteColumns(columns)}) VALUES (${placeholders})`,
@@ -357,6 +362,12 @@ export function applyMerged(
   }
 }
 
+/** A file value as it is written here: migrated, and card secrets re-sealed with this phone's key. */
+function writeValue(table: string, column: string, raw: unknown): unknown {
+  const value = migrateValue(table, column, raw);
+  return isSealedColumn(table, column) && typeof value === 'string' ? sealValue(column, value) : value;
+}
+
 /** Insert, or update the row already there. A column the row lacks keeps its local value. */
 function upsertRows(table: string, rows: readonly Record<string, unknown>[]): number {
   const info = expoDb.getAllSync(`PRAGMA table_info(${table})`) as {
@@ -377,7 +388,7 @@ function upsertRows(table: string, rows: readonly Record<string, unknown>[]): nu
     for (const [name, raw] of Object.entries(row)) {
       const column = byName.get(name);
       if (!column) continue;
-      const value = normalise(migrateValue(table, name, raw));
+      const value = normalise(writeValue(table, name, raw));
       // An older build's null in a column that now has a default takes the default.
       if (value === null && column.notnull && column.dflt_value !== null) continue;
       columns.push(name);
@@ -462,7 +473,9 @@ export function exportForSync(): Record<string, Record<string, unknown>[]> {
     if (!tableExists(table)) continue;
     // No `WHERE status = 'pending'` filter here, and no tombstone filter: sync
     // moves the table as it stands.
-    tables[table] = expoDb.getAllSync(`SELECT * FROM ${table}`) as Record<string, unknown>[];
+    tables[table] = (expoDb.getAllSync(`SELECT * FROM ${table}`) as Record<string, unknown>[]).map((row) =>
+      openRow(table, row),
+    );
   }
 
   /*

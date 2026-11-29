@@ -26,7 +26,7 @@ describe('redirect URI', () => {
   it('uses the REVERSED client id, which is what Google accepts', () => {
     /*
      * Google's iOS clients redirect to the reversed client id and reject
-     * anything else — including the app's own `moneymanager://` scheme. Getting
+     * anything else — including the app's own `dayly://` scheme. Getting
      * this wrong means the browser never returns and sign-in appears to hang.
      */
     expect(redirectUriFor(CLIENT_ID)).toBe('com.googleusercontent.apps.123456-abcdef:/oauth2redirect');
@@ -41,7 +41,7 @@ describe('the requested scope', () => {
   /*
    * These drifted apart once and it would have been invisible until a real
    * sign-in: `googleAuth` asked for `drive.appdata` (the hidden folder) while
-   * `driveSync` built every request against a visible "money-manager" folder,
+   * `driveSync` built every request against a visible "Dayly" folder,
    * which needs `drive.file`. Consent would have succeeded and then every Drive
    * call would have failed with a permission error that looks nothing like a
    * scope mismatch.

@@ -481,7 +481,7 @@ function YearPicker({
   }, [visible]);
 
   return (
-    <BottomSheet
+    <BottomSheet bare
       visible={visible}
       onClose={onClose}
       title="What year were you born?"

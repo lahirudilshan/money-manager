@@ -5,7 +5,7 @@ import { Share } from 'react-native';
  *
  * `expo-document-picker` is a native module. A build made before it was added
  * does not contain it, and a failing native require does not reliably land in a
- * try/catch (see `money-manager-native-modules`), so the module registry is
+ * try/catch (a missing native module throws past it), so the module registry is
  * checked first — the same probe app/onboarding/welcome.tsx uses.
  */
 

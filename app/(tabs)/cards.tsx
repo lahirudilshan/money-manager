@@ -27,9 +27,13 @@ import { AppHeader, BottomSheet, Button, Divider, Empty, FundingBar, GradientBut
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { formatMoney, parseAmount, toMajor } from '~/shared/lib/money';
 import { accountCurrency, sumInHome } from '~/features/accounts/logic/accountCurrency';
+import { formatExpiryInput } from '~/features/accounts/logic/cardExpiry';
+import { openCardSecrets } from '~/features/accounts/components/useCardSecrets';
+import { confirmWithBiometrics } from '~/shared/lib/biometrics';
 import { accountTailSeen, validateAccountNumber } from '~/features/accounts/logic/dualCurrency';
 import { resolveCardId } from '~/features/budget/logic/planning';
 import { groupAccounts, isPaired } from '~/features/accounts/logic/accountGroups';
+import { foreignLegId } from '~/features/accounts/logic/accountLedger';
 import { accountLabel, BANKS, resolveBrand } from '~/shared/data/banks';
 import { useBrand } from '~/shared/hooks/useBrand';
 import {
@@ -56,6 +60,7 @@ export default function CardsScreen() {
   const tabClearance = useTabBarClearance();
   const router = useRouter();
   const state = useAppStore();
+  const homeCurrency = state.currency;
 
   const views = useMemo(() => selectCardViews(state), [state]);
   const cardEntries = state.cards.filter((c) => c.isCard);
@@ -147,7 +152,13 @@ export default function CardsScreen() {
    * the total leaves it out rather than quietly misreporting.
    */
   const { totalMinor: totalHeld, excluded: unconvertible } = sumInHome(
-    accountViews.map((view) => ({ account: view.card, amountMinor: view.balanceMinor })),
+    accountViews.flatMap((view) => [
+      { account: view.card as { currency?: string | null }, amountMinor: view.balanceMinor },
+      // A dual-currency card's second leg is money held too, in its currency.
+      ...(view.foreignLeg
+        ? [{ account: { currency: view.foreignLeg.currency }, amountMinor: view.foreignLeg.balanceMinor }]
+        : []),
+    ]),
     state.currency,
     state.rates,
   );
@@ -156,7 +167,6 @@ export default function CardsScreen() {
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
       <AppHeader
         title="Accounts & Cards"
-        onBack={() => router.back()}
         action={{ icon: 'add-circle', label: 'Add account or card', onPress: () => setFormId('') }}
       />
 
@@ -215,11 +225,26 @@ export default function CardsScreen() {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={{ gap: space.md, paddingRight: space.lg }}
                 >
-                  {cardEntries.map((card) => (
-                    <View key={card.id} style={{ width: 260 }}>
-                      <BankCardTile card={card} onPress={() => openAccount(card.id)} compact />
-                    </View>
-                  ))}
+                  {cardEntries.map((card) => {
+                    const owed = -(views.find((v) => v.card.id === card.id)?.balanceMinor ?? 0);
+                    return (
+                      <View key={card.id} style={{ width: 260, gap: space.xs }}>
+                        <BankCardTile card={card} onPress={() => openAccount(card.id)} compact />
+                        {/* What the card is owed — exact to the statement. */}
+                        <Text
+                          variant="caption"
+                          tone={owed > 0 ? undefined : 'muted'}
+                          color={owed > 0 ? colors.danger : undefined}
+                        >
+                          {owed > 0
+                            ? `Owed ${formatMoney(owed, { currency: accountCurrency(card, homeCurrency), showDecimals: true })}`
+                            : owed < 0
+                              ? `In credit ${formatMoney(-owed, { currency: accountCurrency(card, homeCurrency), showDecimals: true })}`
+                              : 'Nothing owed'}
+                        </Text>
+                      </View>
+                    );
+                  })}
                 </ScrollView>
               </View>
             ) : null}
@@ -323,6 +348,9 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
     : 0;
 
   const label = accountLabel(card);
+  const foreignSpoken = view.foreignLeg
+    ? `, and ${formatMoney(view.foreignLeg.balanceMinor, { currency: view.foreignLeg.currency, showDecimals: true })}`
+    : '';
   return (
     <View style={{ gap: hasGoal ? space.sm : 0 }}>
       <ListRow
@@ -351,6 +379,15 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
                 currency: heldIn,
               })}
             </Text>
+            {/* The second currency's own balance, in that currency. */}
+            {view.foreignLeg ? (
+              <Text variant="caption" tone="secondary">
+                {formatMoney(view.foreignLeg.balanceMinor, {
+                  currency: view.foreignLeg.currency,
+                  showDecimals: true,
+                })}
+              </Text>
+            ) : null}
             {/* An estimate is said so: no bank figure has confirmed it. */}
             {view.estimated ? (
               <Text variant="caption" tone="muted">
@@ -382,8 +419,8 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
          */
         accessibilityLabel={
           view.committedMinor > 0
-            ? `${label.primary}, ${formatMoney(view.balanceMinor)}${view.estimated ? ' estimated' : ''}, ${formatMoney(view.committedMinor)} to pay. Open details.`
-            : `${label.primary}, ${formatMoney(view.balanceMinor)}${view.estimated ? ' estimated' : ''}. Open details.`
+            ? `${label.primary}, ${formatMoney(view.balanceMinor)}${view.estimated ? ' estimated' : ''}${foreignSpoken}, ${formatMoney(view.committedMinor)} to pay. Open details.`
+            : `${label.primary}, ${formatMoney(view.balanceMinor)}${view.estimated ? ' estimated' : ''}${foreignSpoken}. Open details.`
         }
       />
 
@@ -459,9 +496,25 @@ function CardFormModal({
    */
   const [last4] = useState(existing?.last4 ?? '');
   // Card fields
-  const [cardNumber, setCardNumber] = useState(existing?.cardNumber ?? '');
-  const [cvv, setCvv] = useState(existing?.cvv ?? '');
-  const [expiry, setExpiry] = useState(existing?.expiry ?? '');
+  /*
+   * Card secrets are sealed at rest. An existing card's fields start LOCKED and
+   * empty; Face ID decrypts them into this form only if the user asks to edit
+   * them, and a save while still locked keeps the stored (sealed) values.
+   */
+  const hasSealedSecrets = Boolean(existing?.isCard && (existing.cardNumber || existing.cvv || existing.expiry));
+  const [secretsUnlocked, setSecretsUnlocked] = useState(!hasSealedSecrets);
+  const [cardNumber, setCardNumber] = useState('');
+  const [cvv, setCvv] = useState('');
+  const [expiry, setExpiry] = useState('');
+  const unlockSecrets = async () => {
+    if (!existing) return;
+    if (!(await confirmWithBiometrics('Edit card details'))) return;
+    const opened = openCardSecrets(existing);
+    setCardNumber(opened.cardNumber ?? '');
+    setCvv(opened.cvv ?? '');
+    setExpiry(opened.expiry ?? '');
+    setSecretsUnlocked(true);
+  };
   // Account fields
   const [accountNumber, setAccountNumber] = useState(
     existing?.accountNumber ?? prefill?.accountNumber ?? '',
@@ -547,10 +600,20 @@ function CardFormModal({
     [existing?.id],
   );
   const initialBalanceText = useMemo(() => {
-    const minor = ledger?.balanceMinor ?? existing?.openingBalanceMinor ?? 0;
+    const held = ledger?.balanceMinor ?? existing?.openingBalanceMinor ?? 0;
+    // A credit card is asked as what you OWE: a balance of −45,000 reads 45,000.
+    const minor = existing?.isCard ? -held : held;
     return minor === 0 ? '' : String(toMajor(minor));
   }, [ledger, existing?.openingBalanceMinor]);
   const [balanceText, setBalanceText] = useState(initialBalanceText);
+  // The second currency's balance, in that currency — its own ledger.
+  const initialForeignText = useMemo(() => {
+    if (!existing?.foreignCurrency) return '';
+    const minor = selectAccountLedgers(state).get(foreignLegId(existing.id))?.balanceMinor ?? 0;
+    return minor === 0 ? '' : String(toMajor(minor));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existing?.id]);
+  const [foreignBalanceText, setForeignBalanceText] = useState(initialForeignText);
 
   const brand = bankId ? BANKS.find((b) => b.id === bankId) : undefined;
   /*
@@ -658,9 +721,9 @@ function CardFormModal({
       last4: derivedLast4,
       icon: isCard ? 'card-outline' : 'wallet-outline',
       targetMinor: existing?.targetMinor ?? null,
-      cardNumber: isCard ? cardNumber.trim() || null : null,
-      cvv: isCard ? cvv.trim() || null : null,
-      expiry: isCard ? expiry.trim() || null : null,
+      cardNumber: isCard ? (secretsUnlocked ? cardNumber.trim() || null : (existing?.cardNumber ?? null)) : null,
+      cvv: isCard ? (secretsUnlocked ? cvv.trim() || null : (existing?.cvv ?? null)) : null,
+      expiry: isCard ? (secretsUnlocked ? expiry.trim() || null : (existing?.expiry ?? null)) : null,
       accountNumber: !isCard ? accountNumber.trim() || null : null,
       /*
        * The second leg, stored only when the user actually declared one.
@@ -696,6 +759,9 @@ function CardFormModal({
       ? (state.updateCard(editId, patch), editId)
       : state.addCard({ ...patch, sortOrder: state.cards.length }).id;
     if (typed !== null) state.setAccountBalance(savedId, typed);
+    if (!isCard && showForeignAccount && foreignBalanceText.trim() !== initialForeignText.trim()) {
+      state.setAccountBalance(savedId, parseAmount(foreignBalanceText) ?? 0, 'foreign');
+    }
     onClose();
   }
 
@@ -708,8 +774,10 @@ function CardFormModal({
    * message's figure, and the user's correction would vanish.
    */
   function typedBalance(): number | null {
-    if (isCard || balanceText.trim() === initialBalanceText.trim()) return null;
-    return parseAmount(balanceText) ?? 0;
+    if (balanceText.trim() === initialBalanceText.trim()) return null;
+    const typed = parseAmount(balanceText) ?? 0;
+    // Owed on a card is money the card is SHORT: stored as a negative balance.
+    return isCard ? -typed : typed;
   }
 
 
@@ -818,7 +886,21 @@ function CardFormModal({
           </Text>
 
           {/* Step 4: the identifying details for each type. */}
-          {isCard ? (
+          {isCard && !secretsUnlocked ? (
+            <View style={{ gap: space.xs }}>
+              <Label>Card number, expiry, CVV</Label>
+              <Text variant="caption" tone="muted">
+                {existing?.last4 ? `•••• ${existing.last4} · ` : ''}Encrypted on this phone.
+              </Text>
+              <Button
+                label="Unlock to edit"
+                icon="lock-open-outline"
+                variant="ghost"
+                size="sm"
+                onPress={() => void unlockSecrets()}
+              />
+            </View>
+          ) : isCard ? (
             <>
               <Field
                 label="Card number"
@@ -828,7 +910,15 @@ function CardFormModal({
                 keyboardType="numeric"
               />
               <Row gap={space.md}>
-                <Field label="Expiry" value={expiry} onChangeText={setExpiry} placeholder="MM/YY" style={{ flex: 1 }} />
+                <Field
+                  label="Expiry"
+                  value={expiry}
+                  onChangeText={(t) => setExpiry((prev) => formatExpiryInput(t, prev))}
+                  placeholder="MM/YY"
+                  keyboardType="numeric"
+                  maxLength={5}
+                  style={{ flex: 1 }}
+                />
                 <Field
                   label="CVV"
                   value={cvv}
@@ -996,6 +1086,15 @@ function CardFormModal({
                     : 'What the account holds today. Payments and transfers you record move it from here.'}
                 </Text>
               </View>
+              {showForeignAccount ? (
+                <Field
+                  label={`Current balance (${foreignCurrency})`}
+                  value={foreignBalanceText}
+                  onChangeText={(text) => setForeignBalanceText(text.replace(/[^0-9.\-]/g, ''))}
+                  placeholder={`What the ${foreignCurrency} side holds today`}
+                  keyboardType="decimal-pad"
+                />
+              ) : null}
             </>
           )}
 
@@ -1015,6 +1114,16 @@ function CardFormModal({
                 options={CURRENCY_OPTIONS(homeCurrency)}
                 onSelect={setCurrency}
               />
+              <Field
+                label={`Amount owed (${currency})`}
+                value={balanceText}
+                onChangeText={(text) => setBalanceText(text.replace(/[^0-9.\-]/g, ''))}
+                placeholder="As your card statement shows it"
+                keyboardType="decimal-pad"
+              />
+              <Text variant="caption" tone="muted">
+                What you owe on this card today. Purchases add to it; payments to the card take it down.
+              </Text>
             </View>
           ) : null}
 

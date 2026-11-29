@@ -3,7 +3,8 @@ import { cancelReversals } from '../smsInbox';
 import { parseSms, reversedCharge, type ParsedSms } from '../smsParser';
 import { accountLabelFor, reconcileSms, type BoardSlice } from '../smsReconcile';
 import { accountFragmentOf } from '../accountMasks';
-import { buildLedgers, type LedgerInput } from '~/features/accounts/logic/accountLedger';
+import { buildLedgers, foreignLegId, type LedgerInput } from '~/features/accounts/logic/accountLedger';
+import { withForeignAmount } from '~/features/accounts/logic/balanceCheckpoints';
 
 /**
  * Money-correctness regressions found by running the app over a copy of the
@@ -98,5 +99,49 @@ describe('a payment on a card’s foreign-currency leg leaves the rupee balance 
 
   it('still debits the primary leg', () => {
     expect(buildLedgers(input(null)).get('salary')!.balanceMinor).toBe(100_000 - 58_995_000);
+  });
+});
+
+describe('a foreign-currency leg keeps its own exact balance', () => {
+  const interestLine = { id: 'int', name: 'Interest', type: 'income' as const, frequency: 'ongoing' as const, plannedMinor: 0, planTargetMinor: null, onceInPeriod: null, createdAt: new Date('2026-10-01'), cardId: 'salary' };
+  const input = (txns: LedgerInput['transactions'], currency: string | null = 'LKR'): LedgerInput => ({
+    accounts: [{ id: 'salary', openingBalanceMinor: 100_000, startPeriod: '2026-10', currency, foreignCurrency: 'USD' }],
+    lines: [interestLine],
+    states: [],
+    transactions: txns,
+    transfers: [],
+    incomes: [],
+    sourceCardId: null,
+    currentPeriod: '2026-11',
+    // A deliberately different rate, so any round-trip through it shows.
+    toAccount: (m) => m,
+    toHome: (m) => m,
+  });
+
+  it('adds USD 5.51 interest as 5.51 on the USD leg, not converted', () => {
+    const ledgers = buildLedgers(input([
+      { id: 't', subcategoryId: 'int', period: '2026-10', name: 'Interest Capitalise', amountMinor: 165_300, date: new Date(2026, 9, 26), cardId: null, cardLeg: 'foreign', foreignAmountMinor: 551, foreignCurrency: 'USD' },
+    ]));
+    expect(ledgers.get('salary')!.balanceMinor).toBe(100_000);
+    expect(ledgers.get(foreignLegId('salary'))!.balanceMinor).toBe(551);
+  });
+
+  it('recovers the USD figure of an entry confirmed before it was stored', () => {
+    const legacy = withForeignAmount({
+      amountMinor: 165_300, cardLeg: 'foreign', foreignAmountMinor: null, foreignCurrency: null,
+      note: 'Your A/C No: ********7427 is credited with USD5.51 on 26 OCT 2026 ref: Interest Capitalise. Your bal is USD5,212.67.',
+    });
+    expect([legacy.foreignAmountMinor, legacy.foreignCurrency]).toEqual([551, 'USD']);
+  });
+
+  it('a wholly-USD account books the bank’s USD figure, not a rate round-trip', () => {
+    const ledgers = buildLedgers({
+      ...input([
+        { id: 't', subcategoryId: 'int', period: '2026-10', name: 'Interest', amountMinor: 165_300, date: new Date(2026, 9, 26), cardId: null, foreignAmountMinor: 551, foreignCurrency: 'USD' },
+      ], 'USD'),
+      accounts: [{ id: 'salary', openingBalanceMinor: 0, startPeriod: '2026-10', currency: 'USD' }],
+      toAccount: (m) => Math.round(m / 301),
+    });
+    expect(ledgers.get('salary')!.balanceMinor).toBe(551);
   });
 });

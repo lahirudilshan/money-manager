@@ -1,5 +1,6 @@
 import './harness/nativeMocks';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { unseal, useTestBackupKey } from './harness/testBackupKey';
 
 /**
  * Deletes survive a Drive sync — over the REAL store, repositories and SQL.
@@ -23,8 +24,9 @@ const gateway = {
     const body = request.body ?? '';
     // A media PATCH is the file itself; a multipart create carries metadata
     // first and the file in the second part.
-    driveFile =
-      request.method === 'PATCH' ? body : body.split('\r\n').filter((l) => l.startsWith('{'))[1];
+    driveFile = unseal(
+      request.method === 'PATCH' ? body : body.split('\r\n').filter((l) => l.startsWith('{'))[1],
+    );
     return { id: 'sync' };
   },
   download: async () => ({ ok: driveFile != null, contents: driveFile ?? undefined }),
@@ -34,6 +36,7 @@ const fileRows = (table: string) =>
   (JSON.parse(driveFile!) as Record<string, Record<string, unknown>[]>)[table] ?? [];
 
 beforeAll(async () => {
+  await useTestBackupKey();
   (await import('~/db/client')).initialiseDatabase();
   store = await import('~/store/useAppStore');
   backupRepo = await import('~/features/backup/logic/backupRepo');

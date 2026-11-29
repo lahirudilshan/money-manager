@@ -39,34 +39,34 @@ describe('decodeSmsParam', () => {
 
 describe('extractSmsFromUrl', () => {
   it('extracts a properly encoded deep link', () => {
-    const url = `moneymanager://sms?text=${encodeURIComponent(SMS)}`;
+    const url = `dayly://sms?text=${encodeURIComponent(SMS)}`;
     expect(extractSmsFromUrl(url)).toBe(SMS);
   });
 
   it('extracts an unencoded deep link (the common Shortcut mistake)', () => {
-    expect(extractSmsFromUrl(`moneymanager://sms?text=${SMS}`)).toBe(SMS);
+    expect(extractSmsFromUrl(`dayly://sms?text=${SMS}`)).toBe(SMS);
   });
 
   it('keeps the whole message when it contains an ampersand', () => {
     const text = 'debited LKR 500.00 at M&S FOOD on 24/07/2026';
-    expect(extractSmsFromUrl(`moneymanager://sms?text=${text}`)).toBe(text);
+    expect(extractSmsFromUrl(`dayly://sms?text=${text}`)).toBe(text);
   });
 
   it('keeps the whole message when it contains a hash', () => {
     const text = 'debited LKR 500.00 at SHOP #12 on 24/07/2026';
-    expect(extractSmsFromUrl(`moneymanager://sms?text=${text}`)).toBe(text);
+    expect(extractSmsFromUrl(`dayly://sms?text=${text}`)).toBe(text);
   });
 
   it('handles text= appearing as a later parameter', () => {
-    expect(extractSmsFromUrl('moneymanager://sms?src=auto&text=hello%20world')).toBe('hello world');
+    expect(extractSmsFromUrl('dayly://sms?src=auto&text=hello%20world')).toBe('hello world');
   });
 
   it('returns null when there is no text parameter', () => {
-    expect(extractSmsFromUrl('moneymanager://sms')).toBeNull();
+    expect(extractSmsFromUrl('dayly://sms')).toBeNull();
   });
 
   it('returns null for an empty text parameter', () => {
-    expect(extractSmsFromUrl('moneymanager://sms?text=')).toBeNull();
+    expect(extractSmsFromUrl('dayly://sms?text=')).toBeNull();
   });
 
   it('returns null for an empty url', () => {
@@ -75,9 +75,9 @@ describe('extractSmsFromUrl', () => {
 
   /** The point of all of the above: every delivery shape must still parse. */
   it.each([
-    ['encoded', `moneymanager://sms?text=${encodeURIComponent(SMS)}`],
-    ['unencoded', `moneymanager://sms?text=${SMS}`],
-    ['double-encoded', `moneymanager://sms?text=${encodeURIComponent(encodeURIComponent(SMS))}`],
+    ['encoded', `dayly://sms?text=${encodeURIComponent(SMS)}`],
+    ['unencoded', `dayly://sms?text=${SMS}`],
+    ['double-encoded', `dayly://sms?text=${encodeURIComponent(encodeURIComponent(SMS))}`],
   ])('yields a parseable transaction from a %s link', (_label, url) => {
     const text = extractSmsFromUrl(url)!;
     const parsed = parseSms(text);
@@ -95,26 +95,26 @@ describe('real Shortcut URL shapes', () => {
   it('accepts a case-variant text parameter', () => {
     // A hand-built Shortcut easily produces `Text=`; rejecting it looked
     // exactly like the deep link never firing.
-    expect(extractSmsFromUrl(`moneymanager://sms?TEXT=${encodeURIComponent(SMS)}`)).toBe(SMS);
-    expect(extractSmsFromUrl(`moneymanager://sms?Text=${encodeURIComponent(SMS)}`)).toBe(SMS);
+    expect(extractSmsFromUrl(`dayly://sms?TEXT=${encodeURIComponent(SMS)}`)).toBe(SMS);
+    expect(extractSmsFromUrl(`dayly://sms?Text=${encodeURIComponent(SMS)}`)).toBe(SMS);
   });
 
   it('accepts the host-less triple-slash form', () => {
-    expect(extractSmsFromUrl(`moneymanager:///sms?text=${encodeURIComponent(SMS)}`)).toBe(SMS);
+    expect(extractSmsFromUrl(`dayly:///sms?text=${encodeURIComponent(SMS)}`)).toBe(SMS);
   });
 
   it('accepts a trailing slash before the query', () => {
-    expect(extractSmsFromUrl(`moneymanager://sms/?text=${encodeURIComponent(SMS)}`)).toBe(SMS);
+    expect(extractSmsFromUrl(`dayly://sms/?text=${encodeURIComponent(SMS)}`)).toBe(SMS);
   });
 
   it('still returns null when there is genuinely no text parameter', () => {
-    expect(extractSmsFromUrl('moneymanager://sms')).toBeNull();
-    expect(extractSmsFromUrl('moneymanager://sms?other=1')).toBeNull();
+    expect(extractSmsFromUrl('dayly://sms')).toBeNull();
+    expect(extractSmsFromUrl('dayly://sms?other=1')).toBeNull();
   });
 
   it('does not match a parameter that merely ends in "text"', () => {
     // `?context=` must not be mistaken for `?text=`.
-    expect(extractSmsFromUrl('moneymanager://sms?context=abc')).toBeNull();
+    expect(extractSmsFromUrl('dayly://sms?context=abc')).toBeNull();
   });
 });
 
@@ -125,7 +125,7 @@ describe('real Shortcut URL shapes', () => {
  */
 describe('looksTruncated', () => {
   it('flags the doubled-scheme case seen on device', () => {
-    expect(looksTruncated('moneymanager://sms?text=HNB')).toBe(true);
+    expect(looksTruncated('dayly://sms?text=HNB')).toBe(true);
   });
 
   it('flags a bare first word', () => {

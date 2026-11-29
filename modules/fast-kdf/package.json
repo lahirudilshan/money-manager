@@ -1,0 +1,10 @@
+{
+  "name": "fast-kdf",
+  "version": "1.0.0",
+  "description": "Native PBKDF2-HMAC-SHA256 (CommonCrypto) so the backup password key derives in well under a second instead of minutes in JS.",
+  "license": "MIT",
+  "author": "Dayly",
+  "homepage": "https://github.com/expo/expo",
+  "private": true,
+  "main": "index.ts"
+}

@@ -196,3 +196,74 @@ export async function fetchAppConfig(): Promise<RemoteAppConfig> {
     return {};
   }
 }
+
+/**
+ * A message template as the catalog serves and accepts it — the bank's fixed
+ * wording with typed slots and no digits (see smsTemplates.ts). The server
+ * rejects any skeleton containing a digit, and publishes one only after
+ * several devices independently sent the identical skeleton, so a name that
+ * slipped into one device's template is never shared.
+ */
+export interface SharedTemplate {
+  skeleton: string;
+  direction: 'debit' | 'credit' | 'bill';
+  kind: string;
+  currency: string | null;
+}
+
+function isSharedTemplate(row: unknown): row is SharedTemplate {
+  const t = row as Partial<SharedTemplate> | null;
+  return (
+    !!t &&
+    typeof t.skeleton === 'string' &&
+    t.skeleton.length > 0 &&
+    !/\d/.test(t.skeleton) &&
+    (t.direction === 'debit' || t.direction === 'credit' || t.direction === 'bill') &&
+    typeof t.kind === 'string' &&
+    (t.currency === null || typeof t.currency === 'string')
+  );
+}
+
+/** Every published template. Empty on any failure — see `pullRules`. */
+export async function pullTemplates(): Promise<SharedTemplate[]> {
+  if (!isCatalogConfigured()) return [];
+  try {
+    const response = await fetchWithTimeout(`${BASE_URL}/api/templates`, SYNC_TIMEOUT_MS, {
+      headers: apiHeaders(),
+    });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { templates?: unknown };
+    return Array.isArray(body.templates) ? body.templates.filter(isSharedTemplate) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Offer templates the user confirmed. Rebuilt field by field, exactly like
+ * `pushObservations`, so nothing else can ride along. Resolves to the number
+ * accepted, 0 on any failure.
+ */
+export async function pushTemplates(deviceId: string, templates: readonly SharedTemplate[]): Promise<number> {
+  if (!isCatalogConfigured() || templates.length === 0) return 0;
+  try {
+    const response = await fetchWithTimeout(`${BASE_URL}/api/templates`, SYNC_TIMEOUT_MS, {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        deviceId,
+        templates: templates.map((t) => ({
+          skeleton: t.skeleton,
+          direction: t.direction,
+          kind: t.kind,
+          currency: t.currency ?? null,
+        })),
+      }),
+    });
+    if (!response.ok) return 0;
+    const body = (await response.json()) as { accepted?: unknown };
+    return typeof body.accepted === 'number' ? body.accepted : 0;
+  } catch {
+    return 0;
+  }
+}

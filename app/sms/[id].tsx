@@ -55,7 +55,7 @@ import {
   proposalForHint, proposalKeyFor,
 } from '~/features/sms/logic/hintCatalog';
 import { extractStatementBill } from '~/features/sms/logic/smsParser';
-import { accountLabelFor } from '~/features/sms/logic/smsReconcile';
+import { accountLabelFor, statedForeign } from '~/features/sms/logic/smsReconcile';
 import { accountFragmentOf } from '~/features/sms/logic/accountMasks';
 import { UsageChart } from '~/features/budget/components/UsageChart';
 import { meterReadingRepo } from '../../src/db/repositories';
@@ -340,6 +340,8 @@ export default function SmsDraftModal() {
   const hintMeta = hint ? HINT_META[hint] : null;
   const isCredit = parsed.direction === 'credit';
   const amountMinor = parseAmount(amountText) ?? draft.amountMinor;
+  // What the bank said in its own currency (USD interest, a USD salary).
+  const statedFx = statedForeign(draft, state.currency);
 
   /*
    * Only complain once the field differs from what the SMS said.
@@ -407,6 +409,7 @@ export default function SmsDraftModal() {
     // original charge before reaching the UI at all.
     reversal: 'Refund',
     loan_payment: 'Loan payment',
+    bill_payment: 'Bill paid',
     // Filed automatically onto the shared charges line, so this label is only
     // seen on a fee the user opened from history.
     bank_charge: 'Bank charge',
@@ -723,8 +726,18 @@ export default function SmsDraftModal() {
             <Label>{isCredit ? 'Money in' : 'Amount'}</Label>
             <Text variant="hero" color={isCredit ? colors.completed : colors.ink}>
               {isCredit ? '+ ' : ''}
-              {formatMoney(amountMinor, { showDecimals: true })}
+              {statedFx
+                ? formatMoney(statedFx.amountMinor, { currency: statedFx.currency, showDecimals: true })
+                : formatMoney(amountMinor, { showDecimals: true })}
             </Text>
+            {/* A USD message stays USD; the budget still counts it in rupees. */}
+            {statedFx ? (
+              <Text variant="caption" tone="muted">
+                {statedFx.amountMinor === amountMinor && !draft.foreign
+                  ? 'No exchange rate yet — set one in Settings to count it in your budget'
+                  : `≈ ${formatMoney(amountMinor, { showDecimals: true })} in your budget`}
+              </Text>
+            ) : null}
           </View>
 
           <Text variant="caption" tone="muted" style={{ fontStyle: 'italic' }}>
@@ -797,7 +810,7 @@ export default function SmsDraftModal() {
         {/* The shared money input, so this field formats and validates exactly
             like every other amount in the app. */}
         <AmountField
-          label="Amount"
+          label={statedFx ? `Amount in ${state.currency} (for your budget)` : "Amount"}
           hero={false}
           currency={state.currency}
           value={amountText}

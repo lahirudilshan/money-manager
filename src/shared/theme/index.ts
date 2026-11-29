@@ -36,6 +36,9 @@ export const palette = {
     accentInk: '#0A5BC4',
     gradientStart: '#0F6FDE',
     gradientEnd: '#0FA8A0',
+    // AI's own mark — pink → purple, so it never reads as Smart Detect's blue.
+    aiGradientStart: '#E0468A',
+    aiGradientEnd: '#7C3AED',
 
     // Status progression: pending -> transferred -> completed. Full-strength
     // marks; the Soft pairs are tints for chip backgrounds. Distinct from the
@@ -73,6 +76,8 @@ export const palette = {
     accentInk: '#7DBBFF',
     gradientStart: '#1E7FE0',
     gradientEnd: '#1FBFAE',
+    aiGradientStart: '#F0609E',
+    aiGradientEnd: '#9466F5',
 
     pending: '#E3A94F',
     pendingSoft: '#2E240F',

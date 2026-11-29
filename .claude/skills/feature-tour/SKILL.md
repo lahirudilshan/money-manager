@@ -5,8 +5,8 @@ description: Keep Dayly's welcome feature tour and terms current. Use whenever a
 
 # Keeping the feature tour and terms current
 
-The first screen (`app/onboarding/terms.tsx`, also shown once to existing
-users when the terms version goes up) shows every feature as a card that rises in as you scroll —
+The first screen (`app/onboarding/terms.tsx`, shown once — to a new
+user, or an existing user who never agreed to any version) shows every feature as a card that rises in as you scroll —
 no carousel, nothing hidden — then five short terms. Both are DATA, so a feature
 change is a data edit — never a layout change.
 
@@ -46,8 +46,10 @@ This is a TERMS change, not just a tour change:
    in `points`). Keep the AI point honest about exactly what is sent — today the
    person's name, age and known conditions go with the report.
 2. Update `app/settings/ai.tsx` ("Where AI is used" / "What is sent") to match.
-3. Raise `TERMS_VERSION` so every user sees the screen again and agrees to the
-   new version. Do NOT raise it for wording-only edits.
+3. Raise `TERMS_VERSION` so the stored acceptance records the new terms. It
+   does NOT re-show the screen: someone who agreed once is never asked again
+   (the user's call — it kept reappearing every release). Do NOT raise it for
+   wording-only edits.
 
 ## Check
 
