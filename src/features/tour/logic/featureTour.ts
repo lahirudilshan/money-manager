@@ -54,6 +54,15 @@ export const TOUR: TourSlide[] = [
     example: '“LKR 4,250 spent at Keells” → Groceries',
   },
   {
+    key: 'accounts',
+    icon: 'swap-horizontal-outline',
+    color: 'accent',
+    title: 'Accounts that add up',
+    line: 'Move money; see when an account is short.',
+    example: 'Online · short LKR 33,000 · Move in',
+    isNew: true,
+  },
+  {
     key: 'loans',
     icon: 'pie-chart-outline',
     color: 'pending',
@@ -76,6 +85,16 @@ export const TOUR: TourSlide[] = [
     title: 'Backup & App lock',
     line: 'Encrypted Drive backups, locked with Face ID.',
     example: 'Backed up today · 9:41',
+  },
+  {
+    key: 'reminders',
+    icon: 'alarm-outline',
+    color: addOnColor('reminders'),
+    title: 'Reminders that ring',
+    line: 'Rings until you tap Got it, even on silent.',
+    example: 'Pay rent · 6:00 PM · Got it ✓',
+    addOn: true,
+    isNew: true,
   },
   {
     key: 'health',

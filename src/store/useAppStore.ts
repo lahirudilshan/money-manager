@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import { createSmsSlice, recordBalanceCheckpoints } from '~/store/smsSlice';
+import { autoReceiveIncome, createSmsSlice, recordBalanceCheckpoints } from '~/store/smsSlice';
+import { attributeSmsPayments, repairSmsPaymentTimes, sameEventDuplicatePayments } from '~/features/accounts/logic/attributeSmsPayments';
+import { alertMoment, checkpointFromSms } from '~/features/accounts/logic/balanceCheckpoints';
+import { sequenceCheckpoints } from '~/features/accounts/logic/balanceChain';
 import { createActionsSelector, type ActionsOf } from '~/store/selectActions';
 import { buildSchedule, paymentsElapsed, remainingBalance } from '~/features/loans/logic/amortization';
 import { setDisplayCurrency, sumMinor, type Minor } from '~/shared/lib/money';
@@ -7,11 +10,14 @@ import type { AccountMove, AccountTransfer, BalanceCheckpoint } from '~/db/schem
 import { faceValue, plannedForAccount, toLedgerLines } from '~/features/accounts/logic/accountLedger';
 import { fromHomeMinor } from '~/features/accounts/logic/accountCurrency';
 import type { PlanId } from '~/features/budget/logic/plans';
+import { planForwardRefile } from '~/features/budget/logic/incomeArrival';
 import {
   INCOME_CATEGORY_COLOR,
   INCOME_CATEGORY_ICON,
   INCOME_CATEGORY_NAME,
+  findIncomeCategory,
   planIncomeCategory,
+  planIncomeRepair,
 } from '~/features/budget/logic/incomeCategory';
 import {
   hasSiblingTie,
@@ -102,6 +108,7 @@ import {
   type SubcategoryStatus,
 } from '~/features/budget/logic/planning';
 import { resolveBrand } from '~/shared/data/banks';
+import { isForeignLine, staleForeignEstimates } from '~/features/budget/logic/foreignPlan';
 import { suggestCategoryIcon } from '~/shared/data/categoryIcons';
 import { groupColors } from '~/shared/theme';
 import {
@@ -130,6 +137,7 @@ import { observationsFrom, planCatalogMerge } from '~/features/sms/logic/catalog
 import {
   findGroupForProposal,
   findLineForHint,
+  proposalDeclined,
   proposalForHint,
   proposalKeyFor,
 } from '~/features/sms/logic/hintCatalog';
@@ -217,7 +225,7 @@ import {
   type NewHealthPerson,
 } from '../db/schema';
 import { isHouseScopedHint, isHouseScopedName, PLACEHOLDER_HOUSES } from '~/features/budget/logic/houses';
-import { parseEnabled, toggleMiniApp, type MiniAppId } from '~/shared/lib/miniApps';
+import { parseEnabled, reorderMiniApps, toggleMiniApp, type MiniAppId } from '~/shared/lib/miniApps';
 import { readCachedRates } from '~/features/rates/logic/bankRatesApi';
 import {
   parseRateTable,
@@ -363,6 +371,12 @@ export interface AppState {
   recentAccountMessages: ParsedSms[];
   /** Tails hidden from the unknown-account rows — see `ignoreUnknownAccount`. */
   ignoredAccountTails: string[];
+  /**
+   * Accounts the user took OFF "Always match the bank" — on by default for
+   * every bank account. Read through `matchedBankIds`. See SETTINGS_KEYS.bankMatchOff.
+   */
+  bankMatchOff: string[];
+  setAlwaysMatchBank: (cardId: string, on: boolean) => void;
 
   /**
    * The learned merchant → line map, mirrored from the database so
@@ -396,6 +410,10 @@ export interface AppState {
    */
   miniApps: string;
   setMiniAppEnabled: (id: MiniAppId, on: boolean) => void;
+  /** Saved home-grid order of add-on ids, raw — see `enabledMiniApps`. */
+  miniAppsOrder: string;
+  /** Persist the home grid's new arrangement of the visible add-ons. */
+  setMiniAppsOrder: (visibleIds: string[]) => void;
 
   /** Vehicles for the fuel mini-app. Empty unless it has been used. */
   vehicles: Vehicle[];
@@ -520,6 +538,11 @@ export interface AppState {
    * together, so they cannot drift from each other.
    */
   refreshBoard: () => void;
+  /**
+   * Re-derive the home-currency plan of every line set in another currency
+   * ("Salary, USD 2,500") from today's rate. See features/budget/logic/foreignPlan.
+   */
+  reestimateForeignLines: () => void;
   /** Reload the settings-backed slice, and republish the display currency. */
   refreshSettings: () => void;
   /** Reload the mini-app tables (vehicles, health people). */
@@ -587,11 +610,50 @@ export interface AppState {
    */
   toggleAccountTransfer: (cardId: string) => void;
   /**
+   * Money moved between the user's own accounts, recorded by hand: a top-up,
+   * a rebalance, a USD→LKR conversion at the rate the bank gave. `sentMinor`
+   * in the sending leg's currency, `receivedMinor` in the receiving one's —
+   * they differ exactly when currencies do. `fromCardId` null: from outside.
+   */
+  moveMoney: (move: {
+    fromCardId: string | null;
+    fromLeg?: 'foreign' | null;
+    toCardId: string;
+    toLeg?: 'foreign' | null;
+    sentMinor: number;
+    receivedMinor: number;
+    at: Date;
+    note?: string | null;
+  }) => void;
+  /** Undo a hand-recorded move. */
+  removeMove: (id: string) => void;
+  /**
+   * Record money moved INTO an account for the viewed month, as the user
+   * states it: how much (in the receiving account's currency), when, and from
+   * which account — a card id, `EXTERNAL_SOURCE`, or null for the salary account.
+   */
+  recordAccountTransfer: (
+    cardId: string,
+    move: { amountMinor: number; at: Date; fromCardId: string | null; matchedAmountMinor?: number | null },
+    /** The month this funds — next month's, sent early on the 30th. Default: the board's month. */
+    period?: string,
+  ) => void;
+  /**
    * The user says this account holds `balanceMinor` NOW — from their banking
    * app. Recorded as a checkpoint the ledger anchors to.
    */
   /** `leg: 'foreign'` sets the card's second-currency balance, in that currency. */
-  setAccountBalance: (cardId: string, balanceMinor: Minor, leg?: 'foreign') => void;
+  /**
+   * The user's own figure for an account. `at` dates it in the past — "use the
+   * bank's balance from its last SMS" anchors at that message, so entries
+   * recorded after it still count. `note` labels the statement line.
+   */
+  setAccountBalance: (
+    cardId: string,
+    balanceMinor: Minor,
+    leg?: 'foreign',
+    options?: { at?: Date; note?: string },
+  ) => void;
   /**
    * Mark every category an account funds as transferred — one-way, for the
    * automatic confirmation from a matching bank credit. Returns whether
@@ -665,6 +727,11 @@ export interface AppState {
     houseScoped?: boolean;
     /** Default house for this line's payments — see core/houses.ts. */
     houseId?: string | null;
+    /** A figure set in another currency — see features/budget/logic/foreignPlan. */
+    foreignAmountMinor?: Minor | null;
+    foreignCurrency?: string | null;
+    /** An income that funds next month — see `fundsNextMonth` in paymentMonth.ts. */
+    fundsNextMonth?: boolean | null;
   }) => Subcategory;
   updateSubcategory: (id: string, patch: Partial<Subcategory>) => void;
   deleteSubcategory: (id: string) => void;
@@ -801,6 +868,11 @@ export interface AppState {
       /** Which property this payment was for — see core/houses.ts. */
       houseId?: string | null;
       /**
+       * The month ("YYYY-MM") the payment is FOR, when the user picked one.
+       * Absent: worked out by `paymentMonth` (a late salary is last month's).
+       */
+      period?: string;
+      /**
        * SPLIT this payment across several budget lines.
        *
        * One 5,000 shop is one debit and one SMS, but often not one budget line
@@ -816,6 +888,8 @@ export interface AppState {
   ) => void;
   /** Discard a queued draft without logging it. */
   dismissDraft: (draftId: string) => void;
+  /** The message was money moving between the user's own accounts, recorded as a move — not income or spend. */
+  resolveDraftAsMove: (draftId: string) => void;
   /**
    * "This account is my <bill>": teach every account named by these messages
    * to land on that line — a card's payment receipts on the card's bill, the
@@ -1048,6 +1122,18 @@ function learnBalancesFromHistory(get: () => AppState): void {
     .map((raw) => ({ raw, sms: parseSms(raw) }))
     .filter((entry): entry is { raw: string; sms: ParsedSms } => entry.sms !== null);
   recordBalanceCheckpoints(get, entries);
+  /*
+   * Own-account transfers never enter Smart Detect — they live only in the
+   * log — but their alerts still anchored a balance. Give those checkpoints
+   * their amounts too (update only: the log never creates a balance here).
+   */
+  const { cards, currency } = get();
+  for (const row of smsLogRepo.recent(5000, 'skipped')) {
+    const sms = parseSms(row.raw);
+    if (!sms) continue;
+    const cp = checkpointFromSms(sms, cards, currency);
+    if (cp?.amountMinor != null) balanceCheckpointRepo.fillAmount(fingerprintMessage(row.raw), cp.amountMinor);
+  }
 }
 
 /**
@@ -1065,6 +1151,60 @@ function repairAccountTails(): void {
     if (tail.length === 4 && card.last4 !== tail) patch.last4 = tail;
     if (foreignTail.length === 4 && card.foreignLast4 !== foreignTail) patch.foreignLast4 = foreignTail;
     if (Object.keys(patch).length > 0) cardRepo.update(card.id, patch);
+  }
+}
+
+/**
+ * Payments saved from an SMS before account matching worked, moved onto the
+ * account their message names (see attributeSmsPayments). Idempotent: once a
+ * payment carries its account it is never looked at again.
+ */
+function repairSmsPaymentAccounts(): void {
+  const lines = new Map(subcategoryRepo.all().map((line) => [line.id, line]));
+  const categoryCard = new Map(categoryRepo.all().map((category) => [category.id, category.cardId]));
+  const patches = attributeSmsPayments({
+    payments: transactionRepo.all(),
+    lineAccount: (id) => {
+      const line = lines.get(id);
+      return line ? (line.cardId ?? categoryCard.get(line.categoryId) ?? null) : null;
+    },
+    accounts: cardRepo.all(),
+    homeCurrency: settingsRepo.get(SETTINGS_KEYS.currency) || 'LKR',
+    parse: parseSms,
+  });
+  for (const patch of patches) transactionRepo.update(patch.id, { cardId: patch.cardId, cardLeg: patch.cardLeg });
+}
+
+/** SMS payments whose time was lost to a UTC-midnight date — see `repairSmsPaymentTimes`. */
+function repairSmsPaymentTimesAtLaunch(): void {
+  const patches = repairSmsPaymentTimes({
+    payments: transactionRepo.all(),
+    parse: parseSms,
+    moment: alertMoment,
+  });
+  for (const patch of patches) transactionRepo.update(patch.id, { date: patch.date });
+}
+
+/**
+ * Undo a skip rule that was wrong (2026-11-30): the second of DFCC's two
+ * loan deductions was hidden as "the rest of an installment already counted".
+ * Both are real deductions; the hidden one goes back to Smart Detect.
+ * Idempotent: once reopened, the row is pending and the log says so.
+ */
+function reopenWronglySkippedLoanDeductions(): void {
+  for (const fingerprint of smsInboxRepo.skippedWithReason(
+    'Rest of a loan installment already counted in full on the earlier alert',
+  )) {
+    if (smsInboxRepo.reopen(fingerprint)) {
+      smsLogRepo.setOutcome(fingerprint, 'queued', 'Back for review: a real loan deduction');
+    }
+  }
+}
+
+/** Payments saved twice from one re-sent bank event — see `sameEventDuplicatePayments`. */
+function removeSameEventDuplicatesAtLaunch(): void {
+  for (const id of sameEventDuplicatePayments({ payments: transactionRepo.all(), parse: parseSms })) {
+    transactionRepo.remove(id);
   }
 }
 
@@ -1088,6 +1228,70 @@ function ensureIncomeCategory(): void {
   }
   if (plan.recolorId) categoryRepo.update(plan.recolorId, { color: INCOME_CATEGORY_COLOR });
   if (plan.reorder) categoryRepo.reorder(plan.reorder);
+}
+
+/**
+ * Once: give each declared income its own line in the Income category, move
+ * its arrivals there, and archive "Bank transfers in" (not income). See
+ * `planIncomeRepair`.
+ */
+export function repairIncomeCategory(): void {
+  if (settingsRepo.get(SETTINGS_KEYS.incomeRepairDone) === 'true') return;
+  const categories = categoryRepo.all();
+  const lines = subcategoryRepo.all();
+  const incomeCategory = findIncomeCategory(categories, lines);
+  if (!incomeCategory) return;
+  const plan = planIncomeRepair({
+    incomeCategoryId: incomeCategory.id,
+    incomes: incomeRepo.all(),
+    lines,
+    transactions: transactionRepo.all(),
+    rules: merchantRuleRepo.all(),
+  });
+  const lineFor = new Map<string, string>();
+  for (const income of incomeRepo.all()) {
+    const own = lines.find(
+      (line) => line.type === 'income' && line.archivedAt == null && line.name.trim().toLowerCase() === income.name.trim().toLowerCase(),
+    );
+    if (own) lineFor.set(income.id, own.id);
+  }
+  for (const create of plan.createLines) {
+    const created = subcategoryRepo.create({
+      name: create.name,
+      type: 'income',
+      categoryId: incomeCategory.id,
+      plannedMinor: create.plannedMinor,
+      cardId: create.cardId,
+      icon: create.icon,
+      dueDay: 25,
+      frequency: 'monthly',
+      sortOrder: -1,
+    });
+    lineFor.set(create.incomeId, created.id);
+  }
+  for (const move of plan.moveTxns) {
+    const target = lineFor.get(move.incomeId);
+    if (target) transactionRepo.update(move.txnId, { subcategoryId: target });
+  }
+  for (const move of plan.moveRules) {
+    const target = lineFor.get(move.incomeId);
+    if (target) merchantRuleRepo.retarget(move.ruleId, target);
+  }
+  for (const id of plan.dropRules) merchantRuleRepo.remove(id);
+  for (const id of plan.archiveLines) subcategoryRepo.archive(id);
+  settingsRepo.set(SETTINGS_KEYS.incomeRepairDone, 'true');
+}
+
+/**
+ * Once: move a forward income's arrivals (salary on the 25th) into the month
+ * they fund — see `planForwardRefile`.
+ */
+function refileForwardIncome(): void {
+  if (settingsRepo.get(SETTINGS_KEYS.incomeForwardRefileDone) === 'true') return;
+  for (const move of planForwardRefile(subcategoryRepo.all(), transactionRepo.all())) {
+    transactionRepo.update(move.txnId, { period: move.period });
+  }
+  settingsRepo.set(SETTINGS_KEYS.incomeForwardRefileDone, 'true');
 }
 
 function repairCategorySortOrder(): void {
@@ -1177,7 +1381,7 @@ function paidAmountFor(state: AppState, subcategoryId: string): Minor | null {
   return faceValue(line);
 }
 
-export { learnTransferAmountsFromHistory, learnBalancesFromHistory, repairAccountTails };
+export { learnTransferAmountsFromHistory, learnBalancesFromHistory, repairAccountTails, repairSmsPaymentAccounts, repairSmsPaymentTimesAtLaunch, removeSameEventDuplicatesAtLaunch };
 
 /** True while an automatic backup runs, so a launch and a resume cannot overlap. */
 let autoBackupRunning = false;
@@ -1310,11 +1514,13 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   recentAccountFragments: [],
   recentAccountMessages: [],
   ignoredAccountTails: [],
+  bankMatchOff: [],
   merchantRules: [],
   catalogSyncEnabled: true,
   catalogSyncedAt: null,
   catalogSyncing: false,
   miniApps: '',
+  miniAppsOrder: '',
   vehicles: [],
   healthPeople: [],
   trackedItems: [],
@@ -1329,6 +1535,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     repairGenericCategoryIcons();
     repairCategorySortOrder();
     ensureIncomeCategory();
+    repairIncomeCategory();
+    refileForwardIncome();
     repairSubcategorySortOrder();
     // Items added before "adding = first one in use" get their first entry.
     try {
@@ -1338,6 +1546,18 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
     repairFeePoisonedMerchantRules();
     repairAccountTails();
+    // After the tails: matching reads them.
+    repairSmsPaymentAccounts();
+    /*
+     * Once per install: these re-read every saved payment's message, and only
+     * rows saved by older versions need them — new intake prevents both.
+     */
+    if (settingsRepo.get(SETTINGS_KEYS.smsPaymentRepairDone) !== 'true') {
+      repairSmsPaymentTimesAtLaunch();
+      removeSameEventDuplicatesAtLaunch();
+      reopenWronglySkippedLoanDeductions();
+      settingsRepo.set(SETTINGS_KEYS.smsPaymentRepairDone, 'true');
+    }
     learnTransferAmountsFromHistory();
     get().refresh();
     // Needs the cards loaded (it matches messages to them), hence after refresh.
@@ -1410,6 +1630,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     // is re-parsed, or a learned format reads as unreadable until next launch.
     seedAndReloadTemplates();
     get().loadSmsDrafts();
+    // A salary credit already waiting is ticked now, not on the next import.
+    if (autoReceiveIncome(get) > 0) get().refreshBoard();
 
     /*
      * React to messages that arrive while the app is open. Never unsubscribed:
@@ -1472,12 +1694,66 @@ export const useAppStore = create<AppState>((set, get, api) => ({
         moves: accountMoveRepo.all(),
         lines: subcategoryRepo.allIncludingArchived(),
         categories: categoryRepo.allIncludingArchived(),
-        checkpoints: balanceCheckpointRepo.all(),
+        // Same-moment alerts in their real order — see `sequenceCheckpoints`.
+        checkpoints: sequenceCheckpoints(balanceCheckpointRepo.all()),
         chosenSourceCardId: settingsRepo.get(SETTINGS_KEYS.salaryCardId) ?? null,
       },
       incomes: incomeRepo.all(),
       loans: loanRepo.all(),
     });
+    get().reestimateForeignLines();
+  },
+
+  reestimateForeignLines() {
+    const state = get();
+    const context = {
+      homeCurrency: state.currency || 'LKR',
+      bankRates: state.bankRates,
+      rates: state.rates,
+      savedUsdRate: state.usdRate,
+    };
+    const bankIdOf = (line: { categoryId: string; cardId: string | null }) => {
+      const categoryCardId = state.categories.find((c) => c.id === line.categoryId)?.cardId ?? null;
+      const card = state.cards.find((c) => c.id === (line.cardId ?? categoryCardId));
+      if (!card) return null;
+      const brand = resolveBrand(card);
+      return brand.id === 'other' ? null : brand.id;
+    };
+
+    let changed = false;
+
+    /*
+     * A board income line seeded from a declared foreign income ("Salary",
+     * USD 2,500 at 300 → LKR 750,000) learns its currency once, so its plan
+     * starts following the rate. Only on an exact name AND amount match — the
+     * pair onboarding wrote together — so a line the user re-typed is untouched.
+     */
+    const foreignCurrency = salaryRateCurrency(state);
+    for (const line of state.subcategories) {
+      if (line.type !== 'income' || isForeignLine(line)) continue;
+      const declared = state.incomes.find(
+        (income) =>
+          income.isActive &&
+          income.foreignAmount != null &&
+          income.foreignAmount > 0 &&
+          income.name.trim().toLowerCase() === line.name.trim().toLowerCase() &&
+          income.amountMinor === line.plannedMinor,
+      );
+      if (!declared) continue;
+      subcategoryRepo.update(line.id, {
+        foreignAmountMinor: Math.round(declared.foreignAmount! * 100),
+        foreignCurrency,
+      });
+      changed = true;
+    }
+
+    const lines = changed ? subcategoryRepo.all() : state.subcategories;
+    for (const { id, plannedMinor } of staleForeignEstimates(lines, bankIdOf, context)) {
+      subcategoryRepo.update(id, { plannedMinor });
+      changed = true;
+    }
+    // Re-entrant by design: the second pass finds nothing stale and stops.
+    if (changed) get().refreshBoard();
   },
 
   refreshSettings() {
@@ -1550,7 +1826,19 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       catalogSyncEnabled: settingsRepo.get(SETTINGS_KEYS.catalogSync) !== 'false',
       catalogSyncedAt: settingsRepo.get(SETTINGS_KEYS.catalogSyncedAt) ?? null,
       miniApps: settingsRepo.get(SETTINGS_KEYS.miniApps) ?? '',
+      miniAppsOrder: settingsRepo.get(SETTINGS_KEYS.miniAppsOrder) ?? '',
+      bankMatchOff: readIdList(settingsRepo.get(SETTINGS_KEYS.bankMatchOff)),
     });
+    // Rates may have moved: foreign-currency lines re-estimate their plan.
+    get().reestimateForeignLines();
+  },
+
+  setAlwaysMatchBank(cardId, on) {
+    const next = on
+      ? get().bankMatchOff.filter((id) => id !== cardId)
+      : [...new Set([...get().bankMatchOff, cardId])];
+    settingsRepo.set(SETTINGS_KEYS.bankMatchOff, JSON.stringify(next));
+    set({ bankMatchOff: next });
   },
 
   refreshMiniAppData() {
@@ -2023,6 +2311,14 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     get().refreshSettings();
   },
 
+  setMiniAppsOrder(visibleIds) {
+    const next = reorderMiniApps(get().miniAppsOrder, visibleIds);
+    if (next === get().miniAppsOrder) return;
+    settingsRepo.set(SETTINGS_KEYS.miniAppsOrder, next);
+    // Nothing else reads this, so no refresh — just the one field.
+    set({ miniAppsOrder: next });
+  },
+
   addVehicle(input) {
     const created = vehicleRepo.create({ ...input, sortOrder: get().vehicles.length });
     get().refreshMiniAppData();
@@ -2276,6 +2572,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
 
     const proposal = proposalForHint(category);
     if (!proposal) return null;
+    if (proposalDeclined(category, subcategoryRepo.allIncludingArchived())) return null;
 
     /*
      * Prefer what the user already has, in two steps, so this can never grow a
@@ -2540,15 +2837,51 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     return true;
   },
 
-  setAccountBalance(cardId, balanceMinor, leg) {
+  setAccountBalance(cardId, balanceMinor, leg, options) {
     balanceCheckpointRepo.create({
       cardId,
       balanceMinor,
-      at: new Date(),
+      at: options?.at ?? new Date(),
       source: 'manual',
+      note: options?.note ?? null,
       leg: leg ?? null,
       fingerprint: null,
     });
+    get().refreshBoard();
+  },
+
+  moveMoney(move) {
+    if (move.receivedMinor <= 0) return;
+    accountMoveRepo.create({
+      fromCardId: move.fromCardId,
+      fromLeg: move.fromLeg ?? null,
+      toCardId: move.toCardId,
+      toLeg: move.toLeg ?? null,
+      period: periodKey(move.at),
+      amountMinor: move.receivedMinor,
+      sentMinor: move.fromCardId ? move.sentMinor : null,
+      date: move.at,
+      // Hand-recorded: no message to dedupe against. NULLs never collide.
+      fingerprint: null,
+      note: move.note?.trim() || null,
+    });
+    get().refreshBoard();
+  },
+
+  removeMove(id) {
+    accountMoveRepo.remove(id);
+    get().refreshBoard();
+  },
+
+  recordAccountTransfer(cardId, move, period) {
+    accountTransferRepo.setStatus(
+      cardId,
+      period ?? get().period,
+      'transferred',
+      move.matchedAmountMinor ?? null,
+      move.amountMinor,
+      { at: move.at, fromCardId: move.fromCardId },
+    );
     get().refreshBoard();
   },
 
@@ -2771,6 +3104,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       // Only meaningful on a house-scoped line; stored regardless so turning
       // scoping on later does not lose a default the caller already knew.
       houseId: input.houseId ?? null,
+      foreignAmountMinor: input.foreignAmountMinor ?? null,
+      foreignCurrency: input.foreignCurrency ?? null,
+      fundsNextMonth: input.fundsNextMonth ?? null,
       /*
        * The END of the sibling list, derived from the highest position in use
        * rather than from the sibling COUNT.
@@ -3364,3 +3700,13 @@ export * from './selectors';
  * captured at import time — which a `const` copy would freeze at null.
  */
 export { lastDrainReport } from './smsSlice';
+
+/** A JSON string[] setting, tolerant of a missing or hand-edited value. */
+function readIdList(raw: string | null | undefined): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}

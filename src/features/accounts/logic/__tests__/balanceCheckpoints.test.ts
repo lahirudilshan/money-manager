@@ -3,6 +3,7 @@ import { extractBalance, parseSms } from '~/features/sms/logic/smsParser';
 import { accountFragmentOf, matchAccountLeg } from '~/features/sms/logic/accountMasks';
 import { alertMoment, checkpointFromSms } from '../balanceCheckpoints';
 import { buildLedgers, type LedgerInput } from '../accountLedger';
+import { bankCheck } from '../ledgerStatement';
 
 /** Formats and account numbers from the user's own phone (2026-11-01). */
 const CARDS = [
@@ -66,6 +67,8 @@ describe('checkpointFromSms', () => {
       at: new Date(2026, 10, 1, 13, 44, 59),
       note: 'CEFTS Transfer Charges',
       leg: null,
+      // Signed, so same-minute alerts can be chained into their real order.
+      amountMinor: -2_500,
     });
   });
 
@@ -124,7 +127,9 @@ describe('the ledger anchored to the bank', () => {
     ...partial,
   });
 
-  it('holds what the bank last reported, plus what happened after', () => {
+  // 2026-12-01: with no balance typed, the account STARTS from the bank's
+  // first alert after recording began; later alerts never move the figure.
+  it('starts from the bank\'s balance once, then adds only what was recorded', () => {
     const ledgers = buildLedgers(
       base({
         lines: [{ id: 'g', name: 'Groceries', type: 'expense', frequency: 'ongoing', plannedMinor: 0, planTargetMinor: null, onceInPeriod: null, createdAt: new Date('2026-09-01'), cardId: 'bills' }],
@@ -132,16 +137,77 @@ describe('the ledger anchored to the bank', () => {
           { id: 'before', subcategoryId: 'g', period: '2026-10', name: 'shop', amountMinor: 500, date: new Date(2026, 9, 5) },
           { id: 'after', subcategoryId: 'g', period: '2026-10', name: 'shop', amountMinor: 300, date: new Date(2026, 9, 20) },
         ],
-        checkpoints: [{ cardId: 'bills', balanceMinor: 10_000, at: new Date(2026, 9, 10), source: 'sms' }],
+        checkpoints: [
+          { cardId: 'bills', balanceMinor: 10_000, at: new Date(2026, 9, 10), source: 'sms' },
+          // A later alert that disagrees (something unrecorded) does NOT move it.
+          { cardId: 'bills', balanceMinor: 4_000, at: new Date(2026, 9, 25), source: 'sms' },
+        ],
       }),
     );
     const bills = ledgers.get('bills')!;
     expect(bills.balanceMinor).toBe(10_000 - 300);
-    // The correction is a visible line of its own, at the bank's moment.
-    expect(bills.movements.find((m) => m.kind === 'adjustment')?.amountMinor).toBe(10_500);
+    expect(bills.startedFromBank).toEqual({ at: new Date(2026, 9, 10), balanceMinor: 10_000 });
+    const adjustments = bills.movements.filter((m) => m.kind === 'adjustment');
+    expect(adjustments).toHaveLength(1);
+    expect(adjustments[0]!.label).toBe("Starting balance (bank's)");
   });
 
-  it('does not guess for an account the bank reports on', () => {
+  it('a typed opening balance is never replaced by the bank\'s', () => {
+    const ledgers = buildLedgers(
+      base({
+        accounts: [{ id: 'bills', openingBalanceMinor: 7_000, startPeriod: '2026-09' }],
+        checkpoints: [{ cardId: 'bills', balanceMinor: 10_000, at: new Date(2026, 9, 10), source: 'sms' }],
+      }),
+    );
+    expect(ledgers.get('bills')!.balanceMinor).toBe(7_000);
+    expect(ledgers.get('bills')!.startedFromBank).toBeNull();
+  });
+
+  it('"always match the bank" books every difference, labelled', () => {
+    const ledgers = buildLedgers(
+      base({
+        alwaysMatchBank: new Set(['bills']),
+        checkpoints: [
+          { cardId: 'bills', balanceMinor: 10_000, at: new Date(2026, 9, 10), source: 'sms' },
+          { cardId: 'bills', balanceMinor: 4_000, at: new Date(2026, 9, 25), source: 'sms' },
+        ],
+      }),
+    );
+    const bills = ledgers.get('bills')!;
+    expect(bills.balanceMinor).toBe(4_000);
+    expect(bills.movements.filter((m) => m.label === 'Unrecorded — per bank').map((m) => m.amountMinor)).toEqual(
+      expect.arrayContaining([10_000, -6_000]),
+    );
+  });
+
+  it('matched: payments with no balance alert move the figure between anchors, and gaps are still flagged', () => {
+    const lines = [{ id: 'g', name: 'Groceries', type: 'expense' as const, frequency: 'ongoing' as const, plannedMinor: 0, planTargetMinor: null, onceInPeriod: null, createdAt: new Date('2026-09-01'), cardId: 'bills' }];
+    const checkpoints = [
+      { cardId: 'bills', balanceMinor: 10_000, at: new Date(2026, 9, 10), source: 'sms' as const },
+      // 1,000 left between the alerts; only 700 of it was logged.
+      { cardId: 'bills', balanceMinor: 9_000, at: new Date(2026, 9, 20), source: 'sms' as const },
+    ];
+    const bills = buildLedgers(
+      base({
+        alwaysMatchBank: new Set(['bills']),
+        lines,
+        transactions: [
+          { id: 'shop', subcategoryId: 'g', period: '2026-10', name: 'shop', amountMinor: 700, date: new Date(2026, 9, 15) },
+          // Logged by hand after the last alert — no balance will ever confirm it.
+          { id: 'card', subcategoryId: 'g', period: '2026-10', name: 'card', amountMinor: 250, date: new Date(2026, 9, 22) },
+        ],
+        checkpoints,
+      }),
+    ).get('bills')!;
+    expect(bills.balanceMinor).toBe(9_000 - 250);
+    // The check reads the RECORDS: 300 went missing between the two alerts.
+    const check = bankCheck(bills, checkpoints)!;
+    expect(check.gapMinor).toBe(-300);
+    // The first alert is the start, not a gap.
+    expect(bankCheck(bills, checkpoints.slice(0, 1))!.gapMinor).toBe(0);
+  });
+
+  it('does not guess a salary for an account the bank reports on', () => {
     // Salary "landing" and money "leaving" to fund ticks are inferences; the
     // bank's figures replace them on a reported account.
     const ledgers = buildLedgers(
@@ -150,6 +216,8 @@ describe('the ledger anchored to the bank', () => {
         checkpoints: [{ cardId: 'pay', balanceMinor: 62, at: new Date(2026, 9, 30, 23, 59, 59), source: 'sms' }],
       }),
     );
+    // No guessed salary: the account starts from the bank's 62, which already
+    // holds the move the user ticked before it.
     expect(ledgers.get('pay')!.balanceMinor).toBe(62);
     // Bills has no bank alerts: the tick still moves money into it.
     expect(ledgers.get('bills')!.balanceMinor).toBe(20_000);

@@ -3,6 +3,26 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { BottomSheet, Row, Surface, Text } from '~/shared/components/ui';
 import { formatMoney } from '~/shared/lib/money';
+import { parseSms } from '~/features/sms/logic/smsParser';
+
+/**
+ * A log row's amount in the currency it is actually in.
+ *
+ * `sms_log` keeps one figure and no currency: a logged entry stores the
+ * home-currency amount it was saved as, but a dismissed or skipped message
+ * keeps the bank's own figure — so a dismissed "USD1,800.00" read as
+ * "LKR 1,800". When the stored figure IS the message's foreign amount, it is
+ * shown in that currency.
+ */
+function rowAmount(row: { raw: string; amount_minor: number | null }): string | null {
+  if (!row.amount_minor) return null;
+  const parsed = parseSms(row.raw);
+  const currency = parsed?.currency?.toUpperCase();
+  if (currency && parsed && parsed.amountMinor === row.amount_minor) {
+    return formatMoney(row.amount_minor, { currency, showDecimals: true });
+  }
+  return formatMoney(row.amount_minor);
+}
 import { copyToClipboard } from '~/shared/lib/clipboard';
 import { smsLogRepo, type SmsLogRow } from '../../src/db/repositories';
 import { useModalClose } from '~/shared/hooks/useModalClose';
@@ -348,7 +368,7 @@ function LogLine({
               and must stay whole; a long merchant truncates instead. */}
           {row.amount_minor ? (
             <Text variant="body" style={{ fontWeight: '700', flexShrink: 0 }}>
-              {formatMoney(row.amount_minor)}
+              {rowAmount(row)}
             </Text>
           ) : null}
 
@@ -419,7 +439,7 @@ function LogLine({
               <DetailLine label="Read as" value={row.merchant} />
               <DetailLine
                 label="Amount"
-                value={row.amount_minor ? formatMoney(row.amount_minor) : null}
+                value={rowAmount(row)}
               />
               <DetailLine label="Type" value={row.kind ? kindLabel(row.kind) : null} />
               <DetailLine label="Dated" value={row.occurred_on} />

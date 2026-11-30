@@ -238,6 +238,18 @@ export const subcategories = sqliteTable(
      * existing installs, and a deleted card just reads as unset.
      */
     paysCardId: text('pays_card_id'),
+    /**
+     * A line whose figure is set in ANOTHER currency — "Salary, USD 2,500".
+     *
+     * When set, `plannedMinor` is only the last estimate: the board re-derives
+     * the home-currency plan from this at today's rate (the line's bank's TT
+     * buying rate, see `incomeUsdRate`), so a dollar salary planned at 300 does
+     * not keep reading LKR 750K once the bank is paying 328. Null on ordinary
+     * home-currency lines.
+     */
+    foreignAmountMinor: integer('foreign_amount_minor'),
+    /** ISO code of `foreignAmountMinor` — "USD". */
+    foreignCurrency: text('foreign_currency'),
 
     /**
      * Whether payments on this line are attributed to a HOUSE.
@@ -253,6 +265,15 @@ export const subcategories = sqliteTable(
      * user knows whether their "Repairs" line covers one house or several.
      */
     houseScoped: integer('house_scoped', { mode: 'boolean' }).notNull().default(false),
+
+    /**
+     * An income that pays for the NEXT month — the salary landing on 25 Nov is
+     * what December is spent from. Its arrival is filed to the following
+     * month's period (see `paymentMonth`). Null = decide from the day: a
+     * monthly income arriving on the 20th or later funds next month. Ignored
+     * on spend lines.
+     */
+    fundsNextMonth: integer('funds_next_month', { mode: 'boolean' }),
 
     /**
      * The house this line's payments belong to BY DEFAULT.
@@ -508,6 +529,9 @@ export const subcategoryStates = sqliteTable(
  *
  * The dashboard's "money to move" is per account, so its state is per account.
  */
+/** `accountTransfers.fromCardId` for money from an account not in Dayly. */
+export const EXTERNAL_SOURCE = 'external';
+
 export const accountTransfers = sqliteTable(
   'account_transfers',
   {
@@ -540,6 +564,14 @@ export const accountTransfers = sqliteTable(
      * ledger falls back to the plan for those.
      */
     amountMinor: integer('amount_minor'),
+    /**
+     * Which account the money came FROM: a card id, `EXTERNAL_SOURCE` for an
+     * account that is not in Dayly (nothing here is debited), or null for a
+     * tick written before this column — those come out of the salary account,
+     * as they always did. The user says which when they tick; the app no
+     * longer assumes.
+     */
+    fromCardId: text('from_card_id'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
   },
@@ -581,6 +613,15 @@ export const accountMoves = sqliteTable(
     date: integer('date', { mode: 'timestamp_ms' }).notNull(),
     /** Fingerprint of the credit message, so a re-delivered SMS adds nothing. */
     fingerprint: text('fingerprint'),
+    /**
+     * Which side of a two-currency account each end is: 'foreign' for the
+     * second-currency leg (DFCC's USD ...7427 behind rupee ...5584), null for
+     * the main one. A USD→LKR conversion is a move from the foreign leg.
+     */
+    fromLeg: text('from_leg'),
+    toLeg: text('to_leg'),
+    /** The user's words for a move they recorded by hand ("Top-up for rent"). */
+    note: text('note'),
     ...timestamps,
   },
   (t) => [
@@ -628,6 +669,14 @@ export const balanceCheckpoints = sqliteTable(
      * ...7427 behind rupee ...5584), in that leg's currency. Null = primary.
      */
     leg: text('leg', { enum: ['foreign'] }),
+    /**
+     * The alert's own movement, signed (+ credit, − debit), in the balance's
+     * currency. With it the balance BEFORE the alert is known (balance −
+     * amount), which is what orders alerts the bank sent at the same minute,
+     * without a time, or that arrived out of order — see `sequenceCheckpoints`.
+     * Null on typed balances and rows from before it was stored.
+     */
+    amountMinor: integer('amount_minor'),
     /** Fingerprint of the message, so a re-delivered SMS adds nothing. */
     fingerprint: text('fingerprint'),
     ...timestamps,
@@ -2569,3 +2618,65 @@ export type NewCycleProfile = typeof cycleProfiles.$inferInsert;
 export type CyclePeriod = typeof cyclePeriods.$inferSelect;
 export type CycleLog = typeof cycleLogs.$inferSelect;
 export type NewCycleLog = typeof cycleLogs.$inferInsert;
+
+/**
+ * Reminders add-on: one row per reminder — a moment or a window, an optional
+ * repeat, and how hard it tries to get through (features/reminders/logic).
+ *
+ * Times are epoch ms as plain integers (not Drizzle `timestamp_ms`) because
+ * every rule in the logic layer works in numbers, and occurrences are worked
+ * out from these rather than stored.
+ */
+export const reminders = sqliteTable('reminders', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull(),
+  notes: text('notes'),
+  startsAt: integer('starts_at').notNull(),
+  endsAt: integer('ends_at'),
+  /** 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'. */
+  repeat: text('repeat').notNull().default('none'),
+  /** Weekly days, "1,3,5" (0 = Sunday). */
+  repeatDays: text('repeat_days'),
+  /** Inside the window, every this many minutes. */
+  everyMin: integer('every_min'),
+  repeatUntil: integer('repeat_until'),
+  /** 'alarm' | 'nag' | 'gentle'. */
+  alert: text('alert').notNull().default('nag'),
+  nagEveryMin: integer('nag_every_min').notNull().default(5),
+  nagCount: integer('nag_count').notNull().default(6),
+  /** Early warnings, minutes before, "1440,60". */
+  leadMins: text('lead_mins'),
+  snoozeMin: integer('snooze_min').notNull().default(10),
+  /** Every occurrence starting at or before this is answered. */
+  ackedThrough: integer('acked_through'),
+  snoozedUntil: integer('snoozed_until'),
+  doneAt: integer('done_at'),
+  /** Occurrences ending before this never count as missed. */
+  activeFrom: integer('active_from').notNull(),
+  ...timestamps,
+});
+
+/**
+ * What happened to a reminder: Got it, snoozed, done, cleared as missed —
+ * and from where (the app, a notification button, the alarm). The history
+ * screen and the "answered 3 min after" line read it.
+ */
+export const reminderEvents = sqliteTable(
+  'reminder_events',
+  {
+    id: text('id').primaryKey(),
+    reminderId: text('reminder_id').notNull(),
+    occurrenceAt: integer('occurrence_at').notNull(),
+    /** 'gotit' | 'snooze' | 'done' | 'skip' | 'cleared'. */
+    kind: text('kind').notNull(),
+    at: integer('at').notNull(),
+    /** 'app' | 'notification' | 'alarm'. */
+    source: text('source').notNull().default('app'),
+    ...timestamps,
+  },
+  (t) => [index('reminder_events_reminder_idx').on(t.reminderId, t.at)],
+);
+
+export type Reminder = typeof reminders.$inferSelect;
+export type NewReminder = typeof reminders.$inferInsert;
+export type ReminderEvent = typeof reminderEvents.$inferSelect;

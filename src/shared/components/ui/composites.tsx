@@ -249,6 +249,43 @@ export function FundingBar({
   );
 }
 
+/**
+ * A stacked progress bar — one track split into coloured parts by value, e.g.
+ * paid (green) · overdue (red) · still due (amber). Zero-value parts are
+ * dropped; a 2px gap keeps neighbouring colours readable. The colour is never
+ * the only carrier of meaning — pair it with a legend.
+ */
+export function SegmentBar({
+  segments,
+  height = 10,
+}: {
+  segments: readonly { key: string; value: number; color: string }[];
+  height?: number;
+}) {
+  const { colors, radius } = useTheme();
+  const parts = segments.filter((s) => s.value > 0);
+  const total = parts.reduce((sum, s) => sum + s.value, 0);
+
+  return (
+    <View
+      style={{
+        height,
+        flexDirection: 'row',
+        gap: parts.length > 1 ? 2 : 0,
+        borderRadius: radius.pill,
+        backgroundColor: colors.surfaceSunken,
+        overflow: 'hidden',
+      }}
+    >
+      {total > 0
+        ? parts.map((s) => (
+            <View key={s.key} style={{ flex: s.value / total, height: '100%', backgroundColor: s.color }} />
+          ))
+        : null}
+    </View>
+  );
+}
+
 export function Button({
   label,
   onPress,
@@ -501,7 +538,8 @@ export function ListRow({
         )}
         {subtitle != null ? (
           typeof subtitle === 'string' ? (
-            <Text variant="caption" tone="muted" numberOfLines={1}>
+            /* Two lines, never cut mid-sentence ("we'll s…"). */
+            <Text variant="caption" tone="muted" numberOfLines={2}>
               {subtitle}
             </Text>
           ) : (
@@ -588,11 +626,17 @@ export function DetailRow({
   label,
   value,
   action,
+  accessory,
   muted,
+  dense,
 }: {
   label: string;
   value: string;
+  /** Tighter rows, for a long block of short facts (account details). */
+  dense?: boolean;
   action?: { icon: keyof typeof Ionicons.glyphMap; onPress: () => void };
+  /** A trailing control after the value and action — e.g. a copy button. */
+  accessory?: React.ReactNode;
   /**
    * Dim the value, for a placeholder like "Not set".
    *
@@ -609,17 +653,18 @@ export function DetailRow({
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingHorizontal: space.lg,
-        paddingVertical: space.md,
+        paddingVertical: dense ? 6 : space.md,
+        minHeight: dense ? 40 : undefined,
       }}
     >
       <Text variant="small" tone="muted">
         {label}
       </Text>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, flexShrink: 1, marginLeft: space.md }}>
         <Text
           variant="small"
           tone={muted ? 'muted' : undefined}
-          style={{ fontWeight: muted ? '400' : '600' }}
+          style={{ fontWeight: muted ? '400' : '600', flexShrink: 1, textAlign: 'right' }}
         >
           {value}
         </Text>
@@ -633,6 +678,7 @@ export function DetailRow({
             <Ionicons name={action.icon} size={18} color={colors.accent} />
           </Pressable>
         ) : null}
+        {accessory}
       </View>
     </View>
   );

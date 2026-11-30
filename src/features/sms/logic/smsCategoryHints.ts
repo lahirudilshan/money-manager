@@ -379,8 +379,13 @@ export function hintFitsDirection(hint: CategoryHint, direction?: MoneyDirection
 }
 
 /** Words that make a credit EARNED money rather than money moved. */
+/*
+ * "Inward SWIFT Payment" / an inward remittance is money from abroad — for the
+ * user, the monthly USD salary. Read as a plain transfer it was offered as
+ * "Bank transfers in", which is not income, and the month lost its salary.
+ */
 const EARNED_CREDIT =
-  /\bsalary\b|\bpayroll\b|\bwages?\b|\bdividends?\b|\bbonus\b|\binterest\b|\bInt\.?\s*Pd\b|\bcommission\s+(?:paid|credit)/i;
+  /\bsalary\b|\bpayroll\b|\bwages?\b|\bdividends?\b|\bbonus\b|\binterest\b|\bInt\.?\s*Pd\b|\bcommission\s+(?:paid|credit)|\binward\s+swift\b|\bswift\s+(?:inward|credit)\b|\b(?:inward|foreign)\s+remittance\b/i;
 
 /**
  * What a credit is, when nothing learned says otherwise: earned income when it
@@ -600,7 +605,14 @@ export const SEED_MERCHANT_PATTERNS: [CategoryHint, string[]][] = [
  */
 export function draftDate(parsedDate: string | null | undefined, now: Date = new Date()): Date {
   if (typeof parsedDate === 'string' && parsedDate.length > 0) {
-    const parsed = new Date(parsedDate);
+    /*
+     * A bare "YYYY-MM-DD" is read as a LOCAL day. `new Date('2026-11-30')`
+     * is UTC midnight — 05:30 in Colombo, and the PREVIOUS day anywhere west
+     * of Greenwich — so the field could show the wrong day, and a message from
+     * today read before 05:30 looked like it came from the future.
+     */
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(parsedDate);
+    const parsed = ymd ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])) : new Date(parsedDate);
     if (!Number.isNaN(parsed.getTime())) {
       /*
        * A FUTURE date is not trusted.

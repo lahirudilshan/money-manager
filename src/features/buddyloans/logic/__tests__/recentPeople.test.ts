@@ -105,4 +105,9 @@ describe('outstandingForPerson', () => {
     const withBorrowed = [loan({ id: 'x', personName: 'Ruwan', direction: 'borrowed' })];
     expect(outstandingForPerson(withBorrowed, new Map(), 'Ruwan')).toBe(0);
   });
+
+  it('reports what the user owes them, asked the other way', () => {
+    const withBorrowed = [loan({ id: 'x', personName: 'Ruwan', direction: 'borrowed' })];
+    expect(outstandingForPerson(withBorrowed, new Map(), 'Ruwan', 'borrowed')).toBeGreaterThan(0);
+  });
 });

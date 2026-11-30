@@ -127,7 +127,7 @@ export default function LoansScreen() {
 
   function openEditLoan(view: LoanView) {
     setEditingId(view.loan.id);
-    setDraft(loanDraftFrom(view.loan));
+    setDraft(loanDraftFrom({ ...view.loan, paidInstallments: view.paidCount }));
     setOpen(true);
   }
 
@@ -502,13 +502,13 @@ function LoanCard({
           <BankLogo brand={brand} size={42} onBrand />
 
           <View style={{ flex: 1, gap: 1 }}>
-            <Text variant="heading" color={brand.onColor} numberOfLines={1}>
+            <Text variant="heading" color={brand.onColor} numberOfLines={2}>
               {loan.name}
             </Text>
             <Text
               variant="caption"
               color={brand.onColor}
-              numberOfLines={1}
+              numberOfLines={2}
               style={{ opacity: 0.85 }}
             >
               {loan.bankId ? brand.name : loan.kind}

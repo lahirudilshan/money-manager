@@ -74,10 +74,17 @@ export function parseRates(payload: unknown): BankRate[] {
       ? row.timestamp
       : Date.now();
 
+    const ttBuying = toRate(row.tt_buying);
+    const selling = toRate(row.tt_selling);
     rates.push({
       bankName,
-      ttBuying: toRate(row.tt_buying),
-      ttSelling: toRate(row.tt_selling),
+      ttBuying,
+      /*
+       * A bank always SELLS dollars dearer than it buys them. A selling rate
+       * below the buying one (NSB once published 325.50 against 329.00) is a
+       * typo at the source; showing it would advertise a rate nobody gets.
+       */
+      ttSelling: selling !== null && ttBuying !== null && selling < ttBuying ? null : selling,
       at: new Date(ms).toISOString(),
     });
   }

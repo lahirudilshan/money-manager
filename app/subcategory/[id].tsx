@@ -9,13 +9,15 @@ import { BottomSheet, Button, Divider, FundingBar, GradientButton, Label, Row, S
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { DayPicker } from '~/features/budget/components/DayPicker';
+import { ForeignEstimateNote, LineCurrencyChoice, useForeignEstimate } from '~/features/budget/components/ForeignAmount';
+import { isForeignLine } from '~/features/budget/logic/foreignPlan';
 import { DueDateCalendar } from '~/features/budget/components/DueDateCalendar';
 import { ImageUploader } from '~/shared/components/ImageUploader';
 import { formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
 import { SplitEditor } from '~/features/budget/components/SplitEditor';
 import { CategoryGridPicker } from '~/features/budget/components/CategoryGridPicker';
 import { toSavedParts, validateSplit, type SplitPart } from '~/features/budget/logic/splits';
-import { fuelEntryRepo, transactionSplitRepo } from '~/db/repositories';
+import { fuelEntryRepo, transactionRepo, transactionSplitRepo } from '~/db/repositories';
 import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
 import { fuelShare, isFuelLine, namesFuel } from '~/features/fuel/logic/fuelCharge';
 import type { FuelChoice } from '~/features/fuel/services/fuelCharges';
@@ -67,7 +69,7 @@ export default function SubcategoryScreen() {
   const { colors, space } = useTheme();
   const router = useRouter();
   const closeModal = useModalClose();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, txn: openTxnId } = useLocalSearchParams<{ id: string; txn?: string }>();
   const state = useAppStore();
 
   const subcategory = useMemo(
@@ -125,9 +127,18 @@ export default function SubcategoryScreen() {
   // Seeded through `formatAmountInput` so an existing amount opens grouped —
   // the field formats as you type, and a stored value that only gained its
   // separators after the first keystroke would look like a different control.
+  // A line set in another currency ("Salary, USD 2,500") is edited in THAT
+  // currency; its home figure is an estimate that follows the rate.
+  const savedForeign = subcategory && isForeignLine(subcategory) ? subcategory : null;
   const [planned, setPlanned] = useState(
-    subcategory ? formatAmountInput(String(subcategory.plannedMinor / 100)) : '',
+    subcategory
+      ? formatAmountInput(String((savedForeign ? savedForeign.foreignAmountMinor : subcategory.plannedMinor) / 100))
+      : '',
   );
+  const [lineCurrency, setLineCurrency] = useState(
+    savedForeign ? savedForeign.foreignCurrency.toUpperCase() : state.currency || 'LKR',
+  );
+  const foreignPlan = useForeignEstimate(lineCurrency, fundingCard?.id ?? null, parseAmount(planned) ?? 0);
   const [note, setNote] = useState(stateRow?.note ?? '');
   /*
    * What a DATED bill actually cost, as one figure.
@@ -188,7 +199,10 @@ export default function SubcategoryScreen() {
     (stateRow?.status as SubcategoryStatus) ?? 'pending',
   );
   /** The entry being edited in the inline sheet, or null when none is open. */
-  const [editingTxn, setEditingTxn] = useState<Transaction | null>(null);
+  // `?txn=` (e.g. from Fuel's to-complete list) opens that entry straight away.
+  const [editingTxn, setEditingTxn] = useState<Transaction | null>(() =>
+    openTxnId ? transactionRepo.byId(openTxnId) : null,
+  );
 
   // Ongoing lines behave differently: they hold a list of individual
   // transactions, have no single planned/actual amount, and are never marked
@@ -342,7 +356,13 @@ export default function SubcategoryScreen() {
       icon,
       // A spending-budget line keeps its planned amount too — that is the
       // monthly budget its entries are drawn against, not a bill to pay once.
-      plannedMinor: planPatch ? planPatch.monthlyMinor : (parseAmount(planned) ?? 0),
+      plannedMinor: planPatch
+        ? planPatch.monthlyMinor
+        : foreignPlan.foreign
+          ? (foreignPlan.estimate ?? subcategory!.plannedMinor)
+          : (parseAmount(planned) ?? 0),
+      foreignAmountMinor: foreignPlan.foreign && !planPatch ? (parseAmount(planned) ?? null) : null,
+      foreignCurrency: foreignPlan.foreign && !planPatch ? lineCurrency : null,
       frequency,
       // Only a one-time line carries a month anchor; any other frequency
       // recurs, so a stale anchor is cleared rather than left behind.
@@ -399,8 +419,20 @@ export default function SubcategoryScreen() {
   const brand = fundingCard
     ? resolveBrand({ bankId: fundingCard.bankId, bankName: fundingCard.bankName })
     : undefined;
-  const style = statusStyle(status, colors);
-  const paid = status === 'paid';
+  /*
+   * A recorded payment settles a dated bill — `billStatus`, the rule the board
+   * and the category screen already use. Confirming the bank's SMS logs an
+   * ENTRY rather than ticking the stored flag, so seeding this toggle from the
+   * flag alone read "Not paid yet" on a bill the board showed as Paid.
+   *
+   * Derived, not written: if the entry later turns out to be a mistake,
+   * deleting it un-settles the bill, where a stored tick would linger and be
+   * charged at face value by the ledger.
+   */
+  const settledByEntry = !ongoing && status !== 'paid' && ongoingTotal > 0;
+  const shownStatus: SubcategoryStatus = settledByEntry ? 'paid' : status;
+  const style = statusStyle(shownStatus, colors);
+  const paid = shownStatus === 'paid';
 
   // Save stays disabled until something actually changed. The plan compares
   // its *resolved* target/date, so editing an active plan counts as a change.
@@ -431,7 +463,10 @@ export default function SubcategoryScreen() {
       was switched on would hold Save enabled forever — the comparison could
       never come true, because saving writes the plan's figure instead.
     */
-    (savingPlanActive ? false : (parseAmount(planned) ?? 0) !== subcategory.plannedMinor) ||
+    (savingPlanActive
+      ? false
+      : (parseAmount(planned) ?? 0) !== (savedForeign ? savedForeign.foreignAmountMinor : subcategory.plannedMinor)) ||
+    lineCurrency !== (savedForeign ? savedForeign.foreignCurrency.toUpperCase() : state.currency || 'LKR') ||
     (actual.trim() === '' ? null : parseAmount(actual)) !== (stateRow?.actualMinor ?? null) ||
     imageUri !== (stateRow?.imageUri ?? null) ||
     note.trim() !== (stateRow?.note ?? '') ||
@@ -711,8 +746,14 @@ export default function SubcategoryScreen() {
         {ongoing ? null : (
           <Pressable
             onPress={() => setStatus(paid ? 'pending' : 'paid')}
+            // Nothing to untick: the payment itself is what settled it.
+            disabled={settledByEntry}
             accessibilityRole="button"
-            accessibilityLabel={`Mark as ${paid ? 'pending' : isIncome ? 'received' : 'paid'}. Currently ${style.label}.`}
+            accessibilityLabel={
+              settledByEntry
+                ? `${isIncome ? 'Received' : 'Paid'} this month — ${formatMoney(ongoingTotal)} recorded.`
+                : `Mark as ${paid ? 'pending' : isIncome ? 'received' : 'paid'}. Currently ${style.label}.`
+            }
             style={({ pressed }) => ({
               flexDirection: 'row',
               alignItems: 'center',
@@ -737,7 +778,9 @@ export default function SubcategoryScreen() {
                     : 'Not paid yet'}
               </Text>
               <Text variant="caption" color={style.fg} style={{ opacity: 0.85 }}>
-                Tap to mark as {paid ? 'pending' : isIncome ? 'received' : 'paid'}
+                {settledByEntry
+                  ? `${formatMoney(ongoingTotal)} ${isIncome ? 'arrived' : 'went out'} — marked automatically`
+                  : `Tap to mark as ${paid ? 'pending' : isIncome ? 'received' : 'paid'}`}
               </Text>
             </View>
           </Pressable>
@@ -890,6 +933,9 @@ export default function SubcategoryScreen() {
             conclusion for the same reason and swaps its hero for a read-only
             figure; here the plan card IS that figure.
           */}
+          {savingPlanActive || linkedLoan ? null : (
+            <LineCurrencyChoice value={lineCurrency} onChange={setLineCurrency} />
+          )}
           {savingPlanActive ? null : (
             <Field
               // "Plan amount", matching the onboarding step and BillFields — the
@@ -913,6 +959,9 @@ export default function SubcategoryScreen() {
               // Derived from the loan's terms — see the banner above.
               editable={!linkedLoan}
             />
+          )}
+          {savingPlanActive ? null : (
+            <ForeignEstimateNote estimate={foreignPlan.estimate} caption={foreignPlan.caption} />
           )}
           {ongoing ? (
             <Text variant="caption" tone="muted" style={{ marginTop: -space.xs }}>

@@ -17,6 +17,7 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { Text } from './primitives';
@@ -142,6 +143,14 @@ const SHEET_TOP_RADIUS = 28;
 type SheetProps = {
   visible: boolean;
   onClose: () => void;
+  /**
+   * Fires once the native sheet has FINISHED animating away (iOS).
+   *
+   * The place to present the next modal from: iOS refuses to present a second
+   * one while this sheet is still up or still dismissing, and the refused
+   * presentation leaves the navigator stuck on an invisible screen.
+   */
+  onDismiss?: () => void;
   title?: string;
   /**
    * Let the title wrap instead of truncating it to one line.
@@ -517,8 +526,13 @@ export function BottomSheet(props: SheetProps) {
       backdropColor={colors.surface}
       // Fires for both the swipe-down dismiss and the Android hardware back.
       onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
     >
-      <SheetChrome {...props} />
+      {/* A native Modal is its own root: gestures (drag-to-arrange grids)
+          inside it need their own gesture root to be recognised. */}
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <SheetChrome {...props} />
+      </GestureHandlerRootView>
     </Modal>
   );
 }

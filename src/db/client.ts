@@ -226,6 +226,8 @@ const DDL = [
     card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
     loan_id TEXT REFERENCES loans(id) ON DELETE SET NULL,
     pays_card_id TEXT,
+    foreign_amount_minor INTEGER,
+    foreign_currency TEXT,
     once_in_period TEXT,
     plan_target_minor INTEGER,
     plan_due_date INTEGER,
@@ -237,6 +239,7 @@ const DDL = [
     -- alongside its index is left to ensureAdditiveColumns, which now runs
     -- after the DDL as well as before it.
     house_scoped INTEGER NOT NULL DEFAULT 0,
+    funds_next_month INTEGER,
     sort_order INTEGER NOT NULL DEFAULT 0,
     archived_at INTEGER,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
@@ -308,6 +311,8 @@ const DDL = [
     matched_amount_minor INTEGER,
     -- What was moved, in the receiving account's currency. See schema.ts.
     amount_minor INTEGER,
+    -- Where it came from: a card id, 'external', or null (legacy: salary account).
+    from_card_id TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
@@ -731,6 +736,10 @@ CREATE TABLE IF NOT EXISTS category_states (
     sent_minor INTEGER,
     date INTEGER NOT NULL,
     fingerprint TEXT,
+    -- Which currency leg each end is ('foreign' or null) and the user's note.
+    from_leg TEXT,
+    to_leg TEXT,
+    note TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     deleted_at INTEGER
@@ -746,6 +755,7 @@ CREATE TABLE IF NOT EXISTS category_states (
     source TEXT NOT NULL DEFAULT 'sms',
     note TEXT,
     leg TEXT,
+    amount_minor INTEGER,
     fingerprint TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
@@ -1033,6 +1043,42 @@ CREATE TABLE IF NOT EXISTS category_states (
     deleted_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS cycle_logs_profile_idx ON cycle_logs(profile_id, day)`,
+  // Reminders add-on. reminder_id is not a foreign key, like every add-on table.
+  `CREATE TABLE IF NOT EXISTS reminders (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    notes TEXT,
+    starts_at INTEGER NOT NULL,
+    ends_at INTEGER,
+    repeat TEXT NOT NULL DEFAULT 'none',
+    repeat_days TEXT,
+    every_min INTEGER,
+    repeat_until INTEGER,
+    alert TEXT NOT NULL DEFAULT 'nag',
+    nag_every_min INTEGER NOT NULL DEFAULT 5,
+    nag_count INTEGER NOT NULL DEFAULT 6,
+    lead_mins TEXT,
+    snooze_min INTEGER NOT NULL DEFAULT 10,
+    acked_through INTEGER,
+    snoozed_until INTEGER,
+    done_at INTEGER,
+    active_from INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    deleted_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS reminder_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    reminder_id TEXT NOT NULL,
+    occurrence_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'app',
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    deleted_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS reminder_events_reminder_idx ON reminder_events(reminder_id, at)`,
 ];
 
 /**
@@ -1525,10 +1571,15 @@ function ensureAdditiveColumns(): void {
     ensureColumn('subcategories', 'once_in_period', 'once_in_period TEXT');
     // The credit card a line pays off — see `subcategories` in schema.ts.
     ensureColumn('subcategories', 'pays_card_id', 'pays_card_id TEXT');
+    // A line set in another currency ("Salary, USD 2,500") — see schema.ts.
+    ensureColumn('subcategories', 'foreign_amount_minor', 'foreign_amount_minor INTEGER');
+    ensureColumn('subcategories', 'foreign_currency', 'foreign_currency TEXT');
 
     // Per-property attribution — see `houses` in schema.ts.
     ensureColumn('subcategories', 'house_scoped', 'house_scoped INTEGER NOT NULL DEFAULT 0');
     ensureColumn('subcategories', 'house_id', 'house_id TEXT REFERENCES houses(id)');
+    // An income that funds next month (salary on the 25th) — see schema.ts.
+    ensureColumn('subcategories', 'funds_next_month', 'funds_next_month INTEGER');
   }
 
   /*
@@ -1642,6 +1693,17 @@ function ensureAdditiveColumns(): void {
   );
   // The amount a tick moved — see `accountTransfers` in schema.ts.
   if (hasAccountTransfers) ensureColumn('account_transfers', 'amount_minor', 'amount_minor INTEGER');
+  if (hasAccountTransfers) ensureColumn('account_transfers', 'from_card_id', 'from_card_id TEXT');
+
+  const hasAccountMoves = expoDb.getFirstSync(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='account_moves'`,
+  );
+  // Currency legs and a note on a move — see `accountMoves` in schema.ts.
+  if (hasAccountMoves) {
+    ensureColumn('account_moves', 'from_leg', 'from_leg TEXT');
+    ensureColumn('account_moves', 'to_leg', 'to_leg TEXT');
+    ensureColumn('account_moves', 'note', 'note TEXT');
+  }
 
   const hasCheckpoints = expoDb.getFirstSync(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='balance_checkpoints'`,
@@ -1651,6 +1713,8 @@ function ensureAdditiveColumns(): void {
     ensureColumn('balance_checkpoints', 'note', 'note TEXT');
     // Which currency leg the figure is for — see `balanceCheckpoints`.
     ensureColumn('balance_checkpoints', 'leg', 'leg TEXT');
+    // The alert's signed amount, for ordering same-moment alerts — see schema.ts.
+    ensureColumn('balance_checkpoints', 'amount_minor', 'amount_minor INTEGER');
   }
 
   ensureTombstoneColumns();
@@ -1726,6 +1790,8 @@ const SYNCED_TABLES = [
   'cycle_profiles',
   'cycle_periods',
   'cycle_logs',
+  'reminders',
+  'reminder_events',
   'meter_readings',
   /*
    * `sms_inbox` is here for a different reason from the rest.

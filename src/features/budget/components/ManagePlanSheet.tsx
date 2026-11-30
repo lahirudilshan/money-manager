@@ -8,6 +8,7 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 import { washFor } from '~/shared/theme';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { BillFields, useBillDraft } from './BillFields';
+import { isIncomeCategory } from '~/features/budget/logic/incomeCategory';
 import { DayPicker } from './DayPicker';
 import { IconPicker, NameWithIconField } from '~/shared/components/forms';
 import { BottomSheet, Button, GradientButton, Row, Text } from '~/shared/components/ui';
@@ -729,6 +730,14 @@ function useLineEditor({
   const state = useAppStore();
   const existing = lineId ? state.subcategories.find((s) => s.id === lineId) : undefined;
   const category = state.categories.find((c) => c.id === categoryId);
+  /*
+   * An income line — one being edited, or a new one in the Income category —
+   * is asked and saved as income. Without this "Add" in the Income group
+   * created an EXPENSE line, which the Income card then could not count.
+   */
+  const income = existing
+    ? existing.type === 'income'
+    : category != null && isIncomeCategory(category, state.subcategories);
 
   // The same fields the plan list's "new bill in" sheet uses, so a bill created
   // here can be yearly, ongoing, or carry a saving plan — none of which the
@@ -738,6 +747,7 @@ function useLineEditor({
     categoryDueDay: category?.dueDay,
     categoryCardId: category?.cardId,
     resetKey: lineId ?? `new:${categoryId}`,
+    income,
   });
 
   function save() {
@@ -754,14 +764,14 @@ function useLineEditor({
   }
 
   return {
-    title: existing ? 'Edit bill' : 'New bill',
+    title: income ? (existing ? 'Edit income' : 'New income') : existing ? 'Edit bill' : 'New bill',
     eyebrow: category?.name ?? 'Manage plan',
-    icon: 'pricetag-outline',
+    icon: income ? 'cash-outline' : 'pricetag-outline',
     iconColor: category?.color,
     footer: (
       <View style={{ gap: space.sm }}>
         <GradientButton
-          label={existing ? 'Save changes' : 'Add bill'}
+          label={existing ? 'Save changes' : income ? 'Add income' : 'Add bill'}
           icon="checkmark"
           onPress={save}
           disabled={!draft.canSave}
@@ -771,7 +781,7 @@ function useLineEditor({
     ),
     body: (
       <>
-        <BillFields draft={draft} cards={state.cards} category={category} />
+        <BillFields draft={draft} cards={state.cards} category={category} income={income} />
 
         {existing?.loanId ? (
           <Text variant="caption" tone="muted">
@@ -781,7 +791,7 @@ function useLineEditor({
 
         {onDelete ? (
           <Button
-            label="Delete this bill"
+            label={income ? 'Delete this income' : 'Delete this bill'}
             icon="trash-outline"
             variant="danger"
             onPress={onDelete}

@@ -60,6 +60,15 @@ mkdir -p "$DIR"
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 BACKUP="$ROOT/e2e/artifacts/sim-backups/$STAMP"
+
+# A readable copy for debugging (gitignored, like the other phone-backups).
+# KEEP_PLAIN=0 skips it.
+if [ "${KEEP_PLAIN:-1}" = "1" ]; then
+  PLAIN_DIR="$ROOT/e2e/artifacts/phone-backups/pulled-$STAMP"
+  mkdir -p "$PLAIN_DIR" && chmod 700 "$PLAIN_DIR"
+  cp "$WORK/plain.db" "$PLAIN_DIR/dayly.db"
+  echo "Readable copy kept at $PLAIN_DIR/dayly.db"
+fi
 xcrun simctl terminate "$SIM" "$BUNDLE" 2>/dev/null || true
 if [ -f "$DIR/dayly.db" ]; then
   mkdir -p "$BACKUP"

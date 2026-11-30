@@ -188,6 +188,22 @@ export function findLineForHint(
 }
 
 /**
+ * True when the user has archived the line this hint would create — so the
+ * app should not offer to create it again. Only for transfers in: the user
+ * retired "Bank transfers in" because money moving in is not income, and a
+ * CEFTS credit offering to bring it back would undo that.
+ */
+export function proposalDeclined(
+  hint: CategoryHint | string | null,
+  lines: readonly ExistingLine[],
+): boolean {
+  if (hint !== 'transfer_in') return false;
+  return lines.some(
+    (line) => line.archivedAt != null && line.type === 'income' && /\btransfers?\b/i.test(line.name),
+  );
+}
+
+/**
  * Strip the parenthetical qualifiers the catalog uses for clarity but users
  * rarely type: "Electricity (CEB / LECO)" and a hand-made "Electricity" are the
  * same line for matching purposes.

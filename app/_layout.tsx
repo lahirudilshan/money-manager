@@ -1,5 +1,6 @@
 import { Stack, usePathname, useRouter } from 'expo-router';
 import { sweepStaleDevExport } from '~/db/devExport';
+import { startDevDbMirror } from '~/db/devMirror';
 import { hasAcceptedTerms } from '~/features/terms/components/termsStore';
 import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
@@ -16,7 +17,8 @@ import { extractSmsFromUrl, looksTruncated } from '~/features/sms/logic/smsIntak
 import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { selectCategoryViews, selectSavingPlans, useAppStore } from '../src/store/useAppStore';
 import { userGeminiKey } from '~/features/health/services/userGemini';
-import { onNotificationRoute, syncCategoryReminders } from '~/shared/lib/notifications';
+import { onNotificationRoute, onReminderNotification, syncCategoryReminders } from '~/shared/lib/notifications';
+import { resyncReminders, snoozeReminder, answerReminder, hasNativeReminderModule, isRingScreenOpen } from '~/features/reminders/services/reminderSync';
 import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanceReminders';
 import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
 import { refreshBankRates } from '~/features/rates/logic/bankRatesApi';
@@ -268,6 +270,8 @@ function RootNavigator() {
   useEffect(enableAppSwitcherProtection, []);
   // A developer export (Settings → version ×7) never outlives its session.
   useEffect(sweepStaleDevExport, []);
+  // Debug builds only: a plain DB copy for scripts/dev-db.sh. No-op in Release.
+  useEffect(startDevDbMirror, []);
 
   const [splashArmed, setSplashArmed] = useState(false);
   useEffect(() => {
@@ -369,6 +373,38 @@ function RootNavigator() {
     return onNotificationRoute((route) => router.push(route as never));
   }, [contentReady, router]);
 
+  /*
+   * Reminders add-on. A reminder arriving while the app is open opens its
+   * ringing screen. A "Got it" / "Snooze" button was already handled by the
+   * native module (it stops the chain even when the app is closed) — here we
+   * only take its record in. Without that module (an older build) the answer
+   * is applied from JS instead. Every return to the app takes in what
+   * happened meanwhile — buttons pressed, alarms stopped — and rebuilds.
+   */
+  useEffect(() => {
+    if (!contentReady) return;
+    const stop = onReminderNotification((event) => {
+      const reminderId = String(event.data.reminderId ?? '');
+      const occ = Number(event.data.occ);
+      if (!reminderId || !Number.isFinite(occ)) return;
+      if (event.kind === 'received') {
+        if (event.identifier.includes(':lead') || isRingScreenOpen()) return;
+        router.push(`/mini/reminders/ring?id=${reminderId}&occ=${occ}` as never);
+      } else if (event.kind === 'gotit' || event.kind === 'snooze' || event.kind === 'snooze60') {
+        if (hasNativeReminderModule()) void resyncReminders();
+        else if (event.kind === 'gotit') void answerReminder(reminderId, occ, 'gotit', 'notification');
+        else void snoozeReminder(reminderId, occ, event.kind === 'snooze60' ? 60 : Number(event.data.snoozeMin ?? 10), 'notification');
+      }
+    });
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void resyncReminders();
+    });
+    return () => {
+      stop();
+      sub.remove();
+    };
+  }, [contentReady, router]);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -403,7 +439,8 @@ function RootNavigator() {
           // After, not alongside: the funding sync is what asks for permission,
           // and the maintenance sync quietly does nothing without it.
           .then(() => syncAllMaintenanceReminders(useAppStore.getState().vehicles))
-          .then(() => resyncCycleReminders());
+          .then(() => resyncCycleReminders())
+          .then(() => resyncReminders());
 
         /*
          * Refresh the per-bank USD rates, in the background.
@@ -753,7 +790,9 @@ function RootNavigator() {
           <Stack.Screen name="subcategory/[id]" options={SHEET_ROUTE} />
           <Stack.Screen name="transaction/new" options={SHEET_ROUTE} />
           <Stack.Screen name="transaction/ongoing" options={SHEET_ROUTE} />
+          <Stack.Screen name="transaction/view/[id]" options={SHEET_ROUTE} />
           <Stack.Screen name="account/[id]" options={SHEET_ROUTE} />
+          <Stack.Screen name="account/ledger/[id]" options={SHEET_ROUTE} />
           <Stack.Screen name="search" options={{ animation: 'fade', animationDuration: 160 }} />
           {/* Ask AI: a full-screen modal sliding up over wherever it was opened. */}
           <Stack.Screen
@@ -837,6 +876,10 @@ function RootNavigator() {
           <Stack.Screen name="mini/trips/index" />
           <Stack.Screen name="mini/trips/trip" />
           <Stack.Screen name="mini/trips/edit" options={SHEET_ROUTE} />
+          <Stack.Screen name="mini/reminders/index" />
+          <Stack.Screen name="mini/reminders/edit" options={SHEET_ROUTE} />
+          {/* Ringing: the whole screen, like the Clock app's alarm. */}
+          <Stack.Screen name="mini/reminders/ring" options={{ presentation: 'fullScreenModal', animation: 'fade' }} />
           <Stack.Screen name="mini/cycle/index" />
           <Stack.Screen name="mini/cycle/learn" />
           <Stack.Screen name="mini/cycle/setup" options={SHEET_ROUTE} />

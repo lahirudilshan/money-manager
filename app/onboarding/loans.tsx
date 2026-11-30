@@ -63,7 +63,7 @@ export default function OnboardingLoansScreen() {
 
   function openEdit(view: (typeof views)[number]) {
     setEditingId(view.loan.id);
-    setDraft(loanDraftFrom(view.loan));
+    setDraft(loanDraftFrom({ ...view.loan, paidInstallments: view.paidCount }));
     setOpen(true);
   }
 

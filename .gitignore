@@ -58,3 +58,6 @@ coverage/
 # Personal plan backups — real financial figures, never committed.
 backups/
 .qa-backup/
+
+# Dev-build DB snapshots pulled by scripts/dev-db.sh (plain, real data)
+.dev-db/

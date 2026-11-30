@@ -72,6 +72,8 @@ describe('erase records, keep setup', () => {
       'link_boards', 'saved_links', 'trips',
       // Cycle history is what every prediction is made from — kept, like trips.
       'cycle_profiles', 'cycle_periods', 'cycle_logs',
+      // A reminder is kept; its Got it / snooze log is a record.
+      'reminders',
     ]);
     const records = new Set(RECORD_TABLES);
     expect(

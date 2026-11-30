@@ -62,7 +62,24 @@ export function tripTiming(
     return { phase: 'now', label: total === 1 ? 'Today' : `Day ${day} of ${total}`, daysUntil: 0 };
   }
   const ago = Math.round((t - e) / DAY);
-  const label = ago < 7 ? 'This week' : ago < 45 ? `${Math.round(ago / 7)} weeks ago` : `${Math.round(ago / 30)} months ago`;
+  /*
+   * Said as time since it ENDED. "This week" under "Past trips" read as a trip
+   * still to come, and 7–10 days came out as "1 weeks ago".
+   */
+  const weeks = Math.round(ago / 7);
+  const months = Math.round(ago / 30);
+  const label =
+    ago <= 1
+      ? 'Yesterday'
+      : ago < 7
+        ? `${ago} days ago`
+        : ago < 45
+          ? weeks === 1
+            ? 'Last week'
+            : `${weeks} weeks ago`
+          : months === 1
+            ? 'A month ago'
+            : `${months} months ago`;
   return { phase: 'past', label, daysUntil: null };
 }
 

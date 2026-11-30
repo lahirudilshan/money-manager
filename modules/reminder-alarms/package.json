@@ -1,0 +1,10 @@
+{
+  "name": "reminder-alarms",
+  "version": "1.0.0",
+  "description": "Reminders add-on: AlarmKit alarms, notification Got it / snooze handled natively, widget data and the next-reminder Live Activity.",
+  "license": "MIT",
+  "author": "Dayly",
+  "homepage": "https://github.com/expo/expo",
+  "private": true,
+  "main": "index.ts"
+}

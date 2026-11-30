@@ -187,6 +187,9 @@ beforeAll(async () => {
     planStartDate: new Date('2026-11-01'),
   });
   add('freelance', 'Freelance', side, 0, 'ongoing', { type: 'income' });
+  // The declared salary's own board line — its arrival is RECORDED there, since
+  // a bank's SMS balance no longer stands in for what was not (2026-11-30).
+  add('salary', 'Salary', category('Income', 'Salary'), 300_000, 'monthly', { type: 'income' });
   add('family', 'Family support', living, 10_000, 'ongoing');
 });
 
@@ -345,6 +348,8 @@ describe('November — setting up and the first month', () => {
       // The savings bank sends no alerts: only the salary account's debit arrives.
       'Your A/C No: ********7068 is debited with LKR8,000.00 on 25 NOV 2026 ref: Outward CEFT Transfer. Your bal is LKR199,659.00. If unauthorized call 0112350035',
     );
+    // The salary is recorded on its line — that, not the SMS balance, moves the account.
+    S().confirmDraft(draft('LKR300,000.00').id, { subcategoryId: line('salary') });
     // The bank's confirmations ticked Bills and Household by themselves.
     expect(S().accountTransferStates.get(card('Bills').id)?.status).toBe('transferred');
     expect(S().accountTransferStates.get(card('Household').id)?.status).toBe('transferred');
@@ -529,6 +534,7 @@ describe('December — a heavy month, with corrections', () => {
       'Your A/C No: ********7068 is debited with LKR91,990.00 on 25 DEC 2026 ref: Outward CEFT Transfer. Your bal is LKR225,669.00. If unauthorized call 0112350035',
       'LKR 91,990.00 credited to AC XXXXXXXX6796 on 25 Dec 2026 14:31 as CEFTS Inward Transfer. Avl Bal 90,000.00 Call 94112448888 for info',
     );
+    S().confirmDraft(draft('LKR300,000.00').id, { subcategoryId: line('salary') });
     // The bank's confirmation ticked the row by itself.
     expect(S().accountTransferStates.get(card('Bills').id)?.status).toBe('transferred');
 

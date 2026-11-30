@@ -456,15 +456,19 @@ function ResultRow({
   if (item.amountMinor != null && item.amountMinor !== 0) {
     // A refund is money back even on an outgoing line.
     const incoming = item.flow === 'in' ? item.amountMinor > 0 : item.flow === 'out' && item.amountMinor < 0;
-    const value = item.flow ? (incoming ? Math.abs(item.amountMinor) : -Math.abs(item.amountMinor)) : item.amountMinor;
+    /*
+     * The statement rule used everywhere money moved: out in RED with no
+     * minus, in GREEN with a +. A plan amount (no flow) stays neutral.
+     */
     figure = (
       <Text
         variant="figure"
-        color={incoming ? colors.completed : colors.ink}
+        color={!item.flow ? colors.ink : incoming ? colors.completed : colors.danger}
         style={{ fontVariant: ['tabular-nums'] }}
         numberOfLines={1}
       >
-        {formatMoney(value, { signed: !!item.flow })}
+        {item.flow && incoming ? '+' : ''}
+        {formatMoney(item.flow ? Math.abs(item.amountMinor) : item.amountMinor)}
       </Text>
     );
   }
@@ -491,7 +495,7 @@ function ResultRow({
         size={40}
       />
       <View style={{ flex: 1, gap: 3 }}>
-        <RNText numberOfLines={1} style={[type.bodyStrong, { color: colors.ink }]}>
+        <RNText numberOfLines={2} style={[type.bodyStrong, { color: colors.ink }]}>
           {highlight(item.title, terms).map((part, i) =>
             part.match ? (
               <RNText
@@ -508,7 +512,7 @@ function ResultRow({
             ),
           )}
         </RNText>
-        <Row gap={6} align="center">
+        <Row gap={6} align="center" style={{ flexWrap: 'wrap' }}>
           {kindLabel ? (
             <View
               style={{
@@ -524,7 +528,7 @@ function ResultRow({
             </View>
           ) : null}
           {item.subtitle ? (
-            <Text variant="caption" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>
+            <Text variant="caption" tone="secondary" numberOfLines={2} style={{ flexShrink: 1 }}>
               {item.subtitle}
             </Text>
           ) : null}

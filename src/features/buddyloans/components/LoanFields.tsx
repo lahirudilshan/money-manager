@@ -295,6 +295,9 @@ export function LoanFields({
     return recentPeople(source, Number.POSITIVE_INFINITY).map((name) => ({
       name,
       outstandingMinor: outstandingForPerson(source, byLoan, name),
+      // Money the user BORROWED from them: "nothing owed now" was wrong while
+      // the user still owed this person.
+      youOweMinor: outstandingForPerson(source, byLoan, name, 'borrowed'),
       loanCount: source.filter(
         (loan) => loan.personName.trim().toLowerCase() === name.toLowerCase(),
       ).length,
@@ -464,7 +467,9 @@ export function LoanFields({
               {`${chosen.loanCount} ${chosen.loanCount === 1 ? 'loan' : 'loans'} so far`}
               {chosen.outstandingMinor > 0
                 ? ` · owes ${formatMoney(chosen.outstandingMinor, { currency })}`
-                : ' · nothing owed now'}
+                : ''}
+              {chosen.youOweMinor > 0 ? ` · you owe ${formatMoney(chosen.youOweMinor, { currency })}` : ''}
+              {chosen.outstandingMinor === 0 && chosen.youOweMinor === 0 ? ' · nothing owed now' : ''}
             </Text>
           </View>
         </View>
@@ -485,7 +490,9 @@ export function LoanFields({
               accessibilityLabel={
                 person.outstandingMinor > 0
                   ? `${person.name}, owes ${formatMoney(person.outstandingMinor)}`
-                  : person.name
+                  : person.youOweMinor > 0
+                    ? `${person.name}, you owe ${formatMoney(person.youOweMinor)}`
+                    : person.name
               }
               style={({ pressed }) => ({
                 flexDirection: 'row',
@@ -525,6 +532,10 @@ export function LoanFields({
                 {person.outstandingMinor > 0 ? (
                   <Text variant="caption" tone="muted">
                     owes {formatMoney(person.outstandingMinor, { compact: true })}
+                  </Text>
+                ) : person.youOweMinor > 0 ? (
+                  <Text variant="caption" tone="muted">
+                    you owe {formatMoney(person.youOweMinor, { compact: true })}
                   </Text>
                 ) : null}
               </View>

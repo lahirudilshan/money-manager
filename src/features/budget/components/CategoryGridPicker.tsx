@@ -1,6 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { LayoutAnimation, Platform, Pressable, UIManager, View } from 'react-native';
+import { useAppActions, useAppSelector } from '~/store/useAppStore';
+import { DragGrid } from '~/shared/components/DragGrid';
+import { mergeSubsetOrder } from '~/shared/lib/reorder';
 import { formatMoney } from '~/shared/lib/money';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { Label, Row, Text } from '~/shared/components/ui';
@@ -26,6 +29,10 @@ const COLUMNS = 4;
  * category's label points down when closed and up when open, and the open
  * category's own label takes the accent colour — the same affordance the user
  * already knows from other category pickers.
+ *
+ * Hold a category to rearrange the grid, the same wiggle-and-drag as "Your
+ * tools" on Home. The order saved is the board's own category order, so the
+ * board, this grid and every other picker stay in step.
  */
 
 /** One selectable destination: a bill, with the category it lives in. */
@@ -67,6 +74,27 @@ export function CategoryGridPicker({
 }) {
   const { colors, radius, space } = useTheme();
   const [openId, setOpenId] = React.useState<string | null>(null);
+  const [arranging, setArranging] = React.useState(false);
+  const { reorderCategories } = useAppActions();
+  const boardCategoryIds = useAppSelector((state) => state.categories.map((category) => category.id).join(','));
+
+  /*
+   * The grid shows a subset (only categories with lines, sometimes only one
+   * direction), so its new order is merged back into the full board order —
+   * hidden categories keep their places.
+   */
+  const saveOrder = React.useCallback(
+    (orderedIds: string[]) => {
+      reorderCategories(mergeSubsetOrder(boardCategoryIds.split(','), orderedIds));
+    },
+    [boardCategoryIds, reorderCategories],
+  );
+
+  function startArranging() {
+    animate();
+    setOpenId(null);
+    setArranging(true);
+  }
 
   const billsOf = React.useCallback(
     (categoryId: string) => destinations.filter((d) => d.categoryId === categoryId),
@@ -79,15 +107,9 @@ export function CategoryGridPicker({
   const shown = categories.filter((category) => billsOf(category.id).length > 0);
 
   function press(category: GridCategory) {
-    const bills = billsOf(category.id);
-    // A single-bill category is the common case and needs no drill-down: one
-    // tap selects it outright. Only a genuine choice opens.
+    // Every category opens the same way, even one with a single bill: the user
+    // sees which bill they are picking instead of a tap that silently selects.
     animate();
-    if (bills.length === 1) {
-      setOpenId(null);
-      onSelect(bills[0].id);
-      return;
-    }
     setOpenId((current) => (current === category.id ? null : category.id));
   }
 
@@ -113,7 +135,21 @@ export function CategoryGridPicker({
     <View style={{ gap: space.sm }}>
       <Row justify="space-between" align="center">
         <Label>WHAT WAS IT FOR?</Label>
-        {selectedDestination ? (
+        {arranging ? (
+          <Pressable
+            onPress={() => {
+              animate();
+              setArranging(false);
+            }}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Done arranging"
+          >
+            <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+              Done
+            </Text>
+          </Pressable>
+        ) : selectedDestination ? (
           <Row gap={4}>
             <Ionicons name="checkmark-circle" size={13} color={colors.completed} />
             <Text
@@ -132,6 +168,25 @@ export function CategoryGridPicker({
         )}
       </Row>
 
+      {arranging ? (
+        <>
+          <DragGrid
+            items={shown}
+            columns={COLUMNS}
+            cellHeight={ARRANGE_CELL_HEIGHT}
+            editing
+            onEditingChange={(editing) => {
+              if (!editing) setArranging(false);
+            }}
+            onReorder={saveOrder}
+            accessibilityLabel={(category) => category.name}
+            renderCell={(category) => <ArrangeTile category={category} />}
+          />
+          <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>
+            Drag to rearrange — the board uses the same order
+          </Text>
+        </>
+      ) : (
       <View
         style={{
           borderWidth: 1,
@@ -164,10 +219,11 @@ export function CategoryGridPicker({
                   <CategoryCell
                     key={category.id}
                     category={category}
-                    expandable={billsOf(category.id).length > 1}
+                    expandable
                     open={openId === category.id}
                     selected={selectedCategoryId === category.id}
                     onPress={() => press(category)}
+                    onLongPress={shown.length > 1 ? startArranging : undefined}
                     lastInRow={columnIndex === COLUMNS - 1}
                     lastRow={rowClosesGrid}
                   />
@@ -232,6 +288,56 @@ export function CategoryGridPicker({
           </View>
         ) : null}
       </View>
+      )}
+    </View>
+  );
+}
+
+/** One arranging cell's height: a category tile plus room to wiggle. */
+const ARRANGE_CELL_HEIGHT = 88;
+
+/** A category while arranging: a free-standing tile, so it can move. */
+function ArrangeTile({ category }: { category: GridCategory }) {
+  const { colors, radius } = useTheme();
+  return (
+    <View style={{ flex: 1, padding: 3 }}>
+      <View
+        style={{
+          flex: 1,
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 4,
+          paddingHorizontal: 4,
+          borderRadius: radius.sm,
+          borderWidth: 1,
+          borderColor: colors.hairline,
+          backgroundColor: colors.surface,
+        }}
+      >
+        <View
+          style={{
+            width: 28,
+            height: 28,
+            borderRadius: 14,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: `${category.color}26`,
+          }}
+        >
+          <Ionicons
+            name={(category.icon ?? 'albums-outline') as keyof typeof Ionicons.glyphMap}
+            size={15}
+            color={category.color}
+          />
+        </View>
+        <Text
+          variant="caption"
+          numberOfLines={2}
+          style={{ fontWeight: '600', textAlign: 'center', width: '100%', lineHeight: 13 }}
+        >
+          {category.name}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -247,6 +353,7 @@ function CategoryCell({
   open,
   selected,
   onPress,
+  onLongPress,
   lastInRow,
   lastRow,
 }: {
@@ -255,6 +362,8 @@ function CategoryCell({
   open: boolean;
   selected: boolean;
   onPress: () => void;
+  /** Hold to start arranging the grid. */
+  onLongPress?: () => void;
   /** Omit the right border — the container's frame supplies that edge. */
   lastInRow: boolean;
   /** Omit the bottom border for the same reason. */
@@ -266,7 +375,10 @@ function CategoryCell({
     <View style={{ width: `${100 / COLUMNS}%` }}>
       <Pressable
         onPress={onPress}
+        onLongPress={onLongPress}
+        delayLongPress={350}
         accessibilityRole="button"
+        accessibilityHint={onLongPress ? 'Hold to rearrange' : undefined}
         accessibilityState={{ selected, expanded: open }}
         accessibilityLabel={category.name}
         style={({ pressed }) => ({

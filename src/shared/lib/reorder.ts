@@ -161,3 +161,20 @@ export function dropIndexByRest(
 
   return best;
 }
+
+/**
+ * Apply a new order of a VISIBLE SUBSET back onto the full list.
+ *
+ * A picker that hides some items (a category with no lines, an income
+ * category on a spend screen) can only rearrange what it shows. The hidden
+ * items keep their exact positions; the slots the visible ones occupied are
+ * refilled in the new order. Ids in `subsetOrdered` that the full list does
+ * not know are ignored.
+ */
+export function mergeSubsetOrder(fullIds: readonly string[], subsetOrdered: readonly string[]): string[] {
+  const known = new Set(fullIds);
+  const queue = subsetOrdered.filter((id) => known.has(id));
+  const moving = new Set(queue);
+  let next = 0;
+  return fullIds.map((id) => (moving.has(id) ? queue[next++] : id));
+}

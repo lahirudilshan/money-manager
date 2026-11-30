@@ -312,13 +312,15 @@ export function outstandingForPerson(
   loans: readonly BuddyLoanLike[],
   repaymentsByLoan: ReadonlyMap<string, readonly BuddyRepayment[]>,
   personName: string,
+  /** 'lent' (default): what they owe you. 'borrowed': what you owe them. */
+  direction: 'lent' | 'borrowed' = 'lent',
 ): Minor {
   const key = personName.trim().toLowerCase();
   let total = 0;
 
   for (const loan of loans) {
     if (loan.status !== 'outstanding') continue;
-    if (loan.direction !== 'lent') continue;
+    if (loan.direction !== direction) continue;
     if (loan.personName.trim().toLowerCase() !== key) continue;
     total += remainingMinor(loan, repaymentsByLoan.get(loan.id) ?? []);
   }

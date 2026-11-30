@@ -205,6 +205,8 @@ export interface SmsDraft {
   guesses: CategoryGuess[];
   /** When the draft was created, for ordering the queue newest-first. */
   createdAt: number;
+  /** A plain-words reading of what the message is, when the app worked it out (tax on interest). */
+  note?: string;
 }
 
 /**
@@ -599,7 +601,9 @@ function scoreSubcategory(
   // A loan-payment SMS should settle a loan-linked line and nothing else, so
   // loan lines get a strong prior and other lines a penalty for this kind.
   if (parsed.kind === 'loan_payment') {
-    if (!sub.loanId) return amountScore(parsed.amountMinor, sub.plannedMinor) * 0.3;
+    // A line linked to a loan, or NAMED as one ("DFCC Personal loan", "Car
+    // lease") — the loan table is opt-in, see `isFixedCommitment`.
+    if (!isFixedCommitment(sub)) return amountScore(parsed.amountMinor, sub.plannedMinor) * 0.3;
     // Among loan lines, the amount is the discriminator.
     return 0.6 + amountScore(parsed.amountMinor, sub.plannedMinor) * 0.4;
   }
@@ -736,6 +740,42 @@ export const CONFIDENT_MATCH_SCORE = 0.4;
  * only if it clears CONFIDENT_MATCH_SCORE.
  */
 /** Tax a bank withholds from interest — "Debit Arrangement" (NDB), "AIT", "WHT". */
+/**
+ * Which loan a "Loan Repayment" alert with a NEGATIVE balance belongs to.
+ *
+ * DFCC takes an installment in parts: first whatever the linked account holds
+ * ("debited with LKR0.62 … Your bal is LKR-158,346.15" — the rest charged as
+ * an overdraft), then the rest when money arrives ("debited with
+ * LKR158,346.15 … Your bal is LKR0.85"). Both are real deductions and are
+ * logged at their own amounts on the same loan line, which then holds the full
+ * installment. The first alert's amount alone (0.62) matches no plan, so the
+ * line is found from amount + overdraft = the installment.
+ *
+ * Only when that lands on exactly one fixed commitment's plan (within 1%, or
+ * one rupee); otherwise null and ordinary matching decides.
+ */
+export function installmentFromOverdraft(
+  parsed: Pick<ParsedSms, 'direction' | 'kind' | 'amountMinor' | 'balance' | 'currency'>,
+  subcategories: BoardSlice['subcategories'],
+): { subcategoryId: string; amountMinor: Minor } | null {
+  if (parsed.direction !== 'debit' || parsed.kind !== 'loan_payment') return null;
+  const balance = parsed.balance;
+  if (!balance || balance.amountMinor >= 0) return null;
+  if (balance.currency && parsed.currency && balance.currency !== parsed.currency) return null;
+
+  const installment = parsed.amountMinor - balance.amountMinor;
+  const fits = subcategories.filter(
+    (sub) =>
+      sub.type === 'expense' &&
+      sub.plannedMinor > 0 &&
+      isFixedCommitment(sub) &&
+      Math.abs(sub.plannedMinor - installment) <= Math.max(100, sub.plannedMinor * 0.01),
+  );
+  // Two lines at the same figure: refuse to choose.
+  if (fits.length !== 1) return null;
+  return { subcategoryId: fits[0].id, amountMinor: installment };
+}
+
 const INTEREST_TAX = /\bdebit\s+arrangement\b|\badvance\s+income\s+tax\b|\bwithholding\s+tax\b|\bWHT\b|\bAIT\b/i;
 
 export function reconcileSms(
@@ -761,6 +801,21 @@ export function reconcileSms(
    */
   const charge = reversedCharge(parsed);
   if (charge) return { ...reconcileSms(charge, board, id, rules, money, history), parsed };
+
+  // A loan alert for the part the account covered: the loan it belongs to,
+  // at the bank's own amount — see `installmentFromOverdraft`.
+  const installment = installmentFromOverdraft(parsed, board.subcategories);
+  if (installment) {
+    const base = reconcileSms(
+      { ...parsed, kind: 'other', balance: null },
+      board,
+      id,
+      rules,
+      money,
+      history,
+    );
+    return { ...base, parsed, hint: 'loan', subcategoryId: installment.subcategoryId, confidence: 'exact' };
+  }
 
   /*
    * Tax withheld on interest belongs on the INTEREST line, as a deduction.
@@ -957,10 +1012,21 @@ export function reconcileSms(
    * bank transfer. Even a bare "CEFTS Inward Transfer" — the mechanism label
    * that says nothing about a spend says exactly what a credit is.
    */
-  const scoringHint: CategoryHint | null =
-    parsed.direction === 'credit' && parsed.kind !== 'reversal'
-      ? ((readHint as CategoryHint | null) ?? creditHint(`${parsed.merchant} ${parsed.raw}`))
-      : (readHint as CategoryHint | null);
+  /*
+   * A credit whose words say it was EARNED (salary, an inward SWIFT payment)
+   * is income even when the keyword reading saw only "transfer" — "Inward
+   * SWIFT Payment" read as a bank transfer, and the month's salary was offered
+   * as "Bank transfers in", which is not income. What the user taught
+   * (a learned hint) still wins.
+   */
+  const isCredit = parsed.direction === 'credit' && parsed.kind !== 'reversal';
+  const credited = isCredit ? creditHint(`${parsed.merchant} ${parsed.raw}`) : null;
+  const userTaught = !learnedHintStale && learnedHint != null && readHint === learnedHint;
+  const scoringHint: CategoryHint | null = isCredit
+    ? credited === 'income' && !userTaught && (readHint == null || readHint === 'transfer')
+      ? 'income'
+      : ((readHint as CategoryHint | null) ?? credited)
+    : (readHint as CategoryHint | null);
 
   /*
    * What the user's own filing history says — scored per line and fused with
@@ -973,6 +1039,13 @@ export function reconcileSms(
 
   const matches: DraftMatch[] = board.subcategories
     .filter((sub) => sub.type === wantType)
+    /*
+     * Money the message says was EARNED never goes on a transfers line: the
+     * user's history of CEFTS inward transfers ("Bank transfers in") outvoted
+     * the reading of an "Inward SWIFT Payment" salary, and a line that is not
+     * income took the month's pay.
+     */
+    .filter((sub) => !(scoringHint === 'income' && /\btransfers?\b/i.test(sub.name)))
     .map((sub) => ({
       subcategoryId: sub.id,
       score: combineEvidence(

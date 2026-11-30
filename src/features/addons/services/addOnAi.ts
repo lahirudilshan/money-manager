@@ -14,9 +14,15 @@ export function addOnAiBlocked(blocked = aiFillBlocked()): string | null {
   return blocked?.replace('to fill this in from a photo', 'to get AI suggestions') ?? null;
 }
 
-export async function askAddOnAi(
-  need: string,
-): Promise<{ ok: true; picks: AddOnPick[]; tip: string | null } | { ok: false; error: string }> {
+type AddOnAiResult = { ok: true; picks: AddOnPick[]; tip: string | null } | { ok: false; error: string };
+
+/** Same sentence, same answer: retyping or reopening the sheet costs no second read. */
+const answered = new Map<string, AddOnAiResult & { ok: true }>();
+
+export async function askAddOnAi(need: string, on: ReadonlySet<string> = new Set()): Promise<AddOnAiResult> {
+  const key = need.trim().toLowerCase().replace(/\s+/g, ' ');
+  const cached = answered.get(key);
+  if (cached) return cached;
   await aiReady();
   const blocked = addOnAiBlocked();
   if (blocked) return { ok: false, error: blocked };
@@ -25,9 +31,12 @@ export async function askAddOnAi(
     schema: ADD_ON_AI_SCHEMA as unknown as Record<string, unknown>,
     files: [],
     systemInstruction: ADD_ON_AI_SYSTEM,
-    prompt: addOnAiPrompt(need),
+    prompt: addOnAiPrompt(need, on),
   });
   if (!result.ok) return result;
   const read = readAddOnPicks(result.data);
-  return read ? { ok: true, ...read } : { ok: false, error: 'The answer came back empty. Try again.' };
+  if (!read) return { ok: false, error: 'The answer came back empty. Try again.' };
+  const ok = { ok: true as const, ...read };
+  answered.set(key, ok);
+  return ok;
 }

@@ -23,10 +23,13 @@ const CURRENCY_OPTIONS = (home: string) => {
   const rest = ['USD', 'EUR', 'GBP', 'AUD'].filter((c) => c !== code);
   return [code, ...rest].map((c) => ({ key: c, label: c }));
 };
-import { AppHeader, BottomSheet, Button, Divider, Empty, FundingBar, GradientButton, GradientCard, Label, ListRow, Row, Segmented, Surface, Text } from '~/shared/components/ui';
+import { AppHeader, BottomSheet, Button, Divider, Empty, FundingBar, GradientButton, Label, ListRow, Row, Segmented, Surface, Text } from '~/shared/components/ui';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { formatMoney, parseAmount, toMajor } from '~/shared/lib/money';
-import { accountCurrency, sumInHome } from '~/features/accounts/logic/accountCurrency';
+import { formatAccountNumber } from '~/features/accounts/logic/ledgerStatement';
+import { accountsSummary } from '~/features/accounts/logic/accountsSummary';
+import { AccountsSummaryCard } from '~/features/accounts/components/AccountsSummaryCard';
+import { accountCurrency } from '~/features/accounts/logic/accountCurrency';
 import { formatExpiryInput } from '~/features/accounts/logic/cardExpiry';
 import { openCardSecrets } from '~/features/accounts/components/useCardSecrets';
 import { confirmWithBiometrics } from '~/shared/lib/biometrics';
@@ -130,9 +133,11 @@ export default function CardsScreen() {
    * check here treating it as "closed". Account pickers elsewhere in the app
    * link here when the user has nowhere to put the money yet.
    */
+  // `req` again: a second "looks like yours" tap sends the same `add=1`, and
+  // keyed on `add` alone the form opened once and never again.
   React.useEffect(() => {
     if (add) setFormId('');
-  }, [add]);
+  }, [add, req]);
   /*
    * One account page for the whole app — the same sheet the dashboard opens,
    * with the balance, the month's statement and what the account funds. This
@@ -151,16 +156,9 @@ export default function CardsScreen() {
    * through unconverted and is counted by `unconvertible`, so the card can say
    * the total leaves it out rather than quietly misreporting.
    */
-  const { totalMinor: totalHeld, excluded: unconvertible } = sumInHome(
-    accountViews.flatMap((view) => [
-      { account: view.card as { currency?: string | null }, amountMinor: view.balanceMinor },
-      // A dual-currency card's second leg is money held too, in its currency.
-      ...(view.foreignLeg
-        ? [{ account: { currency: view.foreignLeg.currency }, amountMinor: view.foreignLeg.balanceMinor }]
-        : []),
-    ]),
-    state.currency,
-    state.rates,
+  const summary = useMemo(
+    () => accountsSummary(views, state.currency, state.rates),
+    [views, state.currency, state.rates],
   );
 
   return (
@@ -180,32 +178,11 @@ export default function CardsScreen() {
         }}
         showsVerticalScrollIndicator={false}
       >
-        <GradientCard>
-          <View style={{ gap: 2 }}>
-            <Label color="rgba(255,255,255,0.75)">TOTAL ACROSS ACCOUNTS</Label>
-            <Text variant="hero" color="#FFFFFF">
-              {formatMoney(totalHeld)}
-            </Text>
-            <Text variant="caption" color="rgba(255,255,255,0.65)">
-              {accountViews.length} account{accountViews.length === 1 ? '' : 's'} · what they hold
-              today
-            </Text>
-            {/*
-              Said out loud when the total cannot include everything.
-
-              The app stores one exchange rate (USD), so an account in another
-              currency has nothing to convert by. Leaving it out silently would
-              make the headline quietly wrong; saying so makes it merely
-              incomplete, which the user can act on.
-            */}
-            {unconvertible > 0 ? (
-              <Text variant="caption" color="rgba(255,255,255,0.65)">
-                Excludes {unconvertible} account{unconvertible === 1 ? '' : 's'} with no exchange
-                rate
-              </Text>
-            ) : null}
-          </View>
-        </GradientCard>
+        <AccountsSummaryCard
+          summary={summary}
+          homeCurrency={homeCurrency}
+          accountCount={accountViews.length}
+        />
 
         {views.length === 0 ? (
           <Empty
@@ -348,6 +325,10 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
     : 0;
 
   const label = accountLabel(card);
+  const bankShort = brand.id !== 'other' ? brand.shortName : card.bankName?.trim() || null;
+  const accountNumberShown =
+    (!card.isCard ? formatAccountNumber(card.accountNumber) : null) ??
+    (card.last4 ? `••${card.last4}` : null);
   const foreignSpoken = view.foreignLeg
     ? `, and ${formatMoney(view.foreignLeg.balanceMinor, { currency: view.foreignLeg.currency, showDecimals: true })}`
     : '';
@@ -355,17 +336,38 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
     <View style={{ gap: hasGoal ? space.sm : 0 }}>
       <ListRow
         leading={<BankLogo brand={brand} size={44} />}
-        title={label.primary}
-        /* With a nickname set, the bank and last-4 move here — the row must
-           still say *which real account* it is, or a list of nicknames is
-           unusable for checking a balance against a banking app. */
+        /* Up to two lines, so a longer nickname ("Household (wife)") is never
+           cut off beside the balance column. No chevron: the whole row is the
+           button, and the text gets that width. */
+        title={
+          <Text variant="bodyStrong" numberOfLines={2}>
+            {label.primary}
+          </Text>
+        }
+        /*
+         * The bank's SHORT name ("HNB"), then the FULL account number on a line
+         * of its own, so nothing is ever cut off beside the balance column. A
+         * card keeps its ••last4: its number is sealed until Face ID.
+         */
         subtitle={
-          [label.secondary, card.last4 ? `••${card.last4}` : null]
-            .filter(Boolean)
-            .join(' · ') ||
-          (view.categoryNames.length > 0
-            ? view.categoryNames.join(' · ')
-            : 'No categories assigned')
+          <View style={{ gap: 2 }}>
+            <Text variant="caption" tone="secondary">
+              {bankShort ??
+                (view.categoryNames.length > 0 ? view.categoryNames.join(' · ') : 'No categories assigned')}
+            </Text>
+            {accountNumberShown ? (
+              <Text
+                variant="caption"
+                tone="secondary"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={{ fontVariant: ['tabular-nums'] }}
+              >
+                {accountNumberShown}
+              </Text>
+            ) : null}
+          </View>
         }
         trailing={
           <View style={{ alignItems: 'flex-end' }}>
@@ -388,7 +390,7 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
                 })}
               </Text>
             ) : null}
-            {/* An estimate is said so: no bank figure has confirmed it. */}
+            {/* An estimate is said so: no balance has been set to confirm it. */}
             {view.estimated ? (
               <Text variant="caption" tone="muted">
                 estimated
@@ -405,7 +407,6 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
             )}
           </View>
         }
-        chevron
         onPress={onOpen}
         /*
          * The commitment is part of what this row SAYS, so it belongs in the

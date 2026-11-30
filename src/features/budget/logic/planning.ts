@@ -219,6 +219,20 @@ export interface CategorySummary {
    * each without one masking the other.
    */
   incomeMinor: Minor;
+  /**
+   * The income lines' own checklist — what an Income card shows. Every
+   * spend-side figure above is 0 for a category holding only income, so the
+   * Income card read "+LKR 0 · 0/0 received" while 1.1M had arrived.
+   */
+  income: {
+    /** Sum of the income lines' plans (monthly-normalised). */
+    expectedMinor: Minor;
+    /** Sum of what has actually arrived on them. */
+    receivedMinor: Minor;
+    /** Income lines whose money has arrived (any amount, or ticked). */
+    received: number;
+    lineCount: number;
+  };
 }
 
 /**
@@ -265,9 +279,14 @@ export function summariseCategory(
   const actualTotal = sumMinor(
     spend.map((s) => monthlyAmountOf(s, s.actualMinor ?? 0)),
   );
-  const incomeMinor = sumMinor(
-    applicable.filter((s) => !isSpend(s)).map(monthlyAmount),
-  );
+  const incomeLines = applicable.filter((s) => !isSpend(s));
+  const incomeMinor = sumMinor(incomeLines.map(monthlyAmount));
+  const income = {
+    expectedMinor: sumMinor(incomeLines.map((s) => monthlyAmountOf(s, s.plannedMinor))),
+    receivedMinor: sumMinor(incomeLines.map((s) => s.actualMinor ?? 0)),
+    received: incomeLines.filter((s) => (s.actualMinor ?? 0) > 0 || s.status === 'paid').length,
+    lineCount: incomeLines.length,
+  };
 
   const counts: Record<SubcategoryStatus, number> = { pending: 0, paid: 0 };
 
@@ -322,6 +341,7 @@ export function summariseCategory(
     isSettled: spend.length > 0 && counts.paid === spend.length,
     isFullyFunded: total > 0 && fundedMinor >= total,
     incomeMinor,
+    income,
   };
 }
 
@@ -410,6 +430,8 @@ export interface Ratios {
   /** Share left over. */
   freePct: number;
   disposableMinor: Minor;
+  /** The debt figure `loanPct` is a share of — loans plus card payments. */
+  loanMinor: Minor;
 }
 
 /**
@@ -429,6 +451,7 @@ export function calculateRatios(params: {
     livingPct: percentOf(livingMinor, incomeMinor),
     freePct: percentOf(disposable, incomeMinor),
     disposableMinor: disposable,
+    loanMinor,
   };
 }
 

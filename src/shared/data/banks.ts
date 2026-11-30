@@ -334,3 +334,19 @@ export function accountShortName(card: {
   if (nickname) return nickname;
   return resolveBrand({ bankId: card.bankId, bankName: card.bankName }).shortName;
 }
+
+/**
+ * The bank a message is from, by its name in the text ("HNB", "Sampath") —
+ * so adding an account from Smart Detect starts with the bank picked. Null
+ * when no bank's name or short name appears.
+ */
+export function guessBankId(text: string): string | null {
+  const haystack = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+  const hit = BANKS.find((bank) =>
+    [bank.shortName, bank.name, bank.monogram]
+      .map((n) => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
+      .filter((n) => n.length >= 3)
+      .some((n) => haystack.includes(` ${n} `)),
+  );
+  return hit?.id ?? null;
+}

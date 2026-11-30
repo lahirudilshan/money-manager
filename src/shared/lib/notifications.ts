@@ -44,10 +44,12 @@ async function loadNotifications(): Promise<NotificationsModule | null> {
         // down the route tree at import time.
         if (!handlerConfigured) {
           module.setNotificationHandler({
-            handleNotification: async () => ({
+            // A reminder must be heard even with the app open — its whole point
+            // is to get through. Everything else stays quiet in the foreground.
+            handleNotification: async (notification) => ({
               shouldShowBanner: true,
               shouldShowList: true,
-              shouldPlaySound: false,
+              shouldPlaySound: notification.request.identifier.startsWith(REMINDER_PREFIX),
               shouldSetBadge: true,
             }),
           });
@@ -140,7 +142,7 @@ async function scheduleAll(
    */
   await cancelScheduled(
     Notifications,
-    (id) => !id.startsWith(MAINTENANCE_PREFIX) && !id.startsWith(CYCLE_PREFIX),
+    (id) => !id.startsWith(MAINTENANCE_PREFIX) && !id.startsWith(CYCLE_PREFIX) && !id.startsWith(REMINDER_PREFIX),
   );
 
   const now = new Date();
@@ -191,6 +193,145 @@ function nextFireDate(dueDay: number, daysBefore: number, from: Date): Date {
 
 const MAINTENANCE_PREFIX = 'maint:';
 const CYCLE_PREFIX = 'cycle:';
+/** The Reminders add-on — see features/reminders/logic/schedule.ts. */
+const REMINDER_PREFIX = 'rem:';
+
+export interface ReminderNotificationInput {
+  id: string;
+  fireAt: number;
+  title: string;
+  body: string;
+  loud: boolean;
+  category: string;
+  route: string;
+  data: Record<string, string | number>;
+}
+
+let reminderCategoriesSet = false;
+
+/**
+ * The buttons on a reminder notification. "Got it" and the snoozes do not
+ * open the app: the native module (modules/reminder-alarms) stops the chain
+ * there and then, even when the app is not running.
+ */
+async function ensureReminderCategories(Notifications: NotificationsModule): Promise<void> {
+  if (reminderCategoriesSet) return;
+  await Notifications.setNotificationCategoryAsync('dayly-reminder', [
+    { identifier: 'rem.gotit', buttonTitle: 'Got it', options: { opensAppToForeground: false } },
+    { identifier: 'rem.snooze', buttonTitle: 'Snooze', options: { opensAppToForeground: false } },
+    { identifier: 'rem.snooze60', buttonTitle: 'In 1 hour', options: { opensAppToForeground: false } },
+  ]);
+  await Notifications.setNotificationCategoryAsync('dayly-reminder-lead', []);
+  reminderCategoriesSet = true;
+}
+
+/**
+ * Replace every pending reminder notification with `items`.
+ *
+ * Only `rem:` ids are touched. Never asks for permission — the Reminders
+ * screen does, when the first reminder is saved.
+ */
+export async function syncReminderNotifications(items: readonly ReminderNotificationInput[]): Promise<number> {
+  try {
+    const Notifications = await loadNotifications();
+    if (!Notifications) return 0;
+    await cancelScheduled(Notifications, (id) => id.startsWith(REMINDER_PREFIX));
+    if (items.length === 0) return 0;
+    const permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted) return 0;
+    await ensureReminderCategories(Notifications);
+
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('reminders', {
+        name: 'Reminders',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: 'dayly_chime.wav',
+        vibrationPattern: [0, 400, 200, 400],
+      });
+    }
+
+    const now = Date.now();
+    let count = 0;
+    for (const item of items) {
+      if (item.fireAt <= now) continue;
+      await Notifications.scheduleNotificationAsync({
+        identifier: item.id,
+        content: {
+          title: item.title,
+          body: item.body,
+          data: { ...item.data, route: item.route },
+          sound: item.loud ? 'dayly_chime.wav' : 'default',
+          categoryIdentifier: item.category,
+          interruptionLevel: item.loud ? 'timeSensitive' : 'active',
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: new Date(item.fireAt),
+          channelId: 'reminders',
+        },
+      });
+      count += 1;
+    }
+    return count;
+  } catch (error) {
+    lastFailureReason = String(error);
+    console.warn('Reminder notifications skipped:', error);
+    return 0;
+  }
+}
+
+/** Take the delivered notifications of one occurrence off the lock screen. */
+export async function clearDeliveredWithPrefix(prefix: string): Promise<void> {
+  try {
+    const Notifications = await loadNotifications();
+    if (!Notifications) return;
+    const delivered = await Notifications.getPresentedNotificationsAsync();
+    await Promise.all(
+      delivered
+        .filter((n) => n.request.identifier.startsWith(prefix))
+        .map((n) => Notifications.dismissNotificationAsync(n.request.identifier)),
+    );
+    await cancelScheduled(Notifications, (id) => id.startsWith(prefix));
+  } catch {
+    // Nothing to clear is not an error.
+  }
+}
+
+export interface ReminderNotificationEvent {
+  /** 'received' while the app is open, or the button / tap that answered it. */
+  kind: 'received' | 'tap' | 'gotit' | 'snooze' | 'snooze60';
+  identifier: string;
+  data: Record<string, unknown>;
+}
+
+/**
+ * Reminder notifications as they arrive in the foreground, and the buttons
+ * pressed on them. Returns an unsubscribe.
+ */
+export function onReminderNotification(listener: (event: ReminderNotificationEvent) => void): () => void {
+  let removers: (() => void)[] = [];
+  let cancelled = false;
+  void loadNotifications().then((Notifications) => {
+    if (!Notifications || cancelled) return;
+    const received = Notifications.addNotificationReceivedListener((n) => {
+      if (!n.request.identifier.startsWith(REMINDER_PREFIX)) return;
+      listener({ kind: 'received', identifier: n.request.identifier, data: (n.request.content.data ?? {}) as Record<string, unknown> });
+    });
+    const responded = Notifications.addNotificationResponseReceivedListener((r) => {
+      const id = r.notification.request.identifier;
+      if (!id.startsWith(REMINDER_PREFIX)) return;
+      const action = r.actionIdentifier;
+      const kind =
+        action === 'rem.gotit' ? 'gotit' : action === 'rem.snooze' ? 'snooze' : action === 'rem.snooze60' ? 'snooze60' : 'tap';
+      listener({ kind, identifier: id, data: (r.notification.request.content.data ?? {}) as Record<string, unknown> });
+    });
+    removers = [() => received.remove(), () => responded.remove()];
+  });
+  return () => {
+    cancelled = true;
+    removers.forEach((r) => r());
+  };
+}
 
 export interface DayReminder {
   /** Unique within its kind; becomes part of the notification id. */
@@ -470,7 +611,10 @@ export function onNotificationRoute(navigate: (route: string) => void): () => vo
 
   void loadNotifications().then((Notifications) => {
     if (!Notifications || cancelled) return;
-    const follow = (response: { notification: { request: { content: { data?: unknown } } } }) => {
+    const follow = (response: { actionIdentifier?: string; notification: { request: { content: { data?: unknown } } } }) => {
+      // A button ("Got it", "Snooze") is answered where it was pressed; only
+      // a tap on the notification itself opens a screen.
+      if (response.actionIdentifier && response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
       const data = response.notification.request.content.data as { route?: unknown } | undefined;
       if (typeof data?.route === 'string' && data.route.startsWith('/')) navigate(data.route);
     };

@@ -34,6 +34,8 @@ import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { FOREIGN_SKIP_REASON } from '~/features/sms/logic/accountMasks';
 import { matchTransferToAccount } from '~/features/budget/logic/autoTransfer';
 import { periodKey } from '~/features/budget/logic/planning';
+import { fundsNextMonth, paymentMonth } from '~/features/budget/logic/paymentMonth';
+import { confidentIncomeArrival, scoreIncomeArrival } from '~/features/budget/logic/incomeArrival';
 import {
   accountFragmentOf,
   isForeignAccountMessage,
@@ -41,6 +43,10 @@ import {
   matchAccountLeg,
 } from '~/features/sms/logic/accountMasks';
 import { alertMoment, checkpointFromSms, legOf } from '~/features/accounts/logic/balanceCheckpoints';
+import { accountCurrency } from '~/features/accounts/logic/accountCurrency';
+import { rateBetween } from '~/features/rates/logic/rateTable';
+import { interestTaxOf, isFundingAmount } from '~/features/accounts/logic/ownMove';
+import { formatMoney } from '~/shared/lib/money';
 
 /** "YYYY-MM-DD" of a local date, for same-day comparisons. */
 function periodDay(date: Date): string {
@@ -59,6 +65,8 @@ import {
   splitMergedMessages,
   EMPTY_SUMMARY,
   fingerprintMessage,
+  isSameBankEvent,
+  pairCurrencyMoves,
 } from '~/features/sms/logic/smsInbox';
 import {
   countWaiting,
@@ -152,9 +160,74 @@ export type SmsSlice = Pick<
   | 'syncSmsNow'
   | 'confirmDraft'
   | 'dismissDraft'
+  | 'resolveDraftAsMove'
   | 'linkAccountToBill'
   | 'ignoreUnknownAccount'
 >;
+
+/**
+ * Tick income that has certainly arrived — the salary's SWIFT credit — without
+ * asking. Only a credit `scoreIncomeArrival` puts at 95%+ for exactly ONE
+ * income line is confirmed; everything else stays in Smart Detect. The SMS
+ * log says it was automatic and why, so a wrong tick can be explained.
+ * Returns how many were confirmed.
+ */
+export function autoReceiveIncome(get: () => AppState): number {
+  const state = get();
+  const homeCurrency = (state.currency || 'LKR').toUpperCase();
+  const incomeLines = state.subcategories.filter((line) => line.type === 'income' && line.frequency === 'monthly');
+  if (incomeLines.length === 0) return 0;
+  let confirmed = 0;
+  for (const draft of [...state.smsDrafts]) {
+    if (draft.parsed.direction !== 'credit') continue;
+    const occurredAt = alertMoment(draft.parsed.date, draft.parsed.time);
+    if (!occurredAt) continue;
+    const leg = matchAccountLeg(state.cards, accountFragmentOf(draft.parsed));
+    const candidates = incomeLines.map((line) => {
+      const lineCard = line.cardId ?? state.categories.find((c) => c.id === line.categoryId)?.cardId ?? null;
+      const past = transactionRepo
+        .bySubcategory(line.id)
+        .filter((t) => t.deletedAt == null && t.amountMinor > 0);
+      const paidPeriods = new Set<string>([
+        ...past.map((t) => t.period),
+        ...state.history.states.filter((st) => st.subcategoryId === line.id && st.status === 'paid').map((st) => st.period),
+      ]);
+      return {
+        lineId: line.id,
+        ...scoreIncomeArrival({
+          sms: {
+            direction: 'credit',
+            amountMinor: draft.parsed.amountMinor,
+            currency: draft.parsed.currency,
+            occurredAt,
+          },
+          homeAmountMinor: draft.amountMinor,
+          homeCurrency,
+          line,
+          ownAccount: leg != null && lineCard != null && leg.account.id === lineCard,
+          paidPeriods,
+          pastAmounts: past.map((t) => t.foreignAmountMinor ?? t.amountMinor),
+        }),
+      };
+    });
+    const sure = confidentIncomeArrival(candidates);
+    if (!sure || !sure.period) continue;
+    // The entry's note stays the SMS itself — it is what pairs it back to the message.
+    get().confirmDraft(draft.id, { subcategoryId: sure.lineId, period: sure.period });
+    smsLogRepo.record({
+      raw: draft.parsed.raw,
+      fingerprint: fingerprintMessage(draft.parsed.raw),
+      outcome: 'queued',
+      reason: `Marked received automatically (${Math.round(sure.confidence * 100)}% sure): ${sure.reasons.join(', ')}`,
+      amountMinor: draft.parsed.amountMinor,
+      merchant: draft.parsed.merchant,
+      kind: draft.parsed.kind,
+      occurredOn: draft.parsed.date,
+    });
+    confirmed++;
+  }
+  return confirmed;
+}
 
 /**
  * Anchor each message's account to the balance it reports — see
@@ -176,6 +249,7 @@ export function recordBalanceCheckpoints(
       source: 'sms',
       note: checkpoint.note,
       leg: checkpoint.leg,
+      amountMinor: checkpoint.amountMinor,
       fingerprint: fingerprintMessage(entry.raw),
     });
     if (isNew) added += 1;
@@ -211,7 +285,19 @@ function recordOwnAccountMoves(
     const to = ownerOfAccount(ownedCards, accountFragmentOf(pair.credit));
     if (!to) continue;
     const from = ownerOfAccount(ownedCards, accountFragmentOf(pair.debit));
-    const when = alertMoment(pair.credit.date, pair.credit.time) ?? new Date();
+    /*
+     * When the money moved: the EARLIEST moment either half states, at the
+     * start of its minute. DFCC prints no time, so its credit alone dated a
+     * 29 Nov 20:10 NDB transfer at 23:59:59 — after NDB's own 20:10 balance
+     * alert, which already had the money gone — and the ledger took it off a
+     * second time (−119,904 on a 37,404 account). Balance alerts sit at :59,
+     * so a move at :00 always lands before the alert that reports it.
+     */
+    const moments = [alertMoment(pair.debit.date, pair.debit.time), alertMoment(pair.credit.date, pair.credit.time)].filter(
+      (d): d is Date => d !== null,
+    );
+    const earliest = moments.length ? new Date(Math.min(...moments.map((d) => d.getTime()))) : new Date();
+    const when = new Date(earliest.getFullYear(), earliest.getMonth(), earliest.getDate(), earliest.getHours(), earliest.getMinutes(), 0);
     accountMoveRepo.create({
       fromCardId: from && from.id !== to.id ? from.id : null,
       toCardId: to.id,
@@ -232,8 +318,8 @@ function recordOwnAccountMoves(
 /**
  * Decide whether a confirmed move into an account IS its monthly funding.
  *
- * It is when it covers what was asked — moving MORE than the plan is the
- * funding done; a small top-up is not. Then:
+ * It is when it is what was asked, rounded up the way people send it (see
+ * `isFundingAmount`); a small top-up or a big rebalance is not. Then:
  *   - a month still pending is ticked, at the bank's figure;
  *   - a month the user already ticked by hand is CONFIRMED: the tick takes the
  *     bank's figure, and the ledger counts the move instead of the plan.
@@ -257,7 +343,13 @@ function markFundedByMove(
   }
   if (period !== get().period) return false;
   const row = pending.find((account) => account.cardId === cardId);
-  if (!row || row.toTransferMinor <= 0 || amountMinor < row.toTransferMinor) return false;
+  /*
+   * Only when the move IS the month's funding — the amount asked, rounded the
+   * way people send it (115,000 sent as 120,000: up to 5% over). A bigger move can be a rebalance or a
+   * one-off top-up; ticking the month for it would hide funding still owed.
+   * It still moves the money; the user ticks the month if that is what it was.
+   */
+  if (!row || row.toTransferMinor <= 0 || !isFundingAmount(amountMinor, row.toTransferMinor)) return false;
   return get().markAccountTransferred(cardId, amountMinor);
 }
 
@@ -309,6 +401,30 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      */
     const fingerprint = fingerprintMessage(parsed.raw);
 
+    /*
+     * Already settled by the app without ever reaching the queue — half of an
+     * own-account move or a reversed charge. Re-sent, it is a duplicate: a
+     * DFCC credit the Shortcut sent twice was queued the second time and
+     * logged as money in beside the move it belonged to.
+     */
+    if (smsLogRepo.settledByApp(fingerprint)) return 'duplicate';
+
+    /*
+     * The same bank event re-sent with different text (another minute, same
+     * balance) — see `isSameBankEvent`. Its first copy is already here.
+     */
+    if (
+      parsed.date &&
+      smsInboxRepo
+        .rawMessagesOn(parsed.date)
+        .some((raw) => {
+          const other = parseSms(raw);
+          return other !== null && isSameBankEvent(parsed, other);
+        })
+    ) {
+      return 'duplicate';
+    }
+
     const inserted = smsInboxRepo.add({
       raw: parsed.raw,
       fingerprint,
@@ -335,7 +451,9 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * This is also what makes testing possible at all: sending yourself the same
      * alert twice used to work exactly once per install.
      */
-    if (!inserted && !smsInboxRepo.isPending(fingerprint)) {
+    // …unless it was confirmed and its payment is still there: that re-send is
+    // a duplicate, and reopening it offered to log the same money twice.
+    if (!inserted && !smsInboxRepo.isPending(fingerprint) && !smsInboxRepo.stillRecorded(fingerprint)) {
       smsInboxRepo.reopen(fingerprint);
       get().loadSmsDrafts();
       return get().smsDrafts.find((draft) => draft.parsed.raw === parsed.raw)?.id ?? null;
@@ -638,6 +756,116 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     );
 
     /*
+     * A half that arrives after the user already CONFIRMED the other one.
+     *
+     * NDB's alert lands at once, DFCC's minutes later; a user who confirms the
+     * first in between filed the move as a 69,581 "spend", and the credit then
+     * had nothing pending to pair with — the month showed the same money as
+     * spending AND as money in. When a waiting transfer pairs with one the user
+     * confirmed in the last week, it is a move between their own accounts:
+     * record it, and take back the payment the confirmed half created.
+     */
+    const waitingTransfers = ordered.filter(
+      (entry) => survivors.has(entry.sms) && (entry.sms.kind === 'transfer_in' || entry.sms.kind === 'transfer_out'),
+    );
+    if (waitingTransfers.length > 0) {
+      const confirmedRows = smsInboxRepo.recentConfirmedTransfers(new Date(Date.now() - 7 * 86_400_000));
+      const confirmed = confirmedRows
+        .map((row) => ({ row, sms: parseSms(row.raw) }))
+        .filter((entry): entry is { row: { id: string; raw: string }; sms: ParsedSms } => entry.sms !== null);
+      const confirmedSms = new Set(confirmed.map((entry) => entry.sms));
+      const latePairs = pairInternalTransfers(
+        [...waitingTransfers.map((entry) => entry.sms), ...confirmed.map((entry) => entry.sms)],
+        ownAccounts,
+      ).filter((pair) => confirmedSms.has(pair.debit) !== confirmedSms.has(pair.credit));
+      for (const pair of latePairs) {
+        const done = confirmed.find((entry) => entry.sms === pair.debit || entry.sms === pair.credit)!;
+        for (const id of smsInboxRepo.paymentsFrom(done.row.raw)) transactionRepo.remove(id);
+        // Now a move, not a confirmed payment: never paired (or reopened) again.
+        smsInboxRepo.resolve(done.row.id, 'dismissed');
+        const waiting = ordered.find((entry) => entry.sms === pair.debit || entry.sms === pair.credit);
+        if (waiting) {
+          survivors.delete(waiting.sms);
+          doomed.add(waiting.row.id);
+        }
+      }
+      const lateDestinations = recordOwnAccountMoves(
+        get,
+        latePairs,
+        (sms) =>
+          ordered.find((entry) => entry.sms === sms)?.row.raw ??
+          confirmed.find((entry) => entry.sms === sms)?.row.raw ??
+          sms.raw,
+      );
+      for (const [sms, cardId] of lateDestinations) moveDestination.set(sms, cardId);
+    }
+
+    /*
+     * Currency moves between the user's own accounts — a USD debit and the
+     * rupees it became, the same day. See `pairCurrencyMoves`. Recorded as one
+     * move with both real figures (what left, what arrived), so each leg's
+     * balance moves by exactly what the bank did and neither half is offered
+     * as spending or income.
+     */
+    {
+      const home = (get().currency || 'LKR').toUpperCase();
+      const currencyLegOf = (sms: ParsedSms) => {
+        const match = matchAccountLeg(get().cards, accountFragmentOf(sms));
+        if (!match) return null;
+        const currency =
+          match.leg === 'foreign'
+            ? (match.account.foreignCurrency ?? '').toUpperCase()
+            : accountCurrency(match.account, home).toUpperCase();
+        return currency ? { key: `${match.account.id}|${match.leg}`, currency, cardId: match.account.id, leg: match.leg } : null;
+      };
+      const toHome = (amountMinor: number, currency: string) => {
+        if (currency === home) return amountMinor;
+        const rate = rateBetween(get().rates, currency, home);
+        return rate ? Math.round(amountMinor * rate) : null;
+      };
+      const waiting = ordered.filter((entry) => survivors.has(entry.sms) && !doomed.has(entry.row.id));
+      const currencyPairs = pairCurrencyMoves(
+        waiting.map((entry) => entry.sms),
+        currencyLegOf,
+        toHome,
+      );
+      for (const pair of currencyPairs) {
+        const from = currencyLegOf(pair.debit)!;
+        const to = currencyLegOf(pair.credit)!;
+        const when = alertMoment(pair.debit.date, pair.debit.time) ?? alertMoment(pair.credit.date, pair.credit.time) ?? new Date();
+        const creditRaw = waiting.find((entry) => entry.sms === pair.credit)!.row.raw;
+        accountMoveRepo.create({
+          fromCardId: from.cardId,
+          fromLeg: from.leg === 'foreign' ? 'foreign' : null,
+          toCardId: to.cardId,
+          toLeg: to.leg === 'foreign' ? 'foreign' : null,
+          period: periodKey(when),
+          amountMinor: pair.credit.amountMinor,
+          sentMinor: pair.debit.amountMinor,
+          date: when,
+          fingerprint: fingerprintMessage(creditRaw),
+          note: `${from.currency} → ${to.currency}`,
+        });
+        for (const half of [pair.debit, pair.credit]) {
+          const entry = waiting.find((e) => e.sms === half)!;
+          survivors.delete(half);
+          doomed.add(entry.row.id);
+          smsLogRepo.record({
+            raw: entry.row.raw,
+            fingerprint: fingerprintMessage(entry.row.raw),
+            outcome: 'skipped',
+            reason: `Currency move between your accounts (${from.currency} → ${to.currency})`,
+            amountMinor: half.amountMinor,
+            merchant: half.merchant,
+            kind: half.kind,
+            occurredOn: half.date,
+          });
+        }
+      }
+      if (currencyPairs.length > 0) get().refreshBoard();
+    }
+
+    /*
      * Auto-mark before retiring, exactly as the drain does.
      *
      * This pass runs after the user edits an account number, so it is where a
@@ -871,7 +1099,28 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * LKR 30.00 charge above the LKR 85,000.00 withdrawal that caused it. The
      * user recognises the withdrawal; the fee only makes sense beneath it.
      */
-    const next = orderDraftsWithFees(drafts);
+    /*
+     * Tax withheld on interest. NDB texts it as "Debit Arrangement" at the
+     * same minute as the interest — a name that says nothing, so it drew
+     * Rent / Fuel / Donations as guesses. It belongs with the interest it was
+     * taken from: filed on that line it nets the interest down, as the bank did.
+     */
+    const interestLine = subcategories.find((s) => s.type === 'income' && /interest/i.test(s.name)) ?? null;
+    const withTax = drafts.map((draft) => {
+      const tax = interestTaxOf(draft.parsed, drafts.map((d) => d.parsed));
+      if (!tax) return draft;
+      return {
+        ...draft,
+        // Named for what it is: "Debit Arrangement" is the bank's word for nothing.
+        parsed: { ...draft.parsed, merchant: 'Tax on interest' },
+        subcategoryId: interestLine?.id ?? draft.subcategoryId,
+        // Worked out, not learned: "likely", so the screen never claims the user confirmed it before.
+        confidence: interestLine ? ('likely' as const) : draft.confidence,
+        matches: interestLine ? [{ subcategoryId: interestLine.id, score: 1 }] : draft.matches,
+        note: `Tax on interest — ${tax.percent}% of the ${formatMoney(tax.interestMinor, { showDecimals: true })} credited at the same time. Kept with the interest, so it shows what you really earned.`,
+      };
+    });
+    const next = orderDraftsWithFees(withTax);
 
     /*
      * Publish only when the QUEUE changed, not on every call.
@@ -964,7 +1213,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
          * have to be tidied away.
          */
         const parsed = messages.map((raw) => ({ raw, sms: parseSms(raw) }));
-        const movements = parsed.filter(
+        const readable = parsed.filter(
           (entry): entry is { raw: string; sms: ParsedSms } => entry.sms !== null,
         );
 
@@ -974,7 +1223,17 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
          * transfer, an auto-filed fee: all are dropped from review, and all
          * still state what the account holds.
          */
-        if (recordBalanceCheckpoints(get, movements)) get().refreshBoard();
+        if (recordBalanceCheckpoints(get, readable)) get().refreshBoard();
+
+        /*
+         * A re-sent copy of a message already handled takes no part in pairing.
+         * The user confirmed a DFCC credit; the NDB debit then arrived beside a
+         * re-sent copy of that credit, the two paired into a move, and the
+         * confirmed credit stayed too — the money counted twice. Dropped here,
+         * the debit pairs with the confirmed credit in `pruneSmsQueue`, which
+         * takes the confirmed payment back.
+         */
+        const movements = readable.filter((entry) => !smsInboxRepo.alreadyHandled(fingerprintMessage(entry.raw)));
 
         /*
          * Messages the parser did not understand are counted here, since they
@@ -1472,6 +1731,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     const summary = get().drainSmsInbox();
     get().pruneSmsQueue();
     get().loadSmsDrafts();
+    if (autoReceiveIncome(get) > 0) get().refreshBoard();
     // Only a real import changes the board's figures; the queue itself is
     // already re-rendered by `loadSmsDrafts` above.
     if (summary.queued > 0) {
@@ -1550,7 +1810,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       overrides?.date && !(messageMoment && periodDay(overrides.date) === periodDay(messageMoment))
         ? overrides.date
         : (messageMoment ?? overrides?.date ?? new Date());
-    const occurredPeriod = periodKey(occurredAt);
+    let occurredPeriod = periodKey(occurredAt);
 
     /*
      * Naming another household's house FILES the payment under that house.
@@ -1580,6 +1840,39 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     if (filedUnder) subcategoryId = filedUnder;
 
     const target = get().subcategories.find((s) => s.id === subcategoryId);
+
+    /*
+     * The month the payment is FOR. A salary due on the 25th that lands on
+     * 2 Nov is October's, paid late, while October is still open; rent due on
+     * the 1st paid on 28 Nov is December's. See `paymentMonth`. A refund or a
+     * split keeps its calendar month: neither settles a month.
+     */
+    if (target && !splits && overrides?.period == null) {
+      const history = get().history;
+      const paidPeriods = new Set<string>([
+        ...history.transactions
+          .filter((t) => t.subcategoryId === target.id && t.deletedAt == null && t.amountMinor > 0)
+          .map((t) => t.period),
+        ...history.states
+          .filter((st) => st.subcategoryId === target.id && st.status === 'paid')
+          .map((st) => st.period),
+      ]);
+      const forMonth = paymentMonth({
+        occurredAt,
+        frequency: target.frequency,
+        /*
+         * The LINE's own day only. A category's day is a default every new
+         * line inherits (often the 1st), and reading it as "salary due on the
+         * 1st" filed a salary landing on the 25th as next month's.
+         */
+        dueDay: target.dueDay ?? null,
+        paidPeriods,
+        fundsNextMonth: fundsNextMonth(target),
+      });
+      const isRefund = target.type === 'income' ? draft.parsed.direction === 'debit' : draft.parsed.direction === 'credit';
+      if (!isRefund) occurredPeriod = forMonth.period;
+    }
+    if (overrides?.period) occurredPeriod = overrides.period;
 
     /*
      * "Thank you for your payment … made to Card # …3055" filed on a line
@@ -1989,6 +2282,26 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     const next = [...new Set([...get().ignoredAccountTails, tail])];
     settingsRepo.set(SETTINGS_KEYS.ignoredAccountTails, JSON.stringify(next));
     set({ ignoredAccountTails: next });
+  },
+
+  resolveDraftAsMove(draftId) {
+    const draft = get().smsDrafts.find((d) => d.id === draftId);
+    // Confirmed, not dismissed: the bank-gap check reads a dismissed message as
+    // money never recorded, and this one was — as the move.
+    smsInboxRepo.resolve(draftId, 'confirmed');
+    if (draft) {
+      smsLogRepo.record({
+        raw: draft.parsed.raw,
+        fingerprint: fingerprintMessage(draft.parsed.raw),
+        outcome: 'confirmed',
+        reason: 'Moved between your accounts',
+        amountMinor: draft.parsed.amountMinor,
+        merchant: draft.parsed.merchant,
+        kind: draft.parsed.kind,
+        occurredOn: draft.parsed.date,
+      });
+    }
+    set({ smsDrafts: get().smsDrafts.filter((d) => d.id !== draftId) });
   },
 
   dismissDraft(draftId) {

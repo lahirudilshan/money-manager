@@ -17,7 +17,7 @@
 
 import type { Ionicons } from '@expo/vector-icons';
 
-export type MiniAppId = 'fuel' | 'health' | 'buddyloans' | 'trackers' | 'documents' | 'links' | 'trips' | 'cycle';
+export type MiniAppId = 'fuel' | 'health' | 'buddyloans' | 'trackers' | 'documents' | 'links' | 'trips' | 'cycle' | 'reminders';
 
 export interface MiniApp {
   id: MiniAppId;
@@ -33,6 +33,19 @@ export interface MiniApp {
 }
 
 export const MINI_APPS: MiniApp[] = [
+  {
+    id: 'reminders',
+    name: 'Reminders',
+    description:
+      'Reminders that ring like an alarm until you tap Got it — for a time or a time window, with repeats like every 2 hours, early warnings and a lock screen widget.',
+    icon: 'alarm-outline',
+    /*
+     * Orange: an alarm-clock warm, and the one hue no other add-on uses.
+     * Never used as text: the dashboard's Glyph draws it as a tile only.
+     */
+    color: '#EA580C',
+    route: '/mini/reminders',
+  },
   {
     id: 'fuel',
     name: 'Fuel & vehicles',
@@ -166,10 +179,77 @@ export function serialiseEnabled(enabled: ReadonlySet<MiniAppId>): string {
     .join(',');
 }
 
-/** The registry entries that are currently switched on, in registry order. */
-export function enabledMiniApps(raw: string | undefined | null): MiniApp[] {
+/**
+ * The registry entries that are currently switched on.
+ *
+ * In the user's own arrangement when `orderRaw` is given (the home grid's
+ * drag-to-reorder), otherwise registry order. Anything the saved order does not
+ * mention — an add-on switched on after the last rearrange — goes at the end,
+ * the way a newly installed app lands on the last home-screen page.
+ */
+export function enabledMiniApps(
+  raw: string | undefined | null,
+  orderRaw?: string | undefined | null,
+): MiniApp[] {
   const enabled = parseEnabled(raw);
-  return MINI_APPS.filter((app) => enabled.has(app.id));
+  return orderMiniApps(
+    MINI_APPS.filter((app) => enabled.has(app.id)),
+    orderRaw,
+  );
+}
+
+/**
+ * Sort add-ons by a saved comma-separated id order.
+ *
+ * Kept separate from the enabled list on purpose: switching an add-on off and
+ * back on should bring it back where the user had put it, and the enabled
+ * string stays in its stable registry order (see `serialiseEnabled`).
+ * Unknown ids in the saved order are ignored; unmentioned apps keep their
+ * relative order after the mentioned ones.
+ */
+export function orderMiniApps<T extends { id: string }>(
+  apps: readonly T[],
+  orderRaw: string | undefined | null,
+): T[] {
+  const order = parseOrder(orderRaw);
+  if (order.length === 0) return [...apps];
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return apps
+    .map((app, index) => ({ app, index }))
+    .sort((a, b) => {
+      const ra = rank.get(a.app.id) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rank.get(b.app.id) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb || a.index - b.index;
+    })
+    .map(({ app }) => app);
+}
+
+function parseOrder(raw: string | undefined | null): string[] {
+  if (!raw) return [];
+  const known = new Set(MINI_APPS.map((app) => app.id as string));
+  const seen = new Set<string>();
+  return raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => known.has(id) && !seen.has(id) && Boolean(seen.add(id)));
+}
+
+/**
+ * The new saved order after the user rearranged the VISIBLE (enabled) ones.
+ *
+ * Disabled add-ons that already had a place keep it relative to each other
+ * and are appended after the visible ones, so switching one back on returns
+ * it near where it was rather than losing it.
+ */
+export function reorderMiniApps(
+  orderRaw: string | undefined | null,
+  visibleIds: readonly string[],
+): string {
+  const known = new Set(MINI_APPS.map((app) => app.id as string));
+  const visible = visibleIds.filter((id) => known.has(id));
+  const shown = new Set(visible);
+  const rest = parseOrder(orderRaw).filter((id) => !shown.has(id));
+  return [...visible, ...rest].join(',');
 }
 
 /** Flip one id on or off, returning the new stored string. */

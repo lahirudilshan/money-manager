@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { foreignLineRate, isDeclaredTwin } from '~/features/budget/logic/foreignPlan';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, ScrollView, View } from 'react-native';
@@ -35,17 +36,20 @@ export default function IncomeScreen() {
   // here — the same pairing `selectTotalIncome` skips, so this list shows
   // exactly the lines that add to the figure above.
   const boardIncome = useMemo(() => {
-    const declared = new Set(
-      state.incomes.map((income) => `${income.name.trim().toLowerCase()}:${income.amountMinor}`),
-    );
     return selectCategoryViews(state).flatMap((view) =>
       view.rawSubcategories
         .filter(
           (line) =>
             line.type === 'income' &&
-            !declared.has(`${line.name.trim().toLowerCase()}:${line.plannedMinor}`),
+            !state.incomes.some((income) => isDeclaredTwin(line, income)),
         )
-        .map((line) => ({ line, category: view.category })),
+        .map((line) => ({
+          line,
+          category: view.category,
+          // What actually arrived this month — "Interest · LKR 0" read as nothing
+          // while 2,128 had come in against a plan of 0.
+          receivedMinor: view.subcategories.find((p) => p.id === line.id)?.actualMinor ?? 0,
+        })),
     );
   }, [state]);
 
@@ -128,9 +132,18 @@ export default function IncomeScreen() {
                     title={entry.line.name}
                     subtitle={entry.category.name}
                     trailing={
-                      <Text variant="figure" color={colors.completed}>
-                        {formatMoney(entry.line.plannedMinor)}
-                      </Text>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text variant="figure" color={colors.completed}>
+                          {formatMoney(Math.max(entry.line.plannedMinor, entry.receivedMinor))}
+                        </Text>
+                        {entry.receivedMinor > 0 ? (
+                          <Text variant="caption" tone="muted">
+                            {entry.receivedMinor >= entry.line.plannedMinor
+                              ? 'received'
+                              : `${formatMoney(entry.receivedMinor, { compact: true })} received`}
+                          </Text>
+                        ) : null}
+                      </View>
                     }
                     chevron
                     onPress={() => router.push(`/subcategory/${entry.line.id}`)}
@@ -154,7 +167,24 @@ export default function IncomeScreen() {
                     title={item.name}
                     subtitle={(() => {
                       if (item.foreignAmount) {
-                        return `$${item.foreignAmount.toLocaleString()} @ ${item.foreignRate}`;
+                        /*
+                         * The rate saved with the income is the user's choice
+                         * and stays — but a rate months old must not pass as
+                         * today's: say what the paid-into bank pays now.
+                         */
+                        const payCard = state.cards.find((c) => c.id === item.cardId) ?? null;
+                        const payBrand = payCard ? resolveBrand(payCard) : null;
+                        const payBankId = payBrand && payBrand.id !== 'other' ? payBrand.id : null;
+                        const live = foreignLineRate('USD', payBankId, {
+                          homeCurrency: state.currency || 'LKR',
+                          bankRates: state.bankRates,
+                          rates: state.rates,
+                          savedUsdRate: state.usdRate,
+                        });
+                        const saved = `$${item.foreignAmount.toLocaleString()} @ ${item.foreignRate}`;
+                        return live && item.foreignRate && Math.abs(live.rate - item.foreignRate) / live.rate >= 0.01
+                          ? `${saved} · ${payBankId ? `${payBrand!.shortName} pays` : 'Banks pay'} ${live.rate} today`
+                          : saved;
                       }
 
                       const card = state.cards.find((c) => c.id === item.cardId);
@@ -260,8 +290,14 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
     : null;
   const rateDiffers = liveRate !== null && Math.abs((Number.parseFloat(rate) || 0) - liveRate.rate) >= 0.01;
 
+  /*
+   * The typed foreign amount, in whole units. The field groups as you type
+   * ("2,500"), and `parseFloat` stops at the comma — a USD 2,500 salary saved
+   * as USD 2. `parseAmount` reads the grouped figure.
+   */
+  const foreignMajor = (parseAmount(amount) ?? 0) / 100;
   const preview = isForeign
-    ? convertToLocalMinor(Number.parseFloat(amount) || 0, Number.parseFloat(rate) || 0)
+    ? convertToLocalMinor(foreignMajor, Number.parseFloat(rate.replace(/,/g, '')) || 0)
     : (parseAmount(amount) ?? 0);
   const canSave = Boolean(name.trim()) && preview > 0;
 
@@ -272,7 +308,7 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
       name: trimmed,
       amountMinor: preview,
       cardId,
-      foreignAmount: isForeign ? Number.parseFloat(amount) : null,
+      foreignAmount: isForeign ? foreignMajor : null,
       foreignRate: isForeign ? Number.parseFloat(rate) : null,
       icon: isForeign ? 'logo-usd' : 'cash-outline',
     };

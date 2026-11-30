@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   LayoutAnimation,
   Platform,
@@ -18,22 +18,22 @@ import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { BillFields, useBillDraft } from '~/features/budget/components/BillFields';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { BottomSheet, Divider, Empty, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
-import { formatDateLabel, startOfDay } from '~/shared/lib/dates';
+import { formatDateLabel } from '~/shared/lib/dates';
 import { formatMoney, parseAmount } from '~/shared/lib/money';
 import {
-  dueDateFor,
   effectiveAmount,
   formatPeriod,
   isFlexibleDueDay,
   isObligationMet,
-  isSpend,
-  monthlyAmount,
   planHealth,
   resolveCardId,
   type BoardTotals,
   type PlanHealth,
 } from '~/features/budget/logic/planning';
 import { DragReorderList } from '~/shared/components/DragReorderList';
+import { isForeignLine } from '~/features/budget/logic/foreignPlan';
+import { expectedDateFor, fundsNextMonth } from '~/features/budget/logic/paymentMonth';
+import { computePlanInsights, type DueLine, type PlanInsights } from '~/features/budget/logic/planInsights';
 import {
   selectBoardTotals,
   selectCategoryViews,
@@ -115,6 +115,49 @@ export default function ListScreen() {
   const [addingToCategoryId, setAddingToCategoryId] = useState<string | null>(null);
   const [showingPlanDetail, setShowingPlanDetail] = useState(false);
   /**
+   * A bill tapped in Plan details, waiting for the sheet to finish closing.
+   *
+   * Plan details is a native `<Modal>`; the bill is a native modal ROUTE. iOS
+   * refuses to present the route while the Modal is still up, and the refused
+   * push left the stack on an invisible screen — every tap on the list died and
+   * the summary card could never re-open the sheet. So the sheet closes first
+   * and the push waits for its `onDismiss` (with a timer as a backstop, since
+   * `onDismiss` is iOS-only and has been flaky across RN versions).
+   */
+  const pendingLineRef = useRef<string | null>(null);
+  const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Re-open Plan details when the list regains focus after the bill closes. */
+  const reopenPlanDetailRef = useRef(false);
+
+  const pushPendingLine = useCallback(() => {
+    if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
+    pendingTimerRef.current = null;
+    const id = pendingLineRef.current;
+    pendingLineRef.current = null;
+    if (id) router.push(`/subcategory/${id}`);
+  }, [router]);
+
+  const openLineFromPlanDetail = useCallback(
+    (id: string) => {
+      pendingLineRef.current = id;
+      reopenPlanDetailRef.current = true;
+      setShowingPlanDetail(false);
+      pendingTimerRef.current = setTimeout(pushPendingLine, 700);
+    },
+    [pushPendingLine],
+  );
+
+  // Back from the bill: put the breakdown back where the user left it, so the
+  // next row is one tap away.
+  useFocusEffect(
+    useCallback(() => {
+      if (reopenPlanDetailRef.current && !pendingLineRef.current) {
+        reopenPlanDetailRef.current = false;
+        setShowingPlanDetail(true);
+      }
+    }, []),
+  );
+  /**
    * True for the duration of a card drag.
    *
    * While it is set, EVERY card renders collapsed regardless of the user's own
@@ -129,7 +172,8 @@ export default function ListScreen() {
    */
   const [dragging, setDragging] = useState(false);
 
-  const addingToCategory = views.find((v) => v.category.id === addingToCategoryId)?.category;
+  const addingToView = views.find((v) => v.category.id === addingToCategoryId);
+  const addingToCategory = addingToView?.category;
   const allCollapsed = views.length > 0 && collapsed.size === views.length;
 
   function toggle(categoryId: string) {
@@ -422,7 +466,7 @@ export default function ListScreen() {
             */}
             {!dragging && (view.isIncomeOnly ? view.category.id === firstIncomeId : view.category.id === firstExpenseId) ? (
               <Row justify="space-between" align="center">
-                <Label>{view.isIncomeOnly ? 'INCOME · MONEY IN' : 'EXPENSES · MONEY OUT'}</Label>
+                <Label>{view.isIncomeOnly ? 'INCOME' : 'EXPENSES'}</Label>
               </Row>
             ) : null}
             <CategoryCard
@@ -466,12 +510,18 @@ export default function ListScreen() {
         {addingToCategory ? (
           <AddSubcategorySheet
             category={addingToCategory}
+            income={addingToView?.isIncomeOnly ?? false}
             onClose={() => setAddingToCategoryId(null)}
           />
         ) : (
         <PlanDetailSheet
           visible={showingPlanDetail}
-          onClose={() => setShowingPlanDetail(false)}
+          onClose={() => {
+            reopenPlanDetailRef.current = false;
+            setShowingPlanDetail(false);
+          }}
+          onDismiss={pushPendingLine}
+          onOpenLine={openLineFromPlanDetail}
           insights={insights}
           paidPct={paidPct}
           totals={totals}
@@ -481,147 +531,6 @@ export default function ListScreen() {
       </ScrollView>
     </View>
   );
-}
-
-/** One unpaid bill, with the due date the insights card sorts and groups by. */
-interface DueLine {
-  id: string;
-  name: string;
-  categoryName: string;
-  categoryColor: string;
-  /**
-   * The BILL's own glyph, not its category's.
-   *
-   * Every row in the detail sheet used to draw a `pricetag`, which said the
-   * same thing about a rent payment and a Netflix subscription — the icon was
-   * decoration rather than information. Lines already carry an icon the user
-   * can set (see the subcategory editor), so the sheet shows that instead and
-   * the rows become scannable by shape.
-   */
-  icon: string;
-  amountMinor: number;
-  /** Null for lines with no fixed day — they can never be "overdue". */
-  dueDate: Date | null;
-  overdue: boolean;
-}
-
-interface PlanInsights {
-  /** The single largest category by planned/effective spend. */
-  biggest: { name: string; color: string; icon: string; totalMinor: number } | null;
-  /** Categories whose logged actuals exceed their plan, and by how much. */
-  overBudget: { count: number; overspendMinor: number; topName: string | null };
-  /** Bills still to pay this month. */
-  unpaid: { count: number; amountMinor: number };
-  /** Unpaid bills already past their due date — the one urgent thing here. */
-  overdue: { count: number; amountMinor: number };
-  /** The next bill falling due, for the "what's next" line. */
-  nextDue: DueLine | null;
-  /** Every unpaid line, soonest first, for the detail sheet. */
-  dueLines: DueLine[];
-}
-
-/** Derive the "what stands out" insights the dashboard doesn't already show. */
-function computePlanInsights(views: CategoryView[], period: string): PlanInsights {
-  let biggest: PlanInsights['biggest'] = null;
-  let overCount = 0;
-  let overspend = 0;
-  let overTopName: string | null = null;
-  let overTopAmount = 0;
-  let unpaidCount = 0;
-  let unpaidAmount = 0;
-  const dueLines: DueLine[] = [];
-
-  // Compared against due dates, which are whole days — so "due today" is not
-  // overdue partway through the day.
-  const today = startOfDay(new Date());
-
-  for (const view of views) {
-    const total = view.summary.totalMinor;
-    if (!biggest || total > biggest.totalMinor) {
-      biggest = {
-        name: view.category.name,
-        color: view.category.color,
-        icon: view.category.icon,
-        totalMinor: total,
-      };
-    }
-
-    // Category-level over-budget: sum of actuals beyond their planned amounts.
-    let catOver = 0;
-    for (const line of view.subcategories) {
-      // Income lines are money arriving, not a bill to settle. Counting them
-      // here reported a salary as "1 overdue" and inflated "still to pay" by
-      // its amount — the same exclusion `summariseCategory` already applies,
-      // which is why the category itself correctly read LKR 0.
-      if (!isSpend(line)) continue;
-
-      if (line.actualMinor != null && line.actualMinor > line.plannedMinor) {
-        catOver += line.actualMinor - line.plannedMinor;
-      }
-      if (line.status !== 'paid') {
-        unpaidCount += 1;
-        // Monthly basis, matching the PLANNED total this sits beside — a yearly
-        // bill contributes its monthly share, not its full face value.
-        const amount = monthlyAmount(line);
-        unpaidAmount += amount;
-
-        // The due day lives on the raw row, not the planned view. Fall back to
-        // the category's day, matching what the bill detail screen shows.
-        const raw = view.rawSubcategories.find((s) => s.id === line.id);
-        const dueDay = raw?.dueDay ?? view.category.dueDay ?? null;
-        const hasFixedDay = dueDay != null && !isFlexibleDueDay(dueDay);
-        const dueDate = hasFixedDay ? dueDateFor(period, dueDay) : null;
-
-        dueLines.push({
-          id: line.id,
-          name: line.name,
-          categoryName: view.category.name,
-          categoryColor: view.category.color,
-          // Falls back to the neutral tag only when a line genuinely has no
-          // glyph of its own, which is what the column defaults to anyway.
-          icon: raw?.icon ?? 'pricetag',
-          amountMinor: amount,
-          dueDate,
-          overdue: dueDate != null && dueDate < today,
-        });
-      }
-    }
-    if (catOver > 0) {
-      overCount += 1;
-      overspend += catOver;
-      if (catOver > overTopAmount) {
-        overTopAmount = catOver;
-        overTopName = view.category.name;
-      }
-    }
-  }
-
-  // Soonest first; undated lines sort last, since they carry no urgency and
-  // would otherwise jump the queue ahead of real deadlines.
-  dueLines.sort((a, b) => {
-    if (!a.dueDate && !b.dueDate) return b.amountMinor - a.amountMinor;
-    if (!a.dueDate) return 1;
-    if (!b.dueDate) return -1;
-    return a.dueDate.getTime() - b.dueDate.getTime();
-  });
-
-  const overdueLines = dueLines.filter((line) => line.overdue);
-
-  return {
-    biggest,
-    overBudget: { count: overCount, overspendMinor: overspend, topName: overTopName },
-    unpaid: { count: unpaidCount, amountMinor: unpaidAmount },
-    overdue: {
-      count: overdueLines.length,
-      amountMinor: overdueLines.reduce((sum, line) => sum + line.amountMinor, 0),
-    },
-    // The next thing actually coming up — skip anything already overdue, which
-    // has its own louder row above it.
-    // …and anything that costs nothing: a line with no plan and no spending
-    // read "Next: Clothing · LKR 0", which is not a bill coming up.
-    nextDue: dueLines.find((line) => line.dueDate != null && !line.overdue && line.amountMinor > 0) ?? null,
-    dueLines,
-  };
 }
 
 /**
@@ -784,6 +693,8 @@ function PlanInsightsCard({
 function PlanDetailSheet({
   visible,
   onClose,
+  onDismiss,
+  onOpenLine,
   insights,
   paidPct,
   totals,
@@ -791,13 +702,16 @@ function PlanDetailSheet({
 }: {
   visible: boolean;
   onClose: () => void;
+  /** The sheet has finished animating away — safe to present the next modal. */
+  onDismiss: () => void;
+  /** Open a bill: the parent closes this sheet first, then pushes the route. */
+  onOpenLine: (id: string) => void;
   insights: PlanInsights;
   paidPct: number;
   totals: BoardTotals;
   health: PlanHealth;
 }) {
   const { colors, radius, space } = useTheme();
-  const router = useRouter();
   const { dueLines, overdue, unpaid } = insights;
   const visual = HEALTH_VISUALS[health];
 
@@ -805,36 +719,13 @@ function PlanDetailSheet({
   const upcoming = dueLines.filter((line) => !line.overdue && line.dueDate != null);
   const undated = dueLines.filter((line) => line.dueDate == null);
 
-  /**
-   * Close this sheet, then open the bill.
-   *
-   * The push is deferred to the next frame rather than fired in the same tick as
-   * `onClose()`. Both this sheet and the subcategory route present a native
-   * modal, and iOS refuses to present a second one while the first is still
-   * animating away — the push was swallowed and the sheet stayed put. Letting
-   * the dismissal commit first makes the transition reliable.
-   */
-  const openLine = (id: string) => {
-    /*
-     * The sheet STAYS OPEN behind the line it opened.
-     *
-     * It used to dismiss itself first, so returning from a bill landed the user
-     * back on the bare list with the breakdown gone — and re-opening it meant
-     * finding the card and tapping through again, for what is a glance at one
-     * bill in a list the user is working down. Left open, closing the bill
-     * reveals the group it came from and the next row is one tap away.
-     *
-     * The deferral that used to work around iOS refusing to present a second
-     * modal while the first animates away is no longer needed: nothing is
-     * animating away, so the push happens in the same tick.
-     */
-    router.push(`/subcategory/${id}`);
-  };
+  const openLine = onOpenLine;
 
   return (
     <BottomSheet
       visible={visible}
       onClose={onClose}
+      onDismiss={onDismiss}
       title="Plan details"
       eyebrow="This month"
       icon="stats-chart-outline"
@@ -1190,8 +1081,11 @@ function CategoryCard({
    */
   const income = view.isIncomeOnly;
 
-  const paidPct =
-    summary.subcategoryCount > 0
+  const paidPct = income
+    ? summary.income.lineCount > 0
+      ? Math.round((summary.income.received / summary.income.lineCount) * 100)
+      : 0
+    : summary.subcategoryCount > 0
       ? Math.round((summary.counts.paid / summary.subcategoryCount) * 100)
       : 0;
 
@@ -1264,35 +1158,18 @@ function CategoryCard({
             accessibilityState={{ expanded: !collapsed }}
             style={{ flex: 1 }}
           >
-            <Row gap={6} align="center">
-              <Text variant="bodyStrong" numberOfLines={1} style={{ flexShrink: 1 }}>
-                {category.name}
-              </Text>
-              {income ? (
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 3,
-                    paddingHorizontal: 7,
-                    paddingVertical: 2,
-                    borderRadius: radius.pill,
-                    backgroundColor: colors.completedSoft,
-                  }}
-                >
-                  <Ionicons name="arrow-down" size={10} color={colors.completed} />
-                  <Text variant="label" color={colors.completed} style={{ fontSize: 9 }}>
-                    MONEY IN
-                  </Text>
-                </View>
-              ) : null}
-            </Row>
-            <Text variant="caption" tone="muted" numberOfLines={1}>
-              {summary.counts.paid}/{summary.subcategoryCount} {income ? 'received' : 'paid'}
+            {/* The name gets the whole column and wraps rather than truncating. */}
+            <Text variant="bodyStrong" numberOfLines={2}>
+              {category.name}
+            </Text>
+            <Text variant="caption" tone="muted">
+              {income
+                ? `${summary.income.received}/${summary.income.lineCount} received`
+                : `${summary.counts.paid}/${summary.subcategoryCount} paid`}
             </Text>
           </GHPressable>
 
-          <View style={{ alignItems: 'flex-end', gap: 2 }}>
+          <View style={{ alignItems: 'flex-end', gap: 2, flexShrink: 0 }}>
             {/*
               PLAN on top, SPENT underneath.
 
@@ -1307,24 +1184,30 @@ function CategoryCard({
               coloured only once it exceeds the plan, so a category behaving
               itself stays visually quiet.
             */}
+            {/* Income reads its own lines: expected on top, received under. */}
             <Text variant="figureLarge" color={income ? colors.completed : undefined}>
               {income ? '+' : ''}
-              {formatMoney(summary.plannedTotalMinor, { compact: true })}
+              {formatMoney(income ? summary.income.expectedMinor : summary.plannedTotalMinor, { compact: true })}
             </Text>
-            {summary.actualTotalMinor > 0 ? (
-              <Text
-                variant="caption"
-                color={
-                  income
-                    ? summary.actualTotalMinor >= summary.plannedTotalMinor
+            {income ? (
+              summary.income.receivedMinor > 0 ? (
+                <Text
+                  variant="caption"
+                  color={
+                    summary.income.receivedMinor >= summary.income.expectedMinor
                       ? colors.completed
                       : colors.inkMuted
-                    : summary.actualTotalMinor > summary.plannedTotalMinor
-                      ? colors.danger
-                      : colors.inkMuted
-                }
+                  }
+                >
+                  {formatMoney(summary.income.receivedMinor, { compact: true })} received
+                </Text>
+              ) : null
+            ) : summary.actualTotalMinor > 0 ? (
+              <Text
+                variant="caption"
+                color={summary.actualTotalMinor > summary.plannedTotalMinor ? colors.danger : colors.inkMuted}
               >
-                {formatMoney(summary.actualTotalMinor, { compact: true })} {income ? 'received' : 'spent'}
+                {formatMoney(summary.actualTotalMinor, { compact: true })} spent
               </Text>
             ) : null}
             <GHPressable
@@ -1627,7 +1510,14 @@ function CategoryCard({
                               ? income
                                 ? 'any day'
                                 : 'Flexible'
-                              : `${income ? 'day' : 'Day'} ${raw?.dueDay ?? category.dueDay}`
+                              : raw && raw.dueDay != null && fundsNextMonth(raw)
+                                ? /* Pay that funds THIS month lands in the one
+                                     before — name the date, not just "day 25". */
+                                  (() => {
+                                    const on = expectedDateFor(state.period, raw.dueDay, true);
+                                    return `${on.getDate()} ${on.toLocaleString('en', { month: 'short' })}`;
+                                  })()
+                                : `${income ? 'day' : 'Day'} ${raw?.dueDay ?? category.dueDay}`
                           }${
                             raw?.frequency && raw.frequency !== 'monthly'
                               ? ` · ${raw.frequency.replace('_', '-')}`
@@ -1649,7 +1539,14 @@ function CategoryCard({
                             : undefined
                           : hasActual
                             ? // Income: more than planned is good news, less is the shortfall.
-                              (line.actualMinor! > line.plannedMinor) !== income
+                              /*
+                               * A foreign-currency line's plan is only today's
+                               * estimate: an arrival within 2% of it (the bank's
+                               * rate vs the estimate) is on plan, not a shortfall.
+                               */
+                              (raw && isForeignLine(raw) && Math.abs(line.actualMinor! - line.plannedMinor) <= line.plannedMinor * 0.02
+                                ? false
+                                : (line.actualMinor! > line.plannedMinor) !== income)
                               ? colors.danger
                               : colors.completed
                             : income
@@ -1663,7 +1560,17 @@ function CategoryCard({
                       {income ? '+' : ''}
                       {formatMoney(amount, { compact: true })}
                     </Text>
-                    {hasActual && !ongoing ? (
+                    {raw && isForeignLine(raw) ? (
+                      /*
+                        A line set in another currency shows THAT figure: its
+                        home plan is only today's estimate, so striking it
+                        through beside the real arrival read as a shortfall or
+                        an overrun that was just the rate moving.
+                      */
+                      <Text variant="caption" tone="muted">
+                        {formatMoney(raw.foreignAmountMinor, { currency: raw.foreignCurrency, compact: true })}
+                      </Text>
+                    ) : hasActual && !ongoing ? (
                       <Text
                         variant="caption"
                         tone="muted"
@@ -1751,9 +1658,12 @@ function CategoryCard({
  */
 function AddSubcategorySheet({
   category,
+  income,
   onClose,
 }: {
   category: CategoryView['category'] | undefined;
+  /** The Income category: the new line is an income, asked in income words. */
+  income: boolean;
   onClose: () => void;
 }) {
   const { colors, radius, space } = useTheme();
@@ -1766,6 +1676,7 @@ function AddSubcategorySheet({
     categoryDueDay: category?.dueDay,
     categoryCardId: category?.cardId,
     resetKey: category?.id ?? null,
+    income,
   });
 
   function handleAdd() {
@@ -1779,13 +1690,13 @@ function AddSubcategorySheet({
       visible={Boolean(category)}
       onClose={onClose}
       title={category?.name ?? ''}
-      eyebrow="New bill in"
+      eyebrow={income ? 'New income in' : 'New bill in'}
       icon={(category?.icon ?? 'albums-outline') as keyof typeof Ionicons.glyphMap}
       iconColor={category?.color ?? colors.accent}
       scroll
       footer={
         <GradientButton
-          label="Add bill"
+          label={income ? 'Add income' : 'Add bill'}
           icon="add"
           onPress={handleAdd}
           disabled={!draft.canSave}
@@ -1794,7 +1705,7 @@ function AddSubcategorySheet({
     >
       {/* Shared with the grid picker's manage sheet, so a bill describes the
           same things wherever it is created. */}
-      <BillFields draft={draft} cards={state.cards} category={category} nameAutoFocus />
+      <BillFields draft={draft} cards={state.cards} category={category} nameAutoFocus income={income} />
     </BottomSheet>
   );
 }

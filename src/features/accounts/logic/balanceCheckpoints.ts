@@ -27,6 +27,8 @@ export interface SmsCheckpoint {
   note: string | null;
   /** 'foreign' = the card's foreign-currency leg; null = primary. */
   leg: 'foreign' | null;
+  /** The alert's own movement, signed: + credit, − debit. Null when unknown. */
+  amountMinor: Minor | null;
 }
 
 /**
@@ -80,7 +82,12 @@ export function legOf(
  * hold is refused — it cannot be that leg's figure.
  */
 export function checkpointFromSms(
-  parsed: Pick<ParsedSms, 'account' | 'balance' | 'date' | 'time' | 'raw'> & { merchant?: string },
+  parsed: Pick<ParsedSms, 'account' | 'balance' | 'date' | 'time' | 'raw'> & {
+    merchant?: string;
+    currency?: string | null;
+    amountMinor?: number;
+    direction?: ParsedSms['direction'];
+  },
   cards: readonly CheckpointCard[],
   homeCurrency: string,
 ): SmsCheckpoint | null {
@@ -102,6 +109,16 @@ export function checkpointFromSms(
     at,
     note: parsed.merchant?.trim() || null,
     leg: leg === 'foreign' ? 'foreign' : null,
+    amountMinor:
+      parsed.amountMinor &&
+      parsed.amountMinor > 0 &&
+      (parsed.direction === 'credit' || parsed.direction === 'debit') &&
+      // Only when the amount is in the balance's own currency (a conversion is not).
+      (!parsed.currency || !parsed.balance.currency || parsed.currency.toUpperCase() === parsed.balance.currency.toUpperCase())
+        ? parsed.direction === 'credit'
+          ? parsed.amountMinor
+          : -parsed.amountMinor
+        : null,
   };
 }
 

@@ -89,3 +89,113 @@ export function planIncomeCategory(categories: readonly CategoryLike[], lines: r
     reorder: leads ? null : [income.id, ...categories.filter((c) => c.id !== income.id).map((c) => c.id)],
   };
 }
+
+/** A "Bank transfers in" line: money MOVING in, not earned — see `selectTotalIncome`. */
+export const TRANSFER_IN_LINE = /\btransfers?\b/i;
+
+interface DeclaredIncome {
+  id: string;
+  name: string;
+  amountMinor: number;
+  cardId: string | null;
+  foreignAmount: number | null;
+  icon: string;
+}
+
+interface RepairLine {
+  id: string;
+  name: string;
+  type: 'income' | 'expense';
+  categoryId: string;
+  archivedAt?: Date | number | null;
+}
+
+interface RepairTxn {
+  id: string;
+  subcategoryId: string;
+  amountMinor: number;
+  foreignAmountMinor: number | null;
+}
+
+interface RepairRule {
+  id: string;
+  pattern: string;
+  subcategoryId: string | null;
+}
+
+export interface IncomeRepairPlan {
+  /** Declared incomes with no line of their name in the Income category. */
+  createLines: { incomeId: string; name: string; plannedMinor: number; cardId: string | null; icon: string }[];
+  /** Arrivals of a declared income filed on ANOTHER income line → its own line (by income id). */
+  moveTxns: { txnId: string; incomeId: string }[];
+  /** Rules that sent those arrivals to the wrong line → its own line. */
+  moveRules: { ruleId: string; incomeId: string }[];
+  /** Transfer-in lines to archive: they are not income. */
+  archiveLines: string[];
+  /** Rules pointing at an archived transfer line — they would refile into it. */
+  dropRules: string[];
+}
+
+/**
+ * Make the Income category match what the user actually earns.
+ *
+ * The declared salary lived only in the `incomes` table, so the Income card had
+ * no Salary line: the $2,500 SWIFT credit was filed on "Interest / dividends",
+ * and "Bank transfers in" (own money moving) sat there as income. This gives
+ * each declared income its line, moves its arrivals (matched by foreign or
+ * exact home amount, as `selectTotalIncome` pairs them) onto it, and archives
+ * the transfer lines — archived, not deleted, so their transactions still feed
+ * the account ledger.
+ */
+export function planIncomeRepair(input: {
+  incomeCategoryId: string;
+  incomes: readonly DeclaredIncome[];
+  lines: readonly RepairLine[];
+  transactions: readonly RepairTxn[];
+  rules: readonly RepairRule[];
+}): IncomeRepairPlan {
+  const live = input.lines.filter((line) => line.archivedAt == null);
+  const incomeLines = live.filter((line) => line.type === 'income');
+  const byName = (name: string) =>
+    incomeLines.find((line) => line.name.trim().toLowerCase() === name.trim().toLowerCase());
+
+  const createLines = input.incomes
+    .filter((income) => !byName(income.name))
+    .map((income) => ({
+      incomeId: income.id,
+      name: income.name,
+      plannedMinor: income.amountMinor,
+      cardId: income.cardId,
+      icon: income.icon,
+    }));
+
+  const moveTxns: IncomeRepairPlan['moveTxns'] = [];
+  const moveRules: IncomeRepairPlan['moveRules'] = [];
+  for (const income of input.incomes) {
+    const own = byName(income.name);
+    const foreignMinor = income.foreignAmount != null ? Math.round(income.foreignAmount * 100) : null;
+    const elsewhere = new Set(incomeLines.filter((line) => line.id !== own?.id).map((line) => line.id));
+    for (const txn of input.transactions) {
+      if (!elsewhere.has(txn.subcategoryId)) continue;
+      const matches =
+        (foreignMinor != null && txn.foreignAmountMinor === foreignMinor) || txn.amountMinor === income.amountMinor;
+      if (!matches) continue;
+      moveTxns.push({ txnId: txn.id, incomeId: income.id });
+      // The amount-keyed rule learned from it (`xfer:<acct>:<minor in the SMS currency>`).
+      const amountKey = `:${txn.foreignAmountMinor ?? txn.amountMinor}`;
+      for (const rule of input.rules) {
+        if (rule.subcategoryId === txn.subcategoryId && rule.pattern.startsWith('xfer:') && rule.pattern.endsWith(amountKey)) {
+          moveRules.push({ ruleId: rule.id, incomeId: income.id });
+        }
+      }
+    }
+  }
+
+  const archiveLines = incomeLines.filter((line) => TRANSFER_IN_LINE.test(line.name)).map((line) => line.id);
+  const archived = new Set(archiveLines);
+  const dropRules = input.rules
+    .filter((rule) => rule.subcategoryId != null && archived.has(rule.subcategoryId))
+    .map((rule) => rule.id);
+
+  return { createLines, moveTxns, moveRules, archiveLines, dropRules };
+}

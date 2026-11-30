@@ -25,6 +25,9 @@ import {
   Text,
 } from '~/shared/components/ui';
 import { DatePickerField } from '~/shared/components/DatePickerField';
+import { alertMoment } from '~/features/accounts/logic/balanceCheckpoints';
+import { fundsNextMonth, paymentMonth } from '~/features/budget/logic/paymentMonth';
+import { formatPeriod, periodKey } from '~/features/budget/logic/planning';
 import { draftDate } from '~/features/sms/logic/smsCategoryHints';
 import { parseEnabled } from '~/shared/lib/miniApps';
 import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
@@ -52,11 +55,14 @@ import type { CatalogSuggestion } from '~/features/sms/logic/catalogSync';
 import {
   findGroupForProposal,
   findLineForHint,
+  proposalDeclined,
   proposalForHint, proposalKeyFor,
 } from '~/features/sms/logic/hintCatalog';
 import { extractStatementBill } from '~/features/sms/logic/smsParser';
 import { accountLabelFor, statedForeign } from '~/features/sms/logic/smsReconcile';
-import { accountFragmentOf } from '~/features/sms/logic/accountMasks';
+import { accountFragmentOf, matchAccountLeg } from '~/features/sms/logic/accountMasks';
+import { TransferSheet } from '~/features/accounts/components/TransferSheet';
+import { earlyFunding } from '~/features/accounts/logic/ownMove';
 import { UsageChart } from '~/features/budget/components/UsageChart';
 import { meterReadingRepo } from '../../src/db/repositories';
 import {
@@ -87,7 +93,7 @@ export default function SmsDraftModal() {
   const { colors, radius, space } = useTheme();
   const closeModal = useModalClose();
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, move } = useLocalSearchParams<{ id: string; move?: string }>();
 
   const state = useAppStore();
   const draft = state.smsDrafts.find((d) => d.id === id);
@@ -141,6 +147,8 @@ export default function SmsDraftModal() {
    * `draftDate` for the rule.
    */
   const [date, setDate] = useState(() => draftDate(draft?.parsed.date));
+  /** The user chose to file a late/early payment by its date instead. */
+  const [keepCalendarMonth, setKeepCalendarMonth] = useState(false);
   /**
    * SPLIT MODE — one payment, several budget lines.
    *
@@ -200,6 +208,8 @@ export default function SmsDraftModal() {
    * leaving the message being reviewed.
    */
   const [loanOpen, setLoanOpen] = useState(false);
+  /** "Moved between my accounts" — the Move money sheet, pre-filled from this message. */
+  const [moveOpen, setMoveOpen] = useState(move === '1');
 
   /*
    * The loan form's state, seeded from the message: the bank stated the amount,
@@ -225,7 +235,8 @@ export default function SmsDraftModal() {
       amountMinor: d?.amountMinor,
       direction: hit ? hit.direction : d ? defaultDirection(d.parsed.kind) : ('lent' as const),
       personName: hit?.personName ?? '',
-      lentOn: d?.parsed.date ? new Date(d.parsed.date) : new Date(),
+      // The message's local moment — not UTC midnight of its day.
+      lentOn: (d && alertMoment(d.parsed.date, d.parsed.time)) || new Date(),
       note: d?.parsed.raw ?? '',
     };
   };
@@ -339,6 +350,43 @@ export default function SmsDraftModal() {
   const { parsed, hint } = draft;
   const hintMeta = hint ? HINT_META[hint] : null;
   const isCredit = parsed.direction === 'credit';
+  /*
+   * One side of a move between the user's own accounts. Banks often text only
+   * one side — DFCC's "Transfer Credit-MobileBanking", a USD→LKR conversion's
+   * USD debit — and neither is income or spending.
+   */
+  const ownLeg =
+    parsed.kind === 'transfer_in' || parsed.kind === 'transfer_out'
+      ? matchAccountLeg(state.cards.filter((c) => !c.isCard && !c.archivedAt), parsed.account)
+      : null;
+  const moveAt = alertMoment(parsed.date, parsed.time) ?? new Date(draft.createdAt);
+  const conversion = Boolean(ownLeg && !isCredit && ownLeg.leg === 'foreign');
+  /*
+   * Almost the same amount into the same account within a month — DFCC got
+   * 158,347 for November at noon and 158,350 that night: the second is next
+   * month's, sent early. Asked, never assumed.
+   */
+  const early =
+    ownLeg && isCredit && ownLeg.leg === 'primary'
+      ? earlyFunding({
+          amountMinor: parsed.amountMinor,
+          at: moveAt,
+          records: [
+            ...state.history.transfers
+              .filter((t) => t.cardId === ownLeg.account.id && t.status === 'transferred' && t.transferredAt != null)
+              .map((t) => ({
+                period: t.period,
+                amountMinor: t.matchedAmountMinor ?? t.amountMinor ?? 0,
+                at: new Date(t.transferredAt!),
+              })),
+            ...state.history.moves
+              .filter((m) => m.toCardId === ownLeg.account.id && !m.toLeg && !m.deletedAt)
+              .map((m) => ({ period: m.period, amountMinor: m.amountMinor, at: new Date(m.date) })),
+          ],
+          isFunded: (p) =>
+            state.history.transfers.some((t) => t.cardId === ownLeg.account.id && t.period === p && t.status === 'transferred'),
+        })
+      : null;
   const amountMinor = parseAmount(amountText) ?? draft.amountMinor;
   // What the bank said in its own currency (USD interest, a USD salary).
   const statedFx = statedForeign(draft, state.currency);
@@ -432,6 +480,38 @@ export default function SmsDraftModal() {
   const targetLine =
     subcategories.find((s) => s.id === subcategoryId) ?? suggested ?? null;
   const houseScoped = targetLine?.houseScoped ?? false;
+
+  /*
+   * The month this payment is FOR — see `paymentMonth`. A salary due on the
+   * 25th landing on 2 Nov is October's while October is open. Shown so the
+   * user sees (and can undo) a payment being filed against another month.
+   */
+  const forMonth = (() => {
+    if (!targetLine || splitting) return null;
+    const isRefund = targetLine.type === 'income' ? parsed.direction === 'debit' : parsed.direction === 'credit';
+    if (isRefund) return null;
+    const paidPeriods = new Set<string>([
+      ...state.history.transactions
+        .filter((t) => t.subcategoryId === targetLine.id && t.deletedAt == null && t.amountMinor > 0)
+        .map((t) => t.period),
+      ...state.history.states
+        .filter((st) => st.subcategoryId === targetLine.id && st.status === 'paid')
+        .map((st) => st.period),
+    ]);
+    return paymentMonth({
+      occurredAt: date,
+      frequency: targetLine.frequency,
+      // The line's own day only — see the matching note in confirmDraft.
+      dueDay: targetLine.dueDay ?? null,
+      paidPeriods,
+      fundsNextMonth: fundsNextMonth(targetLine),
+    });
+  })();
+  const periodOverride = forMonth?.shifted
+    ? keepCalendarMonth
+      ? periodKey(date)
+      : forMonth.period
+    : undefined;
   const effectiveHouseId =
     houseChoice ?? defaultHouseId(state.houses, targetLine?.houseId ?? null);
   /*
@@ -474,6 +554,7 @@ export default function SmsDraftModal() {
       date,
       houseId: houseScoped ? effectiveHouseId : null,
       fuel,
+      period: periodOverride,
       // Only when the split is complete — a half-filled editor logs as an
       // ordinary single-line entry rather than silently dropping the parts.
       ...(splitting && splitValidation.valid
@@ -511,6 +592,7 @@ export default function SmsDraftModal() {
       date,
       houseId: houseScoped ? effectiveHouseId : null,
       fuel,
+      period: periodOverride,
     });
     closeModal();
   };
@@ -557,6 +639,7 @@ export default function SmsDraftModal() {
     const key = proposalKeyFor(draft);
     if (!key) return null;
     if (findLineForHint(key, state.subcategories, state.categories)) return null;
+    if (proposalDeclined(key, state.history.lines)) return null;
     return proposalForHint(key);
   })();
 
@@ -724,7 +807,7 @@ export default function SmsDraftModal() {
 
           <View style={{ alignItems: 'center', paddingVertical: space.sm }}>
             <Label>{isCredit ? 'Money in' : 'Amount'}</Label>
-            <Text variant="hero" color={isCredit ? colors.completed : colors.ink}>
+            <Text variant="hero" color={isCredit ? colors.completed : colors.ink} numberOfLines={1} adjustsFontSizeToFit>
               {isCredit ? '+ ' : ''}
               {statedFx
                 ? formatMoney(statedFx.amountMinor, { currency: statedFx.currency, showDecimals: true })
@@ -743,7 +826,58 @@ export default function SmsDraftModal() {
           <Text variant="caption" tone="muted" style={{ fontStyle: 'italic' }}>
             “{parsed.raw}”
           </Text>
+          {draft.note ? (
+            <Row gap={space.sm} align="flex-start">
+              <Ionicons name="information-circle-outline" size={17} color={colors.accent} />
+              <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
+                {draft.note}
+              </Text>
+            </Row>
+          ) : null}
         </Surface>
+
+        {ownLeg ? (
+          <Pressable
+            onPress={() => setMoveOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Moved between my accounts. Record it as a move, not income or spending."
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: space.sm,
+              paddingVertical: 12,
+              paddingHorizontal: space.md,
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderStyle: 'dashed',
+              borderColor: colors.hairlineStrong,
+              backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+            })}
+          >
+            <Ionicons name="swap-horizontal-outline" size={17} color={colors.accent} />
+            <View style={{ flex: 1 }}>
+              <Text variant="small" style={{ fontWeight: '600' }}>
+                {conversion
+                  ? 'Converted to rupees?'
+                  : early
+                    ? `Looks like ${formatPeriod(early.period)}'s money`
+                    : 'Moved between my accounts?'}
+              </Text>
+              <Text variant="caption" tone="muted">
+                {conversion
+                  ? 'Record what arrived — the rate is what the bank gave you'
+                  : early
+                    ? `You moved ${formatMoney(early.previous.amountMinor)} here on ${early.previous.at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} for ${formatPeriod(early.previous.period)} — this is almost the same`
+                  : isCredit
+                    ? "Not income — and it can count as next month's funding"
+                    : 'Not spending — money still yours, in another account'}
+              </Text>
+            </View>
+            <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+              Yes, record it
+            </Text>
+          </Pressable>
+        ) : null}
 
         {/*
           A utility statement's own numbers: what makes up the total, and how
@@ -833,6 +967,30 @@ export default function SmsDraftModal() {
             the message carried no usable date — either way it is on screen and
             can be corrected before logging. */}
         <DatePickerField label="Date" value={date} onChange={setDate} />
+        {forMonth?.shifted ? (
+          <View style={{ gap: space.xs }}>
+            <Label>COUNTS FOR</Label>
+            <Segmented
+              options={[
+                {
+                  key: 'for',
+                  label: formatPeriod(forMonth.period),
+                  icon: forMonth.timing === 'late' ? 'arrow-back' : 'arrow-forward',
+                },
+                { key: 'date', label: formatPeriod(periodKey(date)), icon: 'calendar-outline' },
+              ]}
+              selectedKey={keepCalendarMonth ? 'date' : 'for'}
+              onSelect={(key) => setKeepCalendarMonth(key === 'date')}
+            />
+            <Text variant="caption" tone="muted">
+              {forMonth.timing === 'on_time' && targetLine && fundsNextMonth(targetLine)
+                ? `${targetLine.name} landing now is what ${formatPeriod(forMonth.period)} is spent from, so it counts as ${formatPeriod(forMonth.period)}'s.`
+                : forMonth.timing === 'late'
+                ? `${formatPeriod(forMonth.period)}'s ${targetLine?.name ?? 'payment'} hadn't arrived yet, so this looks like it came late.`
+                : `${targetLine?.name ?? 'This'} is due in ${formatPeriod(forMonth.period)}, so this looks like it was paid early.`}
+            </Text>
+          </View>
+        ) : null}
 
         {/* What the system detected, and how sure it is. Shown instead of the
             picker when there is a real suggestion, so the common case is read-
@@ -1108,7 +1266,28 @@ export default function SmsDraftModal() {
         the other nested sheets here — two native pageSheets mounted at once is
         the stacking failure that made a sheet silently never appear.
       */}
-      {loanOpen && !manageOpen && pickingPartKey === null ? (
+      {moveOpen && ownLeg ? (
+        <TransferSheet
+          visible
+          onClose={() => setMoveOpen(false)}
+          at={moveAt}
+          askFunding={isCredit || conversion}
+          {...(isCredit
+            ? { toCardId: ownLeg.account.id, toLeg: ownLeg.leg === 'foreign' ? ('foreign' as const) : null, amountMinor: parsed.amountMinor }
+            : conversion
+              ? { fromCardId: ownLeg.account.id, fromLeg: 'foreign' as const, toCardId: ownLeg.account.id, sentMinor: parsed.amountMinor, amountMinor: draft.amountMinor }
+              : {
+                  fromCardId: ownLeg.account.id,
+                  toCardId: state.cards.find((c) => !c.isCard && !c.archivedAt && c.id !== ownLeg.account.id)?.id ?? null,
+                  amountMinor: parsed.amountMinor,
+                })}
+          onSaved={() => {
+            state.resolveDraftAsMove(draft.id);
+            closeModal();
+          }}
+        />
+      ) : null}
+      {loanOpen && !manageOpen && pickingPartKey === null && !moveOpen ? (
         <BottomSheet
           visible
           onClose={() => setLoanOpen(false)}

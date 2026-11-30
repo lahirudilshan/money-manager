@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, View } from 'react-native';
+import { Alert, Pressable, Switch, View } from 'react-native';
 import { BottomSheet, Button, DetailRow, Divider, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
@@ -14,10 +14,21 @@ import {
   periodKey,
   resolveCardId,
 } from '~/features/budget/logic/planning';
-import type { Movement, MovementKind } from '~/features/accounts/logic/accountLedger';
+import { foreignLegId } from '~/features/accounts/logic/accountLedger';
+import { bankCheck, formatAccountNumber, monthStatement } from '~/features/accounts/logic/ledgerStatement';
+import {
+  BalanceCheck,
+  confirmUseBankBalance,
+  MonthStepper,
+  MonthSummary,
+  MovementLines,
+} from '~/features/accounts/components/LedgerParts';
+import { CopyIconButton, CopyPillButton } from '~/shared/components/CopyButton';
 import { accountLabel } from '~/shared/data/banks';
 import { useBrand } from '~/shared/hooks/useBrand';
-import { selectCardViews, selectCategoryViews, useAppStore } from '../../src/store/useAppStore';
+import { BankGaps } from '~/features/accounts/components/BankGaps';
+import { TransferSheet } from '~/features/accounts/components/TransferSheet';
+import { matchedBankIds, selectAccountLedgers, selectCardViews, selectCategoryViews, useAppStore } from '~/store/useAppStore';
 import {
   accountCurrency,
   isForeignAccount,
@@ -31,7 +42,7 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
  * that draw from it. Cards route here too but show number/CVV/expiry instead.
  */
 export default function AccountDetailScreen() {
-  const { colors, space } = useTheme();
+  const { colors, radius, space } = useTheme();
   const closeModal = useModalClose();
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
@@ -61,6 +72,42 @@ export default function AccountDetailScreen() {
    * crashing the subcategory sheet; see app/subcategory/[id].tsx.
    */
   const card = view?.card;
+  /*
+   * The month on THIS screen, starting at the dashboard's but stepped here on
+   * its own — paging an account's history must not move the whole app's month.
+   * Bounded by when tracking started and by today.
+   */
+  const earliest = card ? periodKey(new Date(card.createdAt)) : currentPeriod;
+  const [monthChoice, setMonth] = useState(period);
+  /** Which currency of a dual-currency account is on screen. */
+  const [legTab, setLegTab] = useState<'home' | 'foreign'>('home');
+  /** Move money sheet: null closed; otherwise what to pre-fill. */
+  const [moving, setMoving] = useState<{ amountMinor: number | null; note: string | null; at?: Date } | null>(null);
+  const month = monthChoice > currentPeriod ? currentPeriod : monthChoice < earliest ? earliest : monthChoice;
+  const ledgers = selectAccountLedgers(state);
+  const homeLedger = card ? ledgers.get(card.id) : undefined;
+  const foreignLedger = card ? ledgers.get(foreignLegId(card.id)) : undefined;
+  const homeMonth = useMemo(() => (homeLedger ? monthStatement(homeLedger, month) : null), [homeLedger, month]);
+  const cardCheckpoints = state.history?.checkpoints;
+  const matchBank = card ? matchedBankIds(state).includes(card.id) : false;
+  const homeCheck = useMemo(
+    () =>
+      homeLedger && card
+        ? bankCheck(homeLedger, (cardCheckpoints ?? []).filter((cp) => cp.cardId === card.id && !cp.leg))
+        : null,
+    [homeLedger, card, cardCheckpoints],
+  );
+  const foreignCheck = useMemo(
+    () =>
+      foreignLedger && card
+        ? bankCheck(foreignLedger, (cardCheckpoints ?? []).filter((cp) => cp.cardId === card.id && cp.leg === 'foreign'))
+        : null,
+    [foreignLedger, card, cardCheckpoints],
+  );
+  const foreignMonth = useMemo(
+    () => (foreignLedger ? monthStatement(foreignLedger, month) : null),
+    [foreignLedger, month],
+  );
   const { secrets, revealed, toggle: toggleSecrets } = useCardSecrets(card);
   const brand = useBrand({ bankId: card?.bankId, bankName: card?.bankName });
 
@@ -137,12 +184,17 @@ export default function AccountDetailScreen() {
    * "nothing here" and "not applicable".
    */
   const details = React.useMemo(() => {
-    const rows: {
+    type DetailLine = {
       label: string;
       value: string;
       empty: boolean;
       action?: { icon: 'eye-outline' | 'eye-off-outline'; onPress: () => void };
-    }[] = [];
+      /** What the row's copy button puts on the clipboard; none = no button. */
+      copy?: string;
+      /** Left out of "Copy all" — a CVV is never pasted along with the rest. */
+      private?: boolean;
+    };
+    const rows: DetailLine[] = [];
 
     // A deleted account has no fields to list — see the note above the guard.
     if (!card) return rows;
@@ -151,105 +203,83 @@ export default function AccountDetailScreen() {
     const add = (
       label: string,
       value: string | null | undefined,
-      action?: { icon: 'eye-outline' | 'eye-off-outline'; onPress: () => void },
+      options: { copy?: string | null; action?: DetailLine['action']; private?: boolean } = {},
     ) => {
       const filled = Boolean(value);
-      rows.push({ label, value: filled ? value! : 'Not set', empty: !filled, action });
+      rows.push({
+        label,
+        value: filled ? value! : 'Not set',
+        empty: !filled,
+        action: options.action,
+        copy: filled && options.copy ? options.copy : undefined,
+        private: options.private,
+      });
     };
+    /** An account number as the bank wants it pasted: digits, no spaces. */
+    const raw = (n: string | null | undefined) => n?.replace(/\s+/g, '') || null;
+
+    add('Name', accountLabel(card).primary, { copy: accountLabel(card).primary });
 
     if (card.isCard) {
-      // Sealed at rest; plaintext exists only after Face ID (useCardSecrets).
+      // Sealed at rest; plaintext exists only after Face ID (useCardSecrets),
+      // and only then can it be copied.
       const tail = card.last4 ? `•••• •••• •••• ${card.last4}` : '•••• •••• •••• ••••';
-      add(
-        'Card number',
-        card.cardNumber ? (secrets?.cardNumber ?? tail) : null,
-        card.cardNumber || card.cvv || card.expiry
-          ? { icon: revealed ? 'eye-off-outline' : 'eye-outline', onPress: toggleSecrets }
-          : undefined,
-      );
-      add('Expiry', card.expiry ? (secrets?.expiry ?? '•• / ••') : null);
-      add('CVV', card.cvv ? (secrets?.cvv ?? '•••') : null);
+      add('Card number', card.cardNumber ? (secrets?.cardNumber ?? tail) : null, {
+        copy: secrets?.cardNumber ? raw(secrets.cardNumber) : null,
+        action:
+          card.cardNumber || card.cvv || card.expiry
+            ? { icon: revealed ? 'eye-off-outline' : 'eye-outline', onPress: toggleSecrets }
+            : undefined,
+      });
+      add('Expiry', card.expiry ? (secrets?.expiry ?? '•• / ••') : null, { copy: secrets?.expiry });
+      add('CVV', card.cvv ? (secrets?.cvv ?? '•••') : null, { copy: secrets?.cvv, private: true });
+      add('Bank', card.bankName ?? brand.name, { copy: card.bankName ?? brand.name });
     } else {
       /*
-       * A dual-currency relationship names BOTH numbers, each with its currency.
-       *
-       * One row saying "Account number" is right for the ordinary account, and
-       * actively misleading for a relationship holding two: it shows one of the
-       * two numbers with nothing to say which currency it is, while the other —
-       * the one a foreign salary actually lands in — is invisible. The labels
-       * carry the currency so the pair reads as an answer to "which number is
-       * my USD one", which is the question this page exists to settle.
-       *
-       * A bank that puts both currencies behind ONE number leaves the second
-       * blank, and that case correctly falls back to the single unlabelled row:
-       * there is only one number, and labelling it by currency would imply a
-       * second exists.
+       * A dual-currency relationship names BOTH numbers, each with its
+       * currency; one number holding both currencies says so in words.
        */
       const foreignCurrencyCode = card.foreignCurrency?.trim();
       const hasSeparateForeignNumber = Boolean(card.foreignAccountNumber?.trim());
 
       if (foreignCurrencyCode && hasSeparateForeignNumber) {
-        add(
-          `${accountCurrency(card, homeCurrency)} account`,
-          card.accountNumber,
-        );
-        add(`${foreignCurrencyCode.toUpperCase()} account`, card.foreignAccountNumber);
+        add(`${accountCurrency(card, homeCurrency)} account`, formatAccountNumber(card.accountNumber), {
+          copy: raw(card.accountNumber),
+        });
+        add(`${foreignCurrencyCode.toUpperCase()} account`, formatAccountNumber(card.foreignAccountNumber), {
+          copy: raw(card.foreignAccountNumber),
+        });
       } else if (foreignCurrencyCode) {
-        // One number, two currencies — said explicitly, because a lone
-        // "Account number" row would hide that the USD side lives here too.
-        add('Account number', card.accountNumber);
-        add(
-          'Also holds',
-          `${foreignCurrencyCode.toUpperCase()} under the same number`,
-        );
+        add('Account number', formatAccountNumber(card.accountNumber), { copy: raw(card.accountNumber) });
+        add('Also holds', `${foreignCurrencyCode.toUpperCase()} under the same number`);
       } else {
-        add('Account number', card.accountNumber);
+        add('Account number', formatAccountNumber(card.accountNumber), { copy: raw(card.accountNumber) });
       }
 
-      add('Bank', card.bankName ?? brand.name);
-      add('Branch', card.branch);
-      add('Bank code', card.bankCode);
+      add('Bank', card.bankName ?? brand.name, { copy: card.bankName ?? brand.name });
+      add('Branch', card.branch, { copy: card.branch });
+      add('Bank code', card.bankCode, { copy: card.bankCode });
     }
 
-    /*
-     * Shown only when it is NOT the home currency.
-     *
-     * Every account was in the home currency before this column existed, and
-     * for almost everyone still is — a "Currency: LKR" row on all of them is
-     * noise that says nothing. It appears precisely when it carries
-     * information: this account holds something different.
-     */
+    // Only when it is NOT the home currency, and not already named per number.
     if (isForeignAccount(card, homeCurrency) && !card.foreignCurrency) {
-      // Suppressed on a dual-currency account: the number rows above already
-      // name a currency each, and a lone "Currency" row beside them reads as a
-      // third, contradictory answer.
-      add('Currency', accountCurrency(card, homeCurrency));
+      add('Currency', accountCurrency(card, homeCurrency), { copy: accountCurrency(card, homeCurrency) });
     }
 
-    /*
-     * The digits bank SMS quote — the field that makes auto-detection match
-     * this account, so its absence is worth surfacing rather than hiding.
-     *
-     * Both tails when the account has two: they are what a message is matched
-     * against, and a mismatch fails SILENTLY — the account simply never
-     * recognises its own messages. Showing the digits the app is actually
-     * looking for is what makes that checkable against a real text.
-     */
-    if (card.foreignLast4 && card.foreignLast4 !== card.last4) {
-      add(
-        `${accountCurrency(card, homeCurrency)} last 4`,
-        card.last4 ? `••${card.last4}` : null,
-      );
-      add(
-        `${(card.foreignCurrency ?? '').toUpperCase()} last 4`,
-        `••${card.foreignLast4}`,
-      );
-    } else {
-      add('Last 4 digits', card.last4 ? `••${card.last4}` : null);
-    }
+    // No "last 4" rows: the full number above already shows them, and the
+    // edit form is where the SMS-matching digits are set.
 
     return rows;
   }, [card, brand.name, revealed, secrets, toggleSecrets, homeCurrency]);
+
+  /**
+   * Every copyable detail as "Label: value" lines — the block someone paying
+   * in needs, pasted in one go. Masked and private values stay out.
+   */
+  const copyAllText = details
+    .filter((row) => row.copy && !row.private)
+    .map((row) => `${row.label}: ${row.copy}`)
+    .join('\n');
 
   /*
    * The guard sits below EVERY hook, which is what keeps the hook count equal
@@ -278,6 +308,9 @@ export default function AccountDetailScreen() {
   // optional until the guard above, and a hoisted `function` body is not
   // covered by that narrowing.
   const cardId = card.id;
+  /** Two currencies at one bank: shown as tabs, one balance and statement at a time. */
+  const hasLegs = !card.isCard && Boolean(view.foreignLeg) && Boolean(foreignMonth);
+  const onHome = !hasLegs || legTab === 'home';
 
   function confirmDelete() {
     Alert.alert(`Delete ${label.primary}?`, 'Categories pointing at it will need a new account.', [
@@ -353,160 +386,300 @@ export default function AccountDetailScreen() {
         />
       }
     >
-        {/* What it holds, and the viewed month as a bank statement would read —
-            to the cent, so it can be checked against the banking app.
-            Accounts only: a payment card's limit is not money the user has. */}
-        {!card.isCard ? (
+        {/*
+          One tab per currency, at the top. A dual-currency account (DFCC rupee
+          ••5584 with USD ••7427 behind it) is two balances with two
+          statements; stacked, the USD one sat below the whole rupee story and
+          read like an afterthought. Each tab names its balance, so both
+          figures are visible before choosing.
+        */}
+        {hasLegs ? (
+          <Row gap={space.xs} style={{ padding: 4, borderRadius: radius.lg, backgroundColor: colors.surfaceSunken }}>
+            {(
+              [
+                { key: 'home', currency: heldIn, last4: card.last4, minor: view.balanceMinor },
+                { key: 'foreign', currency: view.foreignLeg!.currency, last4: card.foreignLast4, minor: view.foreignLeg!.balanceMinor },
+              ] as const
+            ).map((tab) => {
+              const on = legTab === tab.key;
+              return (
+                <Pressable
+                  key={tab.key}
+                  onPress={() => setLegTab(tab.key)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: on }}
+                  accessibilityLabel={`${tab.currency} account, ${formatMoney(tab.minor, { currency: tab.currency })}`}
+                  style={{
+                    flex: 1,
+                    paddingVertical: space.sm,
+                    paddingHorizontal: space.md,
+                    borderRadius: radius.md,
+                    backgroundColor: on ? colors.surface : 'transparent',
+                    gap: 2,
+                  }}
+                >
+                  <Row gap={space.xs} align="center">
+                    <Text variant="bodyStrong" color={on ? colors.ink : colors.inkMuted}>
+                      {tab.currency}
+                    </Text>
+                    {tab.last4 ? (
+                      <Text variant="caption" tone="muted">
+                        {`••${tab.last4}`}
+                      </Text>
+                    ) : null}
+                  </Row>
+                  <Text
+                    variant="caption"
+                    color={tab.minor < 0 ? colors.danger : on ? colors.ink : colors.inkMuted}
+                    style={{ fontVariant: ['tabular-nums'] }}
+                    numberOfLines={1}
+                  >
+                    {formatMoney(tab.minor, { currency: tab.currency, compact: true })}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </Row>
+        ) : null}
+
+        {/* What it holds now, then any month as a statement — to the cent, so it
+            can be checked against the banking app. Accounts only: a payment
+            card's limit is not money the user has. */}
+        {!card.isCard && onHome ? (
           <View style={{ gap: space.sm }}>
             <Label>BALANCE</Label>
             <Surface style={{ gap: space.md }}>
               <View style={{ gap: 2 }}>
-                <Text variant="caption" tone="muted">
+                <Text variant="caption" tone="secondary">
                   Holds now
                 </Text>
                 <Text
                   variant="display"
                   color={view.balanceMinor < 0 ? colors.danger : colors.ink}
+                  style={{ fontVariant: ['tabular-nums'] }}
                 >
                   {formatMoney(view.balanceMinor, { currency: heldIn, showDecimals: true })}
                 </Text>
-                {view.estimated ? (
-                  /*
-                   * Said out loud: no bank alert has ever stated this account's
-                   * balance and none was typed, so the figure is worked out from
-                   * the plan alone and can be well off.
-                   */
-                  <View style={{ gap: space.sm, paddingTop: space.xs }}>
-                    <Text variant="caption" color={colors.pending}>
-                      Estimated — your bank hasn't reported this balance. Set it to what
-                      your banking app shows to make it exact.
-                    </Text>
-                    <Button
-                      label="Set current balance"
-                      icon="create-outline"
-                      variant="secondary"
-                      size="sm"
-                      onPress={() =>
-                        router.navigate(`/(tabs)/cards?edit=${card.id}&req=${Date.now()}`)
-                      }
-                    />
-                  </View>
-                ) : null}
               </View>
-              <Divider />
-              <Text variant="caption" tone="muted">
-                {formatPeriod(period)}
-              </Text>
-              <StatementRow label="Start of month" amount={view.flow.openingMinor} currency={heldIn} />
-              <StatementRow label="Money in" amount={view.flow.inMinor} currency={heldIn} sign="+" color={colors.completed} />
-              <StatementRow label="Money out" amount={view.flow.outMinor} currency={heldIn} sign="−" color={colors.danger} />
-              <Divider />
-              <StatementRow
-                label={period >= currentPeriod ? 'Now' : 'End of month'}
-                amount={view.flow.closingMinor}
+              <AccountNumberLine bank={card.bankName ?? brand.name} number={card.accountNumber} />
+              <BalanceCheck
+                check={homeCheck}
                 currency={heldIn}
-                strong
+                estimated={view.estimated}
+                onUseBank={(c) =>
+                  confirmUseBankBalance(c, heldIn, (ok) =>
+                    state.setAccountBalance(card.id, ok.bankMinor, undefined, {
+                      at: ok.at,
+                      note: 'Unrecorded — matched to bank',
+                    }),
+                  )
+                }
+                onSetBalance={() => router.navigate(`/(tabs)/cards?edit=${card.id}&req=${Date.now()}`)}
               />
-              {view.committedMinor > 0 ? (
-                <Text variant="caption" color={colors.pending}>
-                  {formatMoney(view.committedMinor, { compact: true, currency: heldIn })} still to pay
-                  from this account this month
-                </Text>
-              ) : null}
             </Surface>
-
-            <MovementList
-              movements={view.flow.movements}
-              currency={heldIn}
-              lineNames={lineNames}
-              emptyText={`Nothing moved in or out of this account in ${formatPeriod(period)}.`}
-            />
           </View>
         ) : null}
 
-        {/* A credit card: what you owe, and what moved it this month —
-            purchases add to it, payments to the card take it down. */}
+        {/*
+          Short of what is still due from this account this month — the
+          overspent account with rent due today. One tap moves the gap in from
+          whichever account has the most to spare.
+        */}
+        {!card.isCard && onHome && view.shortMinor > 0 ? (
+          <Surface style={{ gap: space.sm, borderWidth: 1, borderColor: colors.danger }}>
+            <Row gap={space.sm} align="center">
+              <Ionicons name="alert-circle" size={18} color={colors.danger} />
+              <Text variant="bodyStrong" color={colors.danger} style={{ flex: 1 }}>
+                {`Short ${formatMoney(view.shortMinor, { currency: heldIn })} for ${state.period === currentPeriod ? 'this month' : formatPeriod(state.period)}`}
+              </Text>
+            </Row>
+            <Text variant="caption" tone="secondary">
+              {`Still to pay from here: ${formatMoney(view.committedMinor, { currency: heldIn })}. It holds ${formatMoney(view.balanceMinor, { currency: heldIn })}${view.estimated ? ' (by the app’s count — set the balance if it looks wrong)' : ''}.`}
+            </Text>
+            <Button
+              label={`Move ${formatMoney(view.shortMinor, { currency: heldIn, compact: true })} in`}
+              icon="swap-horizontal-outline"
+              onPress={() => setMoving({ amountMinor: view.shortMinor, note: 'Top-up' })}
+            />
+          </Surface>
+        ) : null}
+        {!card.isCard ? (
+          <Button
+            label="Move money"
+            variant="secondary"
+            icon="swap-horizontal-outline"
+            onPress={() => setMoving({ amountMinor: null, note: null })}
+          />
+        ) : null}
+
+        {/*
+          How this account's figure is kept exact. Started from the bank's own
+          balance when none was typed; optionally kept matched to every alert
+          for an account whose spending the user does not categorise.
+        */}
+        {!card.isCard && (homeLedger?.startedFromBank || homeCheck) ? (
+          <Surface style={{ gap: space.sm }}>
+            {homeLedger?.startedFromBank && !matchBank ? (
+              <Text variant="caption" tone="secondary">
+                {`Started from the bank's balance of ${formatMoney(homeLedger.startedFromBank.balanceMinor, { currency: heldIn, showDecimals: true })} on ${homeLedger.startedFromBank.at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}. Everything after is from your records — set your own balance any time.`}
+              </Text>
+            ) : null}
+            <Row gap={space.md} align="center">
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="bodyStrong">Always match the bank</Text>
+                <Text variant="caption" tone="muted">
+                  {matchBank
+                    ? 'On · each balance the bank texts sets the figure; payments with no balance (cards, entries you log) are added from your records. Anything missing shows as "Unrecorded — per bank" and is listed below.'
+                    : 'Off · only your records count; differences are shown for you to fix'}
+                </Text>
+              </View>
+              <Switch
+                value={matchBank}
+                onValueChange={(on) => state.setAlwaysMatchBank(card.id, on)}
+                accessibilityLabel="Always match the bank"
+              />
+            </Row>
+          </Surface>
+        ) : null}
+
+        {/* Where the books and the bank part ways — see BankGaps. */}
+        {/* Shown with matching on too: the correction keeps the figure right,
+            this still says which payment it stands in for. */}
+        {!card.isCard && onHome ? (
+          <BankGaps
+            cardId={card.id}
+            currency={heldIn}
+            onRecordMoveIn={(amountMinor, at) => setMoving({ amountMinor, note: 'Per bank balance', at })}
+          />
+        ) : null}
+
+        {/* A credit card: what you owe now. */}
         {card.isCard ? (
           <View style={{ gap: space.sm }}>
             <Label>OWED</Label>
-            <Surface style={{ gap: space.md }}>
-              <View style={{ gap: 2 }}>
-                <Text variant="caption" tone="muted">
-                  {view.balanceMinor > 0 ? 'In credit' : 'Owed now'}
-                </Text>
-                <Text variant="display" color={view.balanceMinor < 0 ? colors.danger : colors.ink}>
-                  {formatMoney(Math.abs(view.balanceMinor), { currency: heldIn, showDecimals: true })}
-                </Text>
-              </View>
-              <Divider />
-              <Text variant="caption" tone="muted">
-                {formatPeriod(period)}
+            <Surface style={{ gap: 2 }}>
+              <Text variant="caption" tone="secondary">
+                {view.balanceMinor > 0 ? 'In credit' : 'Owed now'}
               </Text>
-              <StatementRow label="Spent on card" amount={view.flow.outMinor} currency={heldIn} sign="+" color={colors.danger} />
-              <StatementRow label="Paid to card" amount={view.flow.inMinor} currency={heldIn} sign="−" color={colors.completed} />
+              <Text
+                variant="display"
+                color={view.balanceMinor < 0 ? colors.danger : colors.ink}
+                style={{ fontVariant: ['tabular-nums'] }}
+              >
+                {formatMoney(Math.abs(view.balanceMinor), { currency: heldIn, showDecimals: true })}
+              </Text>
             </Surface>
-            <MovementList
-              movements={view.flow.movements}
+          </View>
+        ) : null}
+
+        {/* Any month on record, stepped here without moving the dashboard. */}
+        {homeMonth && onHome ? (
+          <View style={{ gap: space.sm }}>
+            <Label>MONTH BY MONTH</Label>
+            <MonthStepper period={month} earliest={earliest} latest={currentPeriod} onChange={setMonth} />
+            <Surface style={{ gap: space.md }}>
+              {card.isCard ? (
+                <View style={{ gap: space.sm }}>
+                  <CardFlowRow label="Spent on card" amount={homeMonth.outMinor} currency={heldIn} />
+                  <CardFlowRow label="Paid to card" amount={homeMonth.inMinor} currency={heldIn} paid />
+                </View>
+              ) : (
+                <MonthSummary month={homeMonth} currency={heldIn} isCurrent={month === currentPeriod} />
+              )}
+              {month === state.period && view.committedMinor > 0 ? (
+                <Row gap={space.sm}>
+                  <Ionicons name="ellipse-outline" size={14} color={colors.pending} />
+                  <Text variant="small" tone="secondary" style={{ flex: 1 }}>
+                    {formatMoney(view.committedMinor, { currency: heldIn })} still to pay from this
+                    account this month
+                  </Text>
+                </Row>
+              ) : null}
+            </Surface>
+            <Label>{`LATEST IN ${formatPeriod(month).toUpperCase()}`}</Label>
+            <MovementLines
+              lines={homeMonth.lines}
               currency={heldIn}
-              lineNames={lineNames}
-              emptyText={`Nothing charged or paid on this card in ${formatPeriod(period)}.`}
+              limit={6}
+              onSeeAll={() => router.push(`/account/ledger/${card.id}`)}
+              emptyText={`Nothing moved in or out in ${formatPeriod(month)}.`}
             />
           </View>
         ) : null}
 
         {/* The second currency (DFCC USD ...7427 behind rupee ...5584) is its
-            own balance, in its own currency, as the bank reports it. */}
-        {!card.isCard && view.foreignLeg ? (
+            own balance, in its own currency, on the same month as above. */}
+        {!card.isCard && view.foreignLeg && foreignMonth && !onHome ? (
           <View style={{ gap: space.sm }}>
-            <Label>{`${view.foreignLeg.currency} BALANCE`}</Label>
+            <Label>BALANCE</Label>
             <Surface style={{ gap: space.md }}>
               <View style={{ gap: 2 }}>
-                <Text variant="caption" tone="muted">
-                  Holds now{card.foreignLast4 ? ` · ••${card.foreignLast4}` : ''}
+                <Text variant="caption" tone="secondary">
+                  Holds now
                 </Text>
                 <Text
                   variant="display"
                   color={view.foreignLeg.balanceMinor < 0 ? colors.danger : colors.ink}
+                  style={{ fontVariant: ['tabular-nums'] }}
                 >
                   {formatMoney(view.foreignLeg.balanceMinor, {
                     currency: view.foreignLeg.currency,
                     showDecimals: true,
                   })}
                 </Text>
-                {view.foreignLeg.estimated ? (
-                  <Text variant="caption" color={colors.pending}>
-                    Estimated — exact once your bank's next {view.foreignLeg.currency} alert
-                    states the balance.
-                  </Text>
-                ) : null}
               </View>
-              <Divider />
-              <Text variant="caption" tone="muted">
-                {formatPeriod(period)}
-              </Text>
-              <StatementRow label="Start of month" amount={view.foreignLeg.flow.openingMinor} currency={view.foreignLeg.currency} />
-              <StatementRow label="Money in" amount={view.foreignLeg.flow.inMinor} currency={view.foreignLeg.currency} sign="+" color={colors.completed} />
-              <StatementRow label="Money out" amount={view.foreignLeg.flow.outMinor} currency={view.foreignLeg.currency} sign="−" color={colors.danger} />
-              <Divider />
-              <StatementRow
-                label={period >= currentPeriod ? 'Now' : 'End of month'}
-                amount={view.foreignLeg.flow.closingMinor}
+              <AccountNumberLine
+                bank={`${view.foreignLeg.currency} account`}
+                number={card.foreignAccountNumber}
+              />
+              <BalanceCheck
+                check={foreignCheck}
                 currency={view.foreignLeg.currency}
-                strong
+                estimated={view.foreignLeg.estimated}
+                onUseBank={(c) =>
+                  confirmUseBankBalance(c, view.foreignLeg!.currency, (ok) =>
+                    state.setAccountBalance(card.id, ok.bankMinor, 'foreign', {
+                      at: ok.at,
+                      note: 'Unrecorded — matched to bank',
+                    }),
+                  )
+                }
+                onSetBalance={() => router.navigate(`/(tabs)/cards?edit=${card.id}&req=${Date.now()}`)}
               />
             </Surface>
-            <MovementList
-              movements={view.foreignLeg.flow.movements}
+            <BankGaps cardId={card.id} foreign currency={view.foreignLeg.currency} />
+            <Label>MONTH BY MONTH</Label>
+            <MonthStepper period={month} earliest={earliest} latest={currentPeriod} onChange={setMonth} />
+            <Surface style={{ gap: space.md }}>
+              <MonthSummary
+                month={foreignMonth}
+                currency={view.foreignLeg.currency}
+                isCurrent={month === currentPeriod}
+              />
+            </Surface>
+            <Label>{`LATEST IN ${formatPeriod(month).toUpperCase()}`}</Label>
+            <MovementLines
+              lines={foreignMonth.lines}
               currency={view.foreignLeg.currency}
-              lineNames={lineNames}
-              emptyText={`Nothing moved in ${view.foreignLeg.currency} in ${formatPeriod(period)}.`}
+              limit={6}
+              onSeeAll={() => router.push(`/account/ledger/${card.id}?leg=foreign`)}
+              emptyText={`Nothing moved in ${view.foreignLeg.currency} in ${formatPeriod(month)}.`}
             />
           </View>
         ) : null}
 
         {/* Stored details — every field, with the unset ones marked. */}
         <View style={{ gap: space.sm }}>
-          <Label>{card.isCard ? 'CARD DETAILS' : 'ACCOUNT DETAILS'}</Label>
+          <Row justify="space-between">
+            <Label>{card.isCard ? 'CARD DETAILS' : 'ACCOUNT DETAILS'}</Label>
+            {copyAllText ? (
+              <CopyPillButton
+                text={copyAllText}
+                label="Copy all"
+                accessibilityLabel={card.isCard ? 'Copy all card details' : 'Copy all account details'}
+              />
+            ) : null}
+          </Row>
           <Surface padded={false}>
             {details.map((row, index) => (
               <View key={row.label}>
@@ -516,6 +689,12 @@ export default function AccountDetailScreen() {
                   value={row.value}
                   action={row.action}
                   muted={row.empty}
+                  dense
+                  accessory={
+                    row.copy ? (
+                      <CopyIconButton text={row.copy} label={`Copy ${row.label.toLowerCase()}`} size={28} />
+                    ) : null
+                  }
                 />
               </View>
             ))}
@@ -526,7 +705,7 @@ export default function AccountDetailScreen() {
             amount each will cost (actual when logged, else planned). */}
         {!card.isCard ? (
           <View style={{ gap: space.sm }}>
-            <Label>WHAT THIS FUNDS</Label>
+            <Label>{`WHAT THIS FUNDS · ${formatPeriod(period).toUpperCase()}`}</Label>
             {fundedCategories.length > 0 ? (
               fundedCategories.map((cat) => (
                 <Surface key={cat.id} padded={false} style={{ overflow: 'hidden' }}>
@@ -576,95 +755,65 @@ export default function AccountDetailScreen() {
         ) : null}
 
         <Button label="Delete" icon="trash-outline" variant="danger" onPress={confirmDelete} />
+      {moving ? (
+        <TransferSheet
+          visible
+          onClose={() => setMoving(null)}
+          toCardId={card.id}
+          amountMinor={moving.amountMinor}
+          note={moving.note}
+          at={moving.at}
+        />
+      ) : null}
     </BottomSheet>
   );
 }
 
-/** What each kind of movement is, in the words the movement list uses. */
-/** One month's movements on one balance, newest first, in that balance's currency. */
-function MovementList({
-  movements,
-  currency,
-  lineNames,
-  emptyText,
-}: {
-  movements: readonly Movement[];
-  currency: string;
-  lineNames: Map<string, string>;
-  emptyText: string;
-}) {
-  const { colors, space } = useTheme();
-  if (movements.length === 0) {
-    return (
-      <Text variant="caption" tone="muted">
-        {emptyText}
-      </Text>
-    );
-  }
+/** The account's bank and full number, with a copy button. */
+function AccountNumberLine({ bank, number }: { bank: string; number: string | null | undefined }) {
+  const { space } = useTheme();
+  const grouped = formatAccountNumber(number);
   return (
-    <Surface padded={false}>
-      {movements.map((m, i) => (
-        <View key={`${m.kind}-${m.subcategoryId ?? ''}-${i}`}>
-          {i > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
-          <Row
-            justify="space-between"
-            style={{ paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.md }}
-          >
-            <View style={{ flex: 1, gap: 1 }}>
-              <Text variant="small" numberOfLines={1}>
-                {m.label}
-              </Text>
-              <Text variant="caption" tone="muted" numberOfLines={1}>
-                {MOVEMENT_LABEL[m.kind]}
-                {m.subcategoryId ? ` · ${lineNames.get(m.subcategoryId) ?? ''}` : ''}
-                {m.date ? ` · ${new Date(m.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}
-              </Text>
-            </View>
-            <Text variant="small" color={m.amountMinor >= 0 ? colors.completed : colors.ink}>
-              {m.amountMinor >= 0 ? '+' : '−'}
-              {formatMoney(Math.abs(m.amountMinor), { currency, showDecimals: true })}
-            </Text>
-          </Row>
-        </View>
-      ))}
-    </Surface>
+    <Row justify="space-between" gap={space.sm}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text variant="caption" tone="secondary" numberOfLines={1}>
+          {bank}
+        </Text>
+        <Text
+          variant="bodyStrong"
+          tone={grouped ? undefined : 'muted'}
+          style={{ fontVariant: ['tabular-nums'], letterSpacing: 0.5 }}
+          selectable
+        >
+          {grouped ?? 'Account number not set'}
+        </Text>
+      </View>
+      {grouped ? (
+        <CopyIconButton text={number!.replace(/\s+/g, '')} label="Copy account number" />
+      ) : null}
+    </Row>
   );
 }
 
-const MOVEMENT_LABEL: Record<MovementKind, string> = {
-  opening: 'Opening balance',
-  income: 'Income',
-  transfer_in: 'Transfer in',
-  transfer_out: 'Transfer out',
-  bill: 'Bill paid',
-  spend: 'Spending',
-  credit: 'Money received',
-  adjustment: 'Bank balance',
-};
-
-/** One line of the month's statement: a label and a signed figure. */
-function StatementRow({
+/** One line of a card's month: what was charged, what was paid off. */
+function CardFlowRow({
   label,
   amount,
   currency,
-  sign,
-  color,
-  strong,
+  paid,
 }: {
   label: string;
   amount: number;
   currency: string;
-  sign?: '+' | '−';
-  color?: string;
-  strong?: boolean;
+  paid?: boolean;
 }) {
+  const { colors } = useTheme();
   return (
     <Row justify="space-between">
-      <Text variant={strong ? 'bodyStrong' : 'small'} tone={strong ? undefined : 'secondary'}>
+      <Text variant="small" tone="secondary">
         {label}
       </Text>
-      <Text variant={strong ? 'bodyStrong' : 'small'} color={color}>
-        {sign && amount !== 0 ? `${sign} ` : ''}
+      <Text variant="small" color={paid ? colors.completed : undefined} style={{ fontVariant: ['tabular-nums'] }}>
         {formatMoney(amount, { currency, showDecimals: true })}
       </Text>
     </Row>

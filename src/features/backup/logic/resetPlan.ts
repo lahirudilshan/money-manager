@@ -37,6 +37,7 @@ export type ResetAreaKey =
   | 'links'
   | 'trips'
   | 'cycle'
+  | 'reminders'
   | 'rules'
   | 'messages';
 
@@ -187,6 +188,13 @@ export const RESET_AREAS: readonly ResetArea[] = [
     tables: ['cycle_profiles', 'cycle_periods', 'cycle_logs'],
   },
   {
+    key: 'reminders',
+    label: 'Reminders',
+    hint: 'Reminders, alarms and their history',
+    icon: 'alarm-outline',
+    tables: ['reminders', 'reminder_events'],
+  },
+  {
     key: 'rules',
     label: 'Learned merchants',
     hint: 'Shops and message formats the app has learned',
@@ -220,15 +228,18 @@ export const RECORD_TABLES: readonly string[] = [
   'health_analyses',
   'health_lab_results',
   'refills',
+  // The Got it / snooze log. The reminders stay; what was answered is kept
+  // on each reminder row, so nothing rings again for an answered time.
+  'reminder_events',
   'sms_inbox',
   'sms_log',
 ];
 
 /** What the `records` mode keeps, in words, for the sheet. */
 export const RECORDS_KEEP =
-  'Accounts, categories & bills, income, houses, loans, buddy loans, vehicles, family members & medicines, tracked items, documents, collections, trips, cycle history and settings';
+  'Accounts, categories & bills, income, houses, loans, buddy loans, vehicles, family members & medicines, tracked items, documents, collections, trips, cycle history, reminders and settings';
 export const RECORDS_ERASE =
-  'Transactions, transfers, balances, paid ticks, fuel & service records, health visits, reports & readings, refills and bank messages';
+  'Transactions, transfers, balances, paid ticks, fuel & service records, health visits, reports & readings, refills, reminder history and bank messages';
 
 /**
  * The tables a clear deletes, ordered children first.

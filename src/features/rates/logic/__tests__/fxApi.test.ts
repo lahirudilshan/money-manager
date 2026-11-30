@@ -153,3 +153,12 @@ describe('refreshFxRates', () => {
     expect(s.data.rate_table).toBe('{"LKR":0.0033}');
   });
 });
+
+import { parseRates } from '~/features/rates/logic/bankRatesApi';
+describe('bank rate rows', () => {
+  it('drops a selling rate below the buying rate (a typo at the source)', () => {
+    const [row] = parseRates([{ bank_name: 'National Savings Bank', tt_buying: 329, tt_selling: 325.5, timestamp: 1 }]);
+    expect(row.ttBuying).toBe(329);
+    expect(row.ttSelling).toBeNull();
+  });
+});

@@ -63,6 +63,8 @@ beforeAll(async () => {
 
   S().setAccountBalance(card('Online').id, rs(200_000));
   S().setAccountBalance(card('Salary').id, rs(1_000));
+  // SMS balances no longer anchor an account — the USD leg's opening is set by hand.
+  S().setAccountBalance(card('Salary').id, 520_716, 'foreign');
   vi.setSystemTime(new Date('2026-11-09T20:00:00'));
 });
 
@@ -97,6 +99,9 @@ describe('a failed transaction and its reversal', () => {
       ndb('LKR 1,500.00 debited from AC XXXXXXXX6796 on 08 Nov 2026 12:13 as CEFTS Outward Transfer. Avl Bal 197,730.00'),
     );
     expect(drafts('1,500.00').map((d) => d.parsed.time)).toEqual(['12:13']);
+    // The retry is still a draft. With "Always match the bank" (the default
+    // since 2026-12-01) the balance follows the bank's 197,730 and the 1,500
+    // is booked as unrecorded until the draft is confirmed.
     expect(balance('Online')).toBe(rs(197_730));
   });
 });
@@ -132,6 +137,7 @@ describe('interest', () => {
     expect([line.name, line.type]).toEqual(['Interest / dividends', 'income']);
     const ledger = selectors.selectAccountLedgers(S()).get(card('Online').id)!;
     expect(ledger.movements.find((m) => m.label === 'Interest - Capitalise')?.amountMinor).toBe(rs(306.54));
+    // The bank says 198,036.54 — matched; the 1,500 retry is the unrecorded part.
     expect(balance('Online')).toBe(rs(198_036.54));
     // Received interest counts in the month's income, not just what was planned.
     S().setPeriod('2026-11');

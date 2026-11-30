@@ -23,6 +23,8 @@ import {
   type SmsInboxStatus,
 } from '~/db/schema';
 import { createId, now } from './internal';
+// A message skipped as "not one of your accounts" is NOT settled: it comes back when the account is added.
+import { FOREIGN_SKIP_REASON } from '~/features/sms/logic/accountMasks';
 
 /**
  * The learned merchant → line map (see core/merchantRules.ts for the matching
@@ -173,6 +175,11 @@ export const merchantRuleRepo = {
   },
 
   /** Replace a rule's hint — null when the user's choice showed it was wrong. */
+  /** Point a rule at another line — a repair moving misfiled arrivals. */
+  retarget(id: string, subcategoryId: string): void {
+    db.update(merchantRules).set({ subcategoryId, updatedAt: now() }).where(eq(merchantRules.id, id)).run();
+  },
+
   setHint(id: string, hint: CategoryHint | null): void {
     db.update(merchantRules).set({ hint, updatedAt: now() }).where(eq(merchantRules.id, id)).run();
   },
@@ -306,6 +313,56 @@ export const smsInboxRepo = {
     ).map((row) => row.raw);
   },
 
+  /**
+   * Every message with what became of it: the queue's status where it is in
+   * the queue, else the intake log's outcome. For explaining where the books
+   * and the bank part ways — see `explainGaps`.
+   */
+  everyMessageWithStatus(): { fingerprint: string; raw: string; status: string }[] {
+    try {
+      return expoDb.getAllSync(
+        `SELECT fingerprint, raw, status FROM sms_inbox WHERE deleted_at IS NULL
+         UNION ALL
+         SELECT fingerprint, raw, outcome AS status FROM sms_log
+         WHERE fingerprint NOT IN (SELECT fingerprint FROM sms_inbox WHERE deleted_at IS NULL)`,
+      ) as { fingerprint: string; raw: string; status: string }[];
+    } catch {
+      return [];
+    }
+  },
+
+  /** Text of every stored message (queue and log) about money that moved on `date`. */
+  rawMessagesOn(date: string): string[] {
+    try {
+      return (
+        expoDb.getAllSync(
+          `SELECT raw FROM sms_inbox WHERE occurred_on = ? UNION SELECT raw FROM sms_log WHERE occurred_on = ?`,
+          date,
+          date,
+        ) as { raw: string }[]
+      ).map((row) => row.raw);
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * Fingerprints the intake log retired with exactly `reason` — for undoing a
+   * skip rule that turned out wrong. By reason alone: the outcome is later
+   * synced to the queue's status ('dismissed').
+   */
+  skippedWithReason(reason: string): string[] {
+    try {
+      return (
+        expoDb.getAllSync(`SELECT fingerprint FROM sms_log WHERE reason = ?`, reason) as {
+          fingerprint: string;
+        }[]
+      ).map((row) => row.fingerprint);
+    } catch {
+      return [];
+    }
+  },
+
   everyRawMessage(): string[] {
     return (
       expoDb.getAllSync(`SELECT raw FROM sms_inbox UNION SELECT raw FROM sms_log`) as { raw: string }[]
@@ -406,6 +463,67 @@ export const smsInboxRepo = {
       .run();
   },
 
+  /**
+   * Whether a resolved message must stay resolved when the bank (or the
+   * Shortcut) sends it again — i.e. the re-send is a duplicate, not a message
+   * to review:
+   *   - CONFIRMED and its payment or monthly figure still exists;
+   *   - DISMISSED by the APP rather than the user — half of a move between the
+   *     user's own accounts, a charge cancelled by its reversal. Reopening those
+   *     offered to log money that was already accounted for: a re-sent DFCC
+   *     credit was counted a second time beside the move it belonged to.
+   * A message the user dismissed, or whose payment was deleted, comes back.
+   */
+  stillRecorded(fingerprint: string): boolean {
+    const row = expoDb.getFirstSync<{ raw: string; status: string }>(
+      'SELECT raw, status FROM sms_inbox WHERE fingerprint = ? AND deleted_at IS NULL',
+      fingerprint,
+    );
+    if (!row) return false;
+    if (row.status === 'dismissed') {
+      const byUser = expoDb.getFirstSync(
+        `SELECT 1 FROM sms_log WHERE fingerprint = ? AND outcome = 'dismissed'`,
+        fingerprint,
+      );
+      return byUser == null;
+    }
+    if (row.status !== 'confirmed') return false;
+    const hit = expoDb.getFirstSync(
+      `SELECT 1 FROM transactions WHERE deleted_at IS NULL AND instr(note, ?) > 0
+       UNION ALL SELECT 1 FROM subcategory_states WHERE deleted_at IS NULL AND instr(note, ?) > 0
+       LIMIT 1`,
+      row.raw,
+      row.raw,
+    );
+    return hit != null;
+  },
+
+  /** Transfers the user confirmed since `since` — for pairing a half that arrives late. */
+  recentConfirmedTransfers(since: Date): { id: string; raw: string }[] {
+    return expoDb.getAllSync<{ id: string; raw: string }>(
+      `SELECT id, raw FROM sms_inbox WHERE deleted_at IS NULL AND status = 'confirmed'
+         AND kind IN ('transfer_in', 'transfer_out') AND resolved_at >= ?`,
+      since.getTime(),
+    );
+  },
+
+  /** Ids of live payments saved from this message. */
+  paymentsFrom(raw: string): string[] {
+    return expoDb
+      .getAllSync<{ id: string }>('SELECT id FROM transactions WHERE deleted_at IS NULL AND instr(note, ?) > 0', raw)
+      .map((row) => row.id);
+  },
+
+  /** Whether this message has been seen before and must not be paired again. */
+  alreadyHandled(fingerprint: string): boolean {
+    const row = expoDb.getFirstSync<{ status: string }>(
+      'SELECT status FROM sms_inbox WHERE fingerprint = ? AND deleted_at IS NULL',
+      fingerprint,
+    );
+    if (row) return row.status !== 'pending' && smsInboxRepo.stillRecorded(fingerprint);
+    return expoDb.getFirstSync(`SELECT 1 FROM sms_log WHERE fingerprint = ? AND outcome = 'skipped' AND coalesce(reason, '') <> ?`, fingerprint, FOREIGN_SKIP_REASON) != null;
+  },
+
   reopen(fingerprint: string): boolean {
     const changes = db
       .update(smsInbox)
@@ -503,7 +621,18 @@ export const smsInboxRepo = {
  */
 export const smsLogRepo = {
   /** Record an outcome. Same fingerprint twice updates rather than duplicates. */
-  record(entry: {
+/**
+   * Whether the app already SETTLED this message on its own — half of a move
+   * between the user's accounts, a charge cancelled by its reversal — and so
+   * never put it in the queue. A re-send of it is a duplicate.
+   */
+  settledByApp(fingerprint: string): boolean {
+    return (
+      expoDb.getFirstSync(`SELECT 1 FROM sms_log WHERE fingerprint = ? AND outcome = 'skipped' AND coalesce(reason, '') <> ?`, fingerprint, FOREIGN_SKIP_REASON) != null
+    );
+  },
+
+    record(entry: {
     raw: string;
     fingerprint: string;
     outcome: string;
@@ -519,14 +648,17 @@ export const smsLogRepo = {
        * Keyed by fingerprint, so a message re-delivered by the automation
        * updates its row instead of filling the log with copies. The LATEST
        * outcome wins — a message that failed and later succeeded should read as
-       * succeeded.
+       * succeeded. Except "duplicate": a re-send says nothing new about the
+       * message, and letting it overwrite "skipped (own-account transfer)"
+       * made the app forget it had settled the message, so the NEXT re-send
+       * was queued and counted beside the move it belonged to.
        */
       expoDb.runSync(
         `INSERT INTO sms_log (id, raw, fingerprint, outcome, reason, source, amount_minor, merchant, kind, occurred_on, seen_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(fingerprint) DO UPDATE SET
-           outcome = excluded.outcome,
-           reason = excluded.reason,
+           outcome = CASE WHEN excluded.outcome = 'duplicate' THEN sms_log.outcome ELSE excluded.outcome END,
+           reason = CASE WHEN excluded.outcome = 'duplicate' THEN sms_log.reason ELSE excluded.reason END,
            amount_minor = excluded.amount_minor,
            merchant = excluded.merchant,
            kind = excluded.kind,
@@ -556,6 +688,15 @@ export const smsLogRepo = {
        * costs nothing and makes the next failure findable.
        */
       console.warn('[sms] log write failed', error);
+    }
+  },
+
+  /** Change one entry's outcome and reason, leaving what it recorded intact. */
+  setOutcome(fingerprint: string, outcome: string, reason: string | null): void {
+    try {
+      expoDb.runSync(`UPDATE sms_log SET outcome = ?, reason = ? WHERE fingerprint = ?`, [outcome, reason, fingerprint]);
+    } catch (error) {
+      console.warn('[sms] log update failed', error);
     }
   },
 

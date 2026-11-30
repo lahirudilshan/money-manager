@@ -10,6 +10,8 @@ import { useAppStore } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { DayPicker } from './DayPicker';
+import { ForeignEstimateNote, LineCurrencyChoice, useForeignEstimate } from './ForeignAmount';
+import { isForeignLine } from '~/features/budget/logic/foreignPlan';
 import {
   emptySavingPlanDraft,
   savingPlanDraftFrom,
@@ -23,7 +25,9 @@ import {
   FrequencyPicker,
   IconPicker,
   NameWithIconField,
+  PillSelect,
 } from '~/shared/components/forms';
+import { fundsNextMonth } from '~/features/budget/logic/paymentMonth';
 import { Label, Row, Text } from '~/shared/components/ui';
 
 /**
@@ -48,11 +52,21 @@ export interface BillDraft {
   amount: string;
   setAmount: (next: string) => void;
   dueDay: number;
+  /** An income line's "spent next month" choice; null = from the day. */
+  fundsNextMonth: boolean | null;
+  setFundsNextMonth: (next: boolean) => void;
   setDueDay: (next: number) => void;
   frequency: SubcategoryFrequency;
   setFrequency: (next: SubcategoryFrequency) => void;
   cardId: string | null;
   setCardId: (next: string | null) => void;
+  /** The currency `amount` is typed in; the home currency for ordinary lines. */
+  currency: string;
+  setCurrency: (next: string) => void;
+  /** Today's home-currency figure for a foreign `amount`; null otherwise. */
+  estimateMinor: Minor | null;
+  /** Where the estimate's rate came from, for the note under the field. */
+  rateCaption: string | null;
   plan: SavingPlanDraft;
   setPlan: (next: SavingPlanDraft) => void;
   /** True when the fields describe a saveable bill. */
@@ -62,14 +76,21 @@ export interface BillDraft {
    * saving-plan and account-inheritance rules already applied.
    */
   toPatch: () => {
+    /** Set when the draft is an income — `addSubcategory` defaults to expense. */
+    type?: 'income' | 'expense';
     name: string;
     icon: string;
     plannedMinor: Minor;
     dueDay: number;
     frequency: SubcategoryFrequency;
     cardId: string | null;
+    /** Set when the line's figure is in another currency — see foreignPlan.ts. */
+    foreignAmountMinor: Minor | null;
+    foreignCurrency: string | null;
     /** Set only when creating — see `toPatch`. */
     houseScoped?: boolean;
+    /** Income lines only — see `fundsNextMonth` in paymentMonth.ts. */
+    fundsNextMonth?: boolean | null;
     planTargetMinor: Minor | null;
     planDueDate: Date | null;
     planStartDate: Date | null;
@@ -78,6 +99,7 @@ export interface BillDraft {
 
 /** What a bill wears on the board before the user picks something better. */
 const DEFAULT_BILL_ICON = 'pricetag-outline' satisfies keyof typeof Ionicons.glyphMap;
+const DEFAULT_INCOME_ICON = 'cash-outline' satisfies keyof typeof Ionicons.glyphMap;
 
 export function useBillDraft({
   existing,
@@ -85,15 +107,23 @@ export function useBillDraft({
   categoryCardId,
   /** Changes to this value re-seed the draft — pass the id being edited. */
   resetKey,
+  /**
+   * An income line (the Income category, or editing one): saved as `income`,
+   * never a saving plan, defaulting to payday rather than the 1st.
+   */
+  income = false,
 }: {
   existing?: Subcategory;
   categoryDueDay?: number | null;
   categoryCardId?: string | null;
   resetKey?: string | null;
+  income?: boolean;
 }): BillDraft {
+  const defaultIcon = income ? DEFAULT_INCOME_ICON : DEFAULT_BILL_ICON;
+  const defaultDay = income ? 25 : (categoryDueDay ?? 1);
   const [name, setName] = React.useState(existing?.name ?? '');
   const [icon, setIcon] = React.useState<keyof typeof Ionicons.glyphMap>(
-    (existing?.icon as keyof typeof Ionicons.glyphMap) ?? DEFAULT_BILL_ICON,
+    (existing?.icon as keyof typeof Ionicons.glyphMap) ?? defaultIcon,
   );
   /*
    * Seeded through the SAME formatter the field applies to typing.
@@ -104,10 +134,20 @@ export function useBillDraft({
    * what the caller then compares and saves, so a figure the user never
    * retyped round-tripped through a formatter that had never seen it.
    */
-  const [amount, setAmount] = React.useState(
-    existing ? formatAmountInput(String(toMajor(existing.plannedMinor))) : '',
-  );
-  const [dueDay, setDueDay] = React.useState(existing?.dueDay ?? categoryDueDay ?? 1);
+  const homeCurrency = useAppStore((s) => s.currency || 'LKR');
+  const seedCurrency = () =>
+    existing && isForeignLine(existing) ? existing.foreignCurrency.toUpperCase() : homeCurrency;
+  // A foreign line is edited in ITS currency: the home figure is only an estimate.
+  const seedAmount = () =>
+    existing
+      ? formatAmountInput(
+          String(toMajor(isForeignLine(existing) ? existing.foreignAmountMinor : existing.plannedMinor)),
+        )
+      : '';
+  const [amount, setAmount] = React.useState(seedAmount);
+  const [currency, setCurrency] = React.useState(seedCurrency);
+  const [dueDay, setDueDay] = React.useState(existing?.dueDay ?? defaultDay);
+  const [fundsNext, setFundsNext] = React.useState<boolean | null>(existing?.fundsNextMonth ?? null);
   const [frequency, setFrequency] = React.useState<SubcategoryFrequency>(
     existing?.frequency ?? 'monthly',
   );
@@ -124,9 +164,11 @@ export function useBillDraft({
   // refresh mid-edit never clears what the user is typing.
   React.useEffect(() => {
     setName(existing?.name ?? '');
-    setIcon((existing?.icon as keyof typeof Ionicons.glyphMap) ?? DEFAULT_BILL_ICON);
-    setAmount(existing ? formatAmountInput(String(toMajor(existing.plannedMinor))) : '');
-    setDueDay(existing?.dueDay ?? categoryDueDay ?? 1);
+    setIcon((existing?.icon as keyof typeof Ionicons.glyphMap) ?? defaultIcon);
+    setAmount(seedAmount());
+    setCurrency(seedCurrency());
+    setDueDay(existing?.dueDay ?? defaultDay);
+    setFundsNext(existing?.fundsNextMonth ?? null);
     setFrequency(existing?.frequency ?? 'monthly');
     setCardId(existing?.cardId ?? categoryCardId ?? null);
     setPlan(existing ? savingPlanDraftFrom(existing) : emptySavingPlanDraft);
@@ -134,7 +176,7 @@ export function useBillDraft({
   }, [resetKey]);
 
   // Saving plans belong only to yearly bills, matching the rest of the app.
-  const planPatch = frequency === 'yearly' ? toSavingPlanPatch(plan) : null;
+  const planPatch = frequency === 'yearly' && !income ? toSavingPlanPatch(plan) : null;
   // With a saving plan the monthly set-aside *is* the planned amount.
   /*
    * `amountExpressionTotal`, NOT `parseAmount`.
@@ -144,12 +186,22 @@ export function useBillDraft({
    * than 5,100. It still reads a single figure identically, so this is the
    * right call for both shapes.
    */
-  const plannedMinor = planPatch
+  const typedMinor = amountExpressionTotal(amount) ?? 0;
+  const { foreign, estimate, caption } = useForeignEstimate(
+    currency,
+    cardId ?? categoryCardId ?? null,
+    typedMinor,
+  );
+  // A foreign figure has no saving plan: the set-aside would be in the wrong currency.
+  const plannedMinor = planPatch && !foreign
     ? planPatch.monthlyMinor
-    : (amountExpressionTotal(amount) ?? 0);
+    : foreign
+      ? // No rate yet: keep the last estimate rather than writing zero.
+        (estimate ?? existing?.plannedMinor ?? 0)
+      : typedMinor;
 
   const canSave =
-    Boolean(name.trim()) && (frequency !== 'yearly' || !plan.enabled || planPatch !== null);
+    Boolean(name.trim()) && (income || frequency !== 'yearly' || !plan.enabled || planPatch !== null);
 
   return {
     name,
@@ -160,14 +212,21 @@ export function useBillDraft({
     setAmount,
     dueDay,
     setDueDay,
+    fundsNextMonth: fundsNext,
+    setFundsNextMonth: setFundsNext,
     frequency,
     setFrequency,
     cardId,
     setCardId,
+    currency,
+    setCurrency,
+    estimateMinor: foreign ? estimate : null,
+    rateCaption: foreign ? caption : null,
     plan,
     setPlan,
     canSave,
     toPatch: () => ({
+      ...(income ? { type: 'income' as const, fundsNextMonth: fundsNext } : null),
       name: name.trim(),
       icon,
       plannedMinor,
@@ -191,11 +250,13 @@ export function useBillDraft({
        * rename — or a plain re-save — overwrite scoping that an SMS hint set
        * deliberately, and no name pattern can recover it.
        */
-      ...(existing ? null : { houseScoped: isHouseScopedName(name) }),
+      ...(existing || income ? null : { houseScoped: isHouseScopedName(name) }),
       // Accepting the pre-filled category account is not an override: store null
       // so the bill keeps *inheriting*, and later changing the category's
       // account still moves it.
       cardId: cardId === categoryCardId ? null : cardId,
+      foreignAmountMinor: foreign && typedMinor > 0 ? typedMinor : null,
+      foreignCurrency: foreign && typedMinor > 0 ? currency : null,
       planTargetMinor: planPatch?.planTargetMinor ?? null,
       planDueDate: planPatch?.planDueDate ?? null,
       planStartDate: planPatch?.planStartDate ?? null,
@@ -209,7 +270,10 @@ export function BillFields({
   /** The category this bill sits in, for the account hint and defaults. */
   category,
   nameAutoFocus,
+  income = false,
 }: {
+  /** An income line: income words, "Paid into", no saving plan or ongoing. */
+  income?: boolean;
   draft: BillDraft;
   cards: readonly Card[];
   category?:
@@ -222,7 +286,7 @@ export function BillFields({
   const state = useAppStore();
 
   const ongoing = draft.frequency === 'ongoing';
-  const planPatch = draft.frequency === 'yearly' ? toSavingPlanPatch(draft.plan) : null;
+  const planPatch = draft.frequency === 'yearly' && !income ? toSavingPlanPatch(draft.plan) : null;
   // Shown in the hint when nothing overrides the category's account.
   const effectiveCardId = resolveCardId(draft.cardId, category?.cardId);
 
@@ -242,7 +306,7 @@ export function BillFields({
         onChangeText={draft.setName}
         icon={draft.icon}
         iconColor={category?.color ?? colors.accent}
-        placeholder="e.g. Rent, Electricity, Netflix"
+        placeholder={income ? 'e.g. Salary, Rent received, Freelance' : 'e.g. Rent, Electricity, Netflix'}
         autoFocus={nameAutoFocus}
       />
 
@@ -259,7 +323,7 @@ export function BillFields({
           and shown read-only. Otherwise it is entered — for a spending budget
           it is the monthly cap its entries are drawn against, not a bill to pay
           once. */}
-      {draft.plan.enabled && draft.frequency === 'yearly' ? (
+      {!income && draft.plan.enabled && draft.frequency === 'yearly' ? (
         <View style={{ gap: space.sm }}>
           <Label>MONTHLY SET-ASIDE</Label>
           {/*
@@ -296,6 +360,8 @@ export function BillFields({
           </Row>
         </View>
       ) : (
+        <View style={{ gap: space.sm }}>
+        <LineCurrencyChoice value={draft.currency} onChange={draft.setCurrency} />
         <AmountField
           // "Plan amount" — what this line is expected to cost, as opposed to
           // the actual logged against it each month. One label for every
@@ -303,10 +369,10 @@ export function BillFields({
           // calling it "Monthly budget" here while the detail screen and the
           // onboarding step both said "Plan amount" made one field look like
           // three different ones depending on where it was opened.
-          label="Plan amount"
+          label={income ? 'Expected amount' : 'Plan amount'}
           value={draft.amount}
           onChangeText={draft.setAmount}
-          currency={state.currency}
+          currency={draft.currency}
           // A normal field, not the 42px headline. The hero belongs where the
           // amount IS the screen — logging a payment — but here it is one of
           // six things being described, and sizing it like the headline act of
@@ -320,6 +386,8 @@ export function BillFields({
           */
           allowExpression
         />
+        <ForeignEstimateNote estimate={draft.estimateMinor} caption={draft.rateCaption} />
+        </View>
       )}
 
       {/*
@@ -333,14 +401,18 @@ export function BillFields({
       */}
       <View style={{ gap: 4 }}>
         <AccountField
-          label="Paid from"
+          label={income ? 'Paid into' : 'Paid from'}
           cards={cards}
           selectedId={draft.cardId}
           onSelect={draft.setCardId}
           allowNone
         />
         <Text variant="caption" tone="muted">
-          {cards.length === 0
+          {income
+            ? cards.length === 0
+              ? 'Add the account this income lands in — you can rename it later.'
+              : 'The account this income lands in.'
+            : cards.length === 0
             ? 'Add the account this bill is paid from — you can rename it later.'
             : effectiveCardId && effectiveCardId === category?.cardId
               ? `${category?.name}’s account, filled in for you — change it if this bill is paid from another.`
@@ -349,10 +421,10 @@ export function BillFields({
       </View>
 
       <FrequencyPicker
-        label="How is it paid?"
+        label={income ? 'How often does it arrive?' : 'How is it paid?'}
         value={draft.frequency}
         onChange={draft.setFrequency}
-        includeOngoing
+        includeOngoing={!income}
       />
 
       {/*
@@ -370,12 +442,40 @@ export function BillFields({
       <DayPicker
         value={draft.dueDay}
         onChange={draft.setDueDay}
-        label={ongoing ? 'SET-ASIDE DAY' : 'PAYMENT DAY'}
+        label={income ? 'ARRIVES ON' : ongoing ? 'SET-ASIDE DAY' : 'PAYMENT DAY'}
       />
+
+      {/*
+        Which month the pay is FOR. A salary landing on 25 Nov is what December
+        is spent from, so it ticks December's line, not November's.
+      */}
+      {income && draft.frequency === 'monthly' ? (
+        <View style={{ gap: space.xs }}>
+          <PillSelect
+            label="COUNTS FOR"
+            singleRow
+            options={[
+              { key: 'same', label: 'This month' },
+              { key: 'next', label: 'Next month' },
+            ]}
+            selectedKey={
+              fundsNextMonth({ type: 'income', frequency: 'monthly', dueDay: draft.dueDay, fundsNextMonth: draft.fundsNextMonth })
+                ? 'next'
+                : 'same'
+            }
+            onSelect={(key) => draft.setFundsNextMonth(key === 'next')}
+          />
+          <Text variant="caption" tone="muted">
+            {fundsNextMonth({ type: 'income', frequency: 'monthly', dueDay: draft.dueDay, fundsNextMonth: draft.fundsNextMonth })
+              ? `Pay arriving around day ${draft.dueDay} is marked received for the following month.`
+              : `Pay arriving around day ${draft.dueDay} is marked received for that same month.`}
+          </Text>
+        </View>
+      ) : null}
 
       {/* Saving plan — yearly bills only: a big amount due later, collected
           monthly. */}
-      {draft.frequency === 'yearly' ? (
+      {draft.frequency === 'yearly' && !income ? (
         <SavingPlanFields draft={draft.plan} onChange={draft.setPlan} />
       ) : null}
     </>

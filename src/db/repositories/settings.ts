@@ -27,6 +27,12 @@ export const settingsRepo = {
 
 export const SETTINGS_KEYS = {
   currency: 'currency',
+  /** Set once `repairIncomeCategory` has run — see incomeCategory.planIncomeRepair. */
+  incomeRepairDone: 'income_repair_v1',
+  /** Set once income arrivals were refiled to the month they fund — see `planForwardRefile`. */
+  incomeForwardRefileDone: 'income_forward_refile_v1',
+  /** One-time repairs of older SMS payments: lost times, re-sent duplicates. */
+  smsPaymentRepairDone: 'sms_payment_repair_v1',
   usdRate: 'usd_rate',
   /**
    * Rates for every currency the user actually holds, as JSON.
@@ -109,6 +115,14 @@ export const SETTINGS_KEYS = {
   catalogSyncedAt: 'catalog_synced_at',
   /** Comma-separated ids of enabled mini apps — see core/miniApps.ts. */
   miniApps: 'mini_apps',
+  /**
+   * Comma-separated add-on ids in the order the user dragged them into on the
+   * home grid. Separate from `miniApps` so toggling one off and on keeps its
+   * place. A settings row, so it travels in backups and Drive sync.
+   */
+  miniAppsOrder: 'mini_apps_order',
+  /** 'off' hides the Reminders add-on's next-reminder Live Activity. */
+  remindersLiveActivity: 'reminders_live_activity',
   /** JSON list of recent search queries, newest first — see features/search. */
   searchHistory: 'search_history',
   /** JSON list of result keys recently opened from search, newest first. */
@@ -203,4 +217,15 @@ export const SETTINGS_KEYS = {
    * every backup, so a hidden account stays hidden after a restore.
    */
   ignoredAccountTails: 'ignored_account_tails',
+  /**
+   * Card ids (JSON string[]) that always match the bank: every SMS balance
+   * anchors them, the difference booked as "Unrecorded — per bank".
+   */
+  alwaysMatchBank: 'always_match_bank',
+  /**
+   * Card ids (JSON string[]) the user turned "Always match the bank" OFF for.
+   * Matching is the default for every bank account since 2026-12-01, so the
+   * stored list is the exceptions. Replaces `alwaysMatchBank` (opt-in).
+   */
+  bankMatchOff: 'bank_match_off',
 } as const;

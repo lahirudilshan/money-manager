@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { Alert, Pressable, View } from 'react-native';
 import { Button, Divider, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { applyFuelChoice, pendingFuelCharges, skipFuelCharge } from '~/features/fuel/services/fuelCharges';
 import { isDistantMatch } from '~/features/fuel/logic/fuelCharge';
@@ -48,17 +48,25 @@ export function FuelToComplete() {
             <View key={transaction.id}>
               {i > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
               <View style={{ gap: space.sm, padding: space.lg }}>
-                <Row justify="space-between" align="center" gap={space.sm}>
-                  <View style={{ flex: 1 }}>
-                    <Text variant="bodyStrong" numberOfLines={1}>
-                      {transaction.name === 'SMS transaction' ? 'Fuel payment' : transaction.name}
-                    </Text>
-                    <Text variant="caption" tone="secondary">
-                      {`${shortDate(transaction.date)} · ${vehicle?.name ?? 'No vehicle yet'}`}
-                    </Text>
-                  </View>
-                  <Text variant="figure">{formatMoney(amountMinor)}</Text>
-                </Row>
+                {/* Tap the payment itself to see the whole transaction. */}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityHint="Opens the transaction"
+                  onPress={() => router.push(`/subcategory/${transaction.subcategoryId}?txn=${transaction.id}`)}
+                  style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+                >
+                  <Row justify="space-between" align="center" gap={space.sm}>
+                    <View style={{ flex: 1 }}>
+                      <Text variant="bodyStrong" numberOfLines={1}>
+                        {transaction.name === 'SMS transaction' ? 'Fuel payment' : transaction.name}
+                      </Text>
+                      <Text variant="caption" tone="secondary">
+                        {`${shortDate(transaction.date)} · ${vehicle?.name ?? 'No vehicle yet'}`}
+                      </Text>
+                    </View>
+                    <Text variant="figure">{formatMoney(amountMinor)}</Text>
+                  </Row>
+                </Pressable>
                 {match ? (
                   <>
                     <Text variant="caption" tone="secondary">

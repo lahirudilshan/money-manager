@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   dropIndexByRest,
+  mergeSubsetOrder,
   moveItem,
   restingOffset,
   rowDisplacement,
@@ -443,5 +444,14 @@ describe('drag survives the mid-drag collapse', () => {
         expect(Math.abs(rest) - Math.abs(dy)).toBeLessThanOrEqual(112);
       }
     }
+  });
+});
+
+describe('mergeSubsetOrder', () => {
+  it('reorders the visible items around hidden ones that stay put', () => {
+    expect(mergeSubsetOrder(['a', 'x', 'b', 'c', 'y'], ['c', 'a', 'b'])).toEqual(['c', 'x', 'a', 'b', 'y']);
+  });
+  it('ignores ids the full list does not know', () => {
+    expect(mergeSubsetOrder(['a', 'b'], ['b', 'zz', 'a'])).toEqual(['b', 'a']);
   });
 });

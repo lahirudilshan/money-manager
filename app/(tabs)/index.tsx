@@ -1,4 +1,7 @@
+import { NeedsYou } from '~/features/accounts/components/NeedsYou';
 import { Ionicons } from '@expo/vector-icons';
+import { alertMoment } from '~/features/accounts/logic/balanceCheckpoints';
+import { MoveMoneySheet } from '~/features/accounts/components/MoveMoneySheet';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
@@ -13,10 +16,10 @@ import { UpgradeSheet } from '~/features/onboarding/components/UpgradeSheet';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import {
   Divider,
+  Glyph,
   Empty,
   GradientButton,
   GradientCard,
-  Glyph,
   Label,
   Row,
   Stat,
@@ -27,30 +30,17 @@ import { formatMoney, toMajor } from '~/shared/lib/money';
 import { formatPeriod, planHealth, shiftPeriod } from '~/features/budget/logic/planning';
 import { canUse } from '~/features/budget/logic/plans';
 import { AddOnsSheet } from '~/features/addons/components/AddOnsSheet';
+import { AddOnGrid } from '~/features/addons/components/AddOnGrid';
 import { enabledMiniApps, parseEnabled } from '~/shared/lib/miniApps';
 import { HEALTH_VISUALS, shadeHex } from '~/shared/theme';
 import type { Refill as RefillLike, TrackerReminder } from '~/features/refills/logic/refills';
 import { refillRepo } from '~/db/repositories/trackers';
 import { SearchBar } from '~/features/search/components/SearchBar';
-import { accountLabel, BANKS, resolveBrand } from '~/shared/data/banks';
+import { accountLabel, guessBankId, resolveBrand } from '~/shared/data/banks';
 
-/**
- * The bank a message is from, by its name in the text ("HNB", "Sampath") —
- * so adding an account from Smart Detect starts with the bank picked. Null
- * when no bank's name or short name appears.
- */
-function guessBankId(text: string): string | null {
-  const haystack = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
-  const hit = BANKS.find((bank) =>
-    [bank.shortName, bank.name, bank.monogram]
-      .map((n) => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
-      .filter((n) => n.length >= 3)
-      .some((n) => haystack.includes(` ${n} `)),
-  );
-  return hit?.id ?? null;
-}
 import {
   selectAccountTransfers,
+  selectCardViews,
   selectBoardTotals,
   selectCategoryViews,
   selectLoanViews,
@@ -92,6 +82,9 @@ const DETECT_WASH_DARK = -0.86;
  * transfer list that answers "how much do I move to each bank", then the
  * month's overall shape. The full category tree lives on the List tab.
  */
+/** At this many add-ons YOUR TOOLS turns from rows into the icon grid. */
+const GRID_FROM = 3;
+
 export default function DashboardScreen() {
   const { colors, mode, radius, space } = useTheme();
   const tabClearance = useTabBarClearance();
@@ -104,10 +97,23 @@ export default function DashboardScreen() {
   const ratios = useMemo(() => selectRatios(state), [state]);
   const income = useMemo(() => selectTotalIncome(state), [state]);
   const accounts = useMemo(() => selectAccountTransfers(state), [state]);
+  /*
+   * What each account is SHORT of what is still due from it this month — the
+   * overspent account with rent due today. "Moved" alone said all was well.
+   */
+  const shortByCard = useMemo(
+    () => new Map(selectCardViews(state).map((v) => [v.card.id, v.shortMinor])),
+    [state],
+  );
   const reminders = useMemo(() => selectReminders(state), [state]);
   const loanViews = useMemo(() => selectLoanViews(state), [state]);
   const unknownAccounts = useMemo(() => selectUnknownAccounts(state), [state]);
-  const miniApps = useMemo(() => enabledMiniApps(state.miniApps), [state.miniApps]);
+  const miniApps = useMemo(
+    () => enabledMiniApps(state.miniApps, state.miniAppsOrder),
+    [state.miniApps, state.miniAppsOrder],
+  );
+  /** Whether the YOUR TOOLS grid is in its wiggling, drag-to-arrange mode. */
+  const [arrangingTools, setArrangingTools] = useState(false);
   /** Which add-ons are on, for the picker's switches. */
   const enabledAddOns = useMemo(() => parseEnabled(state.miniApps), [state.miniApps]);
   const [addOnsOpen, setAddOnsOpen] = useState(false);
@@ -128,6 +134,8 @@ export default function DashboardScreen() {
   const [showAllDrafts, setShowAllDrafts] = useState(false);
   /** The unknown account whose messages are open in a sheet. */
   const [unknownSheet, setUnknownSheet] = useState<UnknownAccount | null>(null);
+  /** The account whose "money moved" is being recorded — see MoveMoneySheet. */
+  const [moving, setMoving] = useState<{ cardId: string; plannedMinor: number; currency: string } | null>(null);
 
   /*
    * Check for new messages every time this screen comes into view.
@@ -430,7 +438,9 @@ export default function DashboardScreen() {
                 its three neighbours and made the row look broken. The
                 containment is explained under the bar below instead, where
                 there is room for a sentence. */}
-            <HeroStat label="LOANS" value={formatMoney(loanMonthly, { compact: true, showCurrency: false })} />
+            {/* The same debt figure the bar below splits by (loans + card payments),
+                so the tile and "Debt N%" can never disagree. */}
+            <HeroStat label="DEBT" value={formatMoney(ratios.loanMinor, { compact: true, showCurrency: false })} />
           </Row>
 
           {/* Where the income goes. Widths are an explicit share of the *bar*,
@@ -464,7 +474,7 @@ export default function DashboardScreen() {
               ) : null}
             </View>
             <Row gap={space.lg}>
-              <LegendDot shade={1} label={`Loans ${ratios.loanPct.toFixed(0)}%`} />
+              <LegendDot shade={1} label={`Debt ${ratios.loanPct.toFixed(0)}%`} />
               <LegendDot shade={0.65} label={`Living ${ratios.livingPct.toFixed(0)}%`} />
               {/* The remainder after loans and living. Labelled "Balance" in
                   both directions — a negative one is still the balance, just
@@ -503,15 +513,23 @@ export default function DashboardScreen() {
           label="Auto-detect"
           onPress={() => router.push('/settings/sms-automation')}
         />
+        {/*
+          Rates, where "Category" used to be. Creating a category is rare and
+          still has doors (the empty state, the plan screens); checking today's
+          bank USD rates is a frequent look-up that lived deep in Settings.
+        */}
         <QuickAction
-          icon="albums-outline"
-          label="Category"
-          onPress={() => router.push('/category/new')}
+          icon="trending-up-outline"
+          label="Rates"
+          onPress={() => router.push('/settings/rates')}
         />
       </Row>
 
       {/* Search everything — opens its own screen; see app/search.tsx. */}
       <SearchBar />
+
+      {/* Accounts that do not match the bank — hidden when all agree. */}
+      <NeedsYou />
 
       {/*
         Add-on features the user has switched on — see core/miniApps.ts.
@@ -525,39 +543,73 @@ export default function DashboardScreen() {
               Add-ons and opens the catalogue, so repeating the word here made
               one heading look like a label for the other. These are the ones
               already switched on. */}
-          <Label>YOUR TOOLS</Label>
-          <Surface padded={false}>
-            {miniApps.map((app, index) => (
-              <View key={app.id}>
-                {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
-                <Pressable
-                  onPress={() => router.push(app.route as never)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open ${app.name}`}
-                  style={({ pressed }) => ({
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: space.md,
-                    paddingHorizontal: space.lg,
-                    paddingVertical: space.md,
-                    opacity: pressed ? 0.7 : 1,
-                  })}
-                >
-                  {/* `Glyph`, not a hand-rolled tile: the add-on's icon appears
-                      in four places and two of them had drifted to different
-                      alphas and corner radii. One component, one recipe. */}
-                  <Glyph icon={app.icon} color={app.color} />
-                  <View style={{ flex: 1 }}>
-                    <Text variant="bodyStrong">{app.name}</Text>
-                    <Text variant="caption" tone="muted" numberOfLines={1}>
-                      {app.description}
-                    </Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
-                </Pressable>
-              </View>
-            ))}
-          </Surface>
+          <Row justify="space-between" align="center">
+            <Label>YOUR TOOLS</Label>
+            {/* Arranging is entered by holding an icon; Done is the only way
+                out, like the iPhone home screen. Each drop is already saved. */}
+            {arrangingTools && miniApps.length >= GRID_FROM ? (
+              <Pressable
+                onPress={() => setArrangingTools(false)}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Done arranging"
+              >
+                <Text variant="small" color={colors.accent} style={{ fontWeight: '700' }}>
+                  Done
+                </Text>
+              </Pressable>
+            ) : null}
+          </Row>
+          {/* One or two add-ons: the original rows with their descriptions —
+              there is room, and the description says what each one is for.
+              Three or more: a compact icon grid, since a row each with its
+              description pushed the board below the fold. */}
+          {miniApps.length < GRID_FROM ? (
+            <Surface padded={false}>
+              {miniApps.map((app, index) => (
+                <View key={app.id}>
+                  {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
+                  <Pressable
+                    onPress={() => router.push(app.route as never)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${app.name}`}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: space.md,
+                      paddingHorizontal: space.lg,
+                      paddingVertical: space.md,
+                      opacity: pressed ? 0.7 : 1,
+                    })}
+                  >
+                    <Glyph icon={app.icon} color={app.color} />
+                    <View style={{ flex: 1 }}>
+                      <Text variant="bodyStrong">{app.name}</Text>
+                      <Text variant="caption" tone="muted" numberOfLines={3}>
+                        {app.description}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
+                  </Pressable>
+                </View>
+              ))}
+            </Surface>
+          ) : (
+            <Surface padded={false} style={{ paddingVertical: space.xs, paddingHorizontal: space.sm }}>
+              <AddOnGrid
+                apps={miniApps}
+                editing={arrangingTools}
+                onEditingChange={setArrangingTools}
+                onOpen={(app) => router.push(app.route as never)}
+                onReorder={state.setMiniAppsOrder}
+              />
+            </Surface>
+          )}
+          {arrangingTools && miniApps.length >= GRID_FROM ? (
+            <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>
+              Drag to rearrange — saved and backed up with your data
+            </Text>
+          ) : null}
         </View>
       ) : null}
 
@@ -731,7 +783,8 @@ export default function DashboardScreen() {
                   !state.logDraftAsBuddyRepayment(draft.id, {
                     personName: repayment.personName,
                     amountMinor: draft.amountMinor,
-                    paidOn: draft.parsed.date ? new Date(draft.parsed.date) : new Date(),
+                    // The message's own local moment, not UTC midnight of its day.
+                    paidOn: alertMoment(draft.parsed.date, draft.parsed.time) ?? new Date(),
                     note: draft.parsed.raw ?? null,
                   })
                 ) {
@@ -1048,6 +1101,7 @@ export default function DashboardScreen() {
               // Moved: there WAS money to move and it has been. Empty: there
               // never was any, so there is nothing to tick.
               const done = account.toTransferMinor === 0 && !account.empty;
+              const short = done ? (shortByCard.get(account.card.id) ?? 0) : 0;
               const label = accountLabel(account.card);
 
               return (
@@ -1128,7 +1182,7 @@ export default function DashboardScreen() {
                         <Text
                           variant="caption"
                           tone={account.needsRate ? 'secondary' : 'muted'}
-                          color={account.needsRate ? colors.pending : undefined}
+                          color={account.needsRate ? colors.pending : short > 0 ? colors.danger : undefined}
                         >
                           {/*
                             `needsRate` wins over every other caption: the
@@ -1142,7 +1196,9 @@ export default function DashboardScreen() {
                             : account.empty
                               ? 'nothing planned'
                               : done
-                                ? 'moved'
+                                ? short > 0
+                                  ? `moved · short ${formatMoney(short, { currency: account.currency, compact: true })}`
+                                  : 'moved'
                                 : 'click to move'}
                         </Text>
                       </View>
@@ -1158,7 +1214,15 @@ export default function DashboardScreen() {
                       making the circle itself heavy.
                     */}
                     <Pressable
-                      onPress={() => state.toggleAccountTransfer(account.card.id)}
+                      onPress={() =>
+                        done
+                          ? state.toggleAccountTransfer(account.card.id)
+                          : setMoving({
+                              cardId: account.card.id,
+                              plannedMinor: account.toTransferMinor,
+                              currency: account.currency,
+                            })
+                      }
                       disabled={account.empty}
                       accessibilityRole="checkbox"
                       accessibilityState={{ checked: done, disabled: account.empty }}
@@ -1251,6 +1315,17 @@ export default function DashboardScreen() {
       ) : null}
       </ScrollView>
 
+      {/* "Money moved": how much, when and from where. Mounted only while open,
+          so it never holds a second native sheet behind another one. */}
+      {moving ? (
+        <MoveMoneySheet
+          cardId={moving.cardId}
+          plannedMinor={moving.plannedMinor}
+          currency={moving.currency}
+          onClose={() => setMoving(null)}
+        />
+      ) : null}
+
       {/*
         An unknown account, explained before it is added: the messages that
         named it, so the user can tell whose account it is — theirs, or a
@@ -1263,7 +1338,7 @@ export default function DashboardScreen() {
           setUnknownSheet(null);
           const digits = account.tail.replace(/\D/g, '');
           const bank = guessBankId(account.messages.map((m) => m.raw).join(' '));
-          router.push(`/(tabs)/cards?add=1&account=${digits}${bank ? `&bank=${bank}` : ''}`);
+          router.push(`/(tabs)/cards?add=1&account=${digits}${bank ? `&bank=${bank}` : ''}&req=${Date.now()}`);
         }}
       />
 

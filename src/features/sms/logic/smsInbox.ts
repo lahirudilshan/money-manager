@@ -355,6 +355,7 @@ function sameMinute(a: CancellableEntry, b: CancellableEntry): boolean {
  */
 export function cancelReversals<T extends CancellableEntry>(entries: readonly T[]): T[] {
   const dropped = new Set<number>();
+  const candidates: { debit: number; credit: number; diff: number; gap: number }[] = [];
 
   entries.forEach((entry, index) => {
     if (entry.kind !== 'reversal') return;
@@ -709,6 +710,8 @@ export function pairInternalTransfers<T extends PairableEntry>(
 
   const dropped = new Set<number>();
 
+  const candidates: { debit: number; credit: number; diff: number; gap: number }[] = [];
+
   entries.forEach((entry, index) => {
     if (dropped.has(index)) return;
     if (entry.kind !== 'transfer_out' && entry.kind !== 'transfer_in') return;
@@ -730,6 +733,13 @@ export function pairInternalTransfers<T extends PairableEntry>(
       // otherwise a debit and credit on one account is just two transactions.
       if (!otherAccount || otherAccount === account) continue;
 
+      /*
+       * Amounts compare only in one currency. An LKR 2,500.00 move out of NDB
+       * paired with a USD 2,500.00 salary arriving at DFCC — equal digits, a
+       * hundredfold apart — and the salary vanished into a "move".
+       */
+      const ccy = (e: PairableEntry) => (e as { currency?: string | null }).currency?.toUpperCase() ?? null;
+      if (ccy(entry) && ccy(other) && ccy(entry) !== ccy(other)) continue;
       if (!amountsPairable(entry.amountMinor, other.amountMinor)) continue;
 
       /*
@@ -763,14 +773,32 @@ export function pairInternalTransfers<T extends PairableEntry>(
         continue;
       }
 
-      dropped.add(index);
-      dropped.add(i);
-      pairs.push(
-        entry.direction === 'debit' ? { debit: entry, credit: other } : { debit: other, credit: entry },
-      );
-      break;
+      // A candidate, not yet a pair — see the assignment below.
+      if (entry.direction === 'debit') {
+        candidates.push({
+          debit: index,
+          credit: i,
+          diff: Math.abs(entry.amountMinor - other.amountMinor),
+          gap: when !== null && otherWhen !== null ? Math.abs(when - otherWhen) : 24 * 60,
+        });
+      }
     }
   });
+
+  /*
+   * The CLOSEST pairs win, not the first that fits. The fee allowance lets a
+   * credit pair with a slightly larger debit, and taking the first in order
+   * matched a DFCC credit of 12,528.55 with a real 12,365.58 CEFTS payment the
+   * same day instead of its own 12,528.55 debit: the payment became a "move"
+   * and the move became spending. Exact amounts first, then nearest in time.
+   */
+  candidates.sort((a, b) => a.diff - b.diff || a.gap - b.gap || a.debit - b.debit || a.credit - b.credit);
+  for (const c of candidates) {
+    if (dropped.has(c.debit) || dropped.has(c.credit)) continue;
+    dropped.add(c.debit);
+    dropped.add(c.credit);
+    pairs.push({ debit: entries[c.debit], credit: entries[c.credit] });
+  }
 
   return pairs;
 }
@@ -977,4 +1005,87 @@ function withinDays(a: string | null, b: string | null, days: number): boolean {
   if (!a || !b) return false;
   const gap = Math.abs(new Date(`${a}T00:00:00`).getTime() - new Date(`${b}T00:00:00`).getTime());
   return gap <= days * 86_400_000;
+}
+
+/**
+ * Two alerts describing ONE bank event, sent twice with different text.
+ *
+ * NDB re-sent "LKR 25.00 … CEFTS Transfer Charges. Avl Bal 260,180.18" a
+ * minute later (12:28, then 12:29). The texts differ, so the fingerprints do,
+ * and the fee was logged twice. Two REAL fees could never both leave the same
+ * balance — the second would read 25 lower — so an identical stated balance,
+ * on the same account, same amount and direction, minutes apart, is the same
+ * event. Without a balance on both there is no proof, and nothing is merged.
+ */
+export function isSameBankEvent(
+  a: { direction: string; amountMinor: number; account: string; currency?: string | null; date?: string | null; time?: string | null; balance?: { amountMinor: number } | null; raw: string },
+  b: { direction: string; amountMinor: number; account: string; currency?: string | null; date?: string | null; time?: string | null; balance?: { amountMinor: number } | null; raw: string },
+  withinMinutes = 5,
+): boolean {
+  if (a.raw === b.raw) return false;
+  if (!a.balance || !b.balance || a.balance.amountMinor !== b.balance.amountMinor) return false;
+  if (a.direction !== b.direction || a.amountMinor !== b.amountMinor) return false;
+  if ((a.currency ?? null) !== (b.currency ?? null)) return false;
+  if (!a.date || a.date !== b.date) return false;
+  const digits = (s: string) => s.replace(/\D/g, '').slice(-4);
+  if (!digits(a.account) || digits(a.account) !== digits(b.account)) return false;
+  if (!a.time || !b.time) return true;
+  const minutes = (t: string) => {
+    const [h, m] = t.split(':').map(Number);
+    return h * 60 + m;
+  };
+  return Math.abs(minutes(a.time) - minutes(b.time)) <= withinMinutes;
+}
+
+/**
+ * Own-account CURRENCY moves: a debit in one currency and a credit in another,
+ * the same day, between two of the user's own accounts, worth about the same.
+ *
+ * DFCC converts a salary's USD into rupees: "USD1,800.00 debited … Transfer
+ * Debit" on the USD leg, and "LKR594,000.00 credited … Credit Transfer" on a
+ * rupee account the same day. Exact-amount pairing can never see it — the
+ * figures differ by the rate — so each half reached review as spending and
+ * income. Here the two are compared in the home currency, within `tolerance`
+ * (the bank's rate against the app's: 2.5% covers a TT spread).
+ *
+ * Only a UNIQUE match pairs: two candidates that both fit means the app cannot
+ * know which, and doing nothing is the safe answer.
+ */
+export function pairCurrencyMoves<T extends { direction: string; kind: string; amountMinor: number; currency?: string | null; date?: string | null; raw: string }>(
+  entries: readonly T[],
+  legOf: (entry: T) => { key: string; currency: string } | null,
+  toHome: (amountMinor: number, currency: string) => number | null,
+  tolerance = 0.025,
+): { debit: T; credit: T }[] {
+  const movable = (e: T) => e.kind === 'transfer_out' || e.kind === 'transfer_in' || e.kind === 'other';
+  const debits = entries.filter((e) => e.direction === 'debit' && movable(e));
+  const credits = entries.filter((e) => e.direction === 'credit' && movable(e));
+  const pairs: { debit: T; credit: T }[] = [];
+  const used = new Set<T>();
+  for (const debit of debits) {
+    const from = legOf(debit);
+    if (!from || !debit.date) continue;
+    const sentHome = toHome(debit.amountMinor, from.currency);
+    if (!sentHome) continue;
+    const fits = credits.filter((credit) => {
+      if (used.has(credit) || credit.date !== debit.date) return false;
+      const to = legOf(credit);
+      if (!to || to.key === from.key || to.currency === from.currency) return false;
+      const gotHome = toHome(credit.amountMinor, to.currency);
+      return gotHome != null && Math.abs(gotHome - sentHome) / Math.max(gotHome, sentHome) <= tolerance;
+    });
+    if (fits.length !== 1) continue;
+    // …and the credit must not fit another debit just as well.
+    const rivals = debits.filter((other) => {
+      if (other === debit || other.date !== debit.date) return false;
+      const leg = legOf(other);
+      const home = leg ? toHome(other.amountMinor, leg.currency) : null;
+      const got = toHome(fits[0].amountMinor, legOf(fits[0])!.currency);
+      return home != null && got != null && Math.abs(got - home) / Math.max(got, home) <= tolerance && leg!.currency !== legOf(fits[0])!.currency;
+    });
+    if (rivals.length > 0) continue;
+    used.add(fits[0]);
+    pairs.push({ debit, credit: fits[0] });
+  }
+  return pairs;
 }

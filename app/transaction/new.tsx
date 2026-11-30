@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
@@ -49,17 +49,33 @@ export default function NewTransactionScreen() {
   const closeModal = useModalClose();
   const state = useAppStore();
   const views = useMemo(() => selectCategoryViews(state), [state]);
+  /*
+   * Pre-fill, for "add what the bank shows but the books miss" (the account
+   * screen's bank check): the amount, when, which account, which way, a note.
+   */
+  const prefill = useLocalSearchParams<{
+    amount?: string;
+    date?: string;
+    cardId?: string;
+    direction?: 'out' | 'in';
+    note?: string;
+  }>();
 
-  const [amount, setAmount] = useState('');
+  const [amount, setAmount] = useState(() =>
+    prefill.amount ? formatAmountInput(String(toMajor(Number(prefill.amount)))) : '',
+  );
   // Defaults to today; the chosen date decides which month this counts toward.
-  const [date, setDate] = useState(() => new Date());
+  const [date, setDate] = useState(() => {
+    const at = prefill.date ? new Date(Number(prefill.date)) : null;
+    return at && !Number.isNaN(at.getTime()) ? at : new Date();
+  });
   const [subcategoryId, setSubcategoryId] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   /** Which category a newly-created line goes into. Only used by "New line". */
   const [newLineCategoryId, setNewLineCategoryId] = useState<string | null>(
     views[0]?.category.id ?? null,
   );
-  const [cardId, setCardId] = useState<string | null>(null);
+  const [cardId, setCardId] = useState<string | null>(prefill.cardId ?? null);
   const [status, setStatus] = useState<SubcategoryStatus>('paid');
   /**
    * Which house this spend was for. Null means "use the default", which is
@@ -67,7 +83,7 @@ export default function NewTransactionScreen() {
    * step with the newly-chosen line's own default.
    */
   const [houseId, setHouseId] = useState<string | null>(null);
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(prefill.note ?? '');
   const [imageUri, setImageUri] = useState<string | null>(null);
 
   const [newSheetOpen, setNewSheetOpen] = useState(false);
@@ -98,7 +114,7 @@ export default function NewTransactionScreen() {
    * an income line defaults to "in", everything else to "out". A refund used to
    * have no way in at all — the only option recorded it as more spending.
    */
-  const [directionChoice, setDirectionChoice] = useState<'out' | 'in' | null>(null);
+  const [directionChoice, setDirectionChoice] = useState<'out' | 'in' | null>(prefill.direction ?? null);
   const [messageText, setMessageText] = useState('');
 
   const creatingNew = subcategoryId === '__new__';

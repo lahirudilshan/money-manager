@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   enabledMiniApps,
   MINI_APPS,
+  orderMiniApps,
   parseEnabled,
+  reorderMiniApps,
   serialiseEnabled,
   toggleMiniApp,
 } from '../miniApps';
@@ -112,5 +114,43 @@ describe('the registry itself', () => {
   /** Ids are persisted, so a comma would corrupt the stored list. */
   it('has no comma in any id', () => {
     for (const app of MINI_APPS) expect(app.id).not.toContain(',');
+  });
+});
+
+describe('home grid order', () => {
+  const ids = (apps: { id: string }[]) => apps.map((a) => a.id);
+
+  it('falls back to registry order with no saved order', () => {
+    expect(ids(enabledMiniApps('fuel,reminders'))).toEqual(['reminders', 'fuel']);
+    expect(ids(enabledMiniApps('fuel,reminders', ''))).toEqual(['reminders', 'fuel']);
+  });
+
+  it('follows the saved order', () => {
+    expect(ids(enabledMiniApps('fuel,reminders,health', 'health,fuel,reminders'))).toEqual([
+      'health',
+      'fuel',
+      'reminders',
+    ]);
+  });
+
+  it('puts an add-on the order never mentioned at the end', () => {
+    expect(ids(enabledMiniApps('fuel,reminders,health', 'fuel,reminders'))).toEqual([
+      'fuel',
+      'reminders',
+      'health',
+    ]);
+  });
+
+  it('ignores unknown and duplicate ids in the saved order', () => {
+    expect(ids(orderMiniApps(MINI_APPS.filter((a) => a.id === 'fuel' || a.id === 'health'), 'gone,health,health,fuel'))).toEqual([
+      'health',
+      'fuel',
+    ]);
+  });
+
+  it('keeps a switched-off add-on\'s place for when it comes back', () => {
+    const saved = reorderMiniApps('health,fuel,reminders', ['reminders', 'health']);
+    expect(saved).toBe('reminders,health,fuel');
+    expect(ids(enabledMiniApps('fuel,reminders,health', saved))).toEqual(['reminders', 'health', 'fuel']);
   });
 });

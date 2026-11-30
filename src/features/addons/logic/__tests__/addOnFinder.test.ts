@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findAddOns, NEED_EXAMPLES, whyLine } from '../addOnFinder';
+import { findAddOns, NEED_EXAMPLES, whyLine, worthAskingAi } from '../addOnFinder';
 import { readAddOnPicks } from '../addOnAi';
 
 const ids = (need: string) => findAddOns(need).map((m) => m.app.id);
@@ -67,5 +67,38 @@ describe('reading AI add-on picks', () => {
   it('rejects a malformed answer', () => {
     expect(readAddOnPicks(null)).toBeNull();
     expect(readAddOnPicks({ picks: 'fuel' })).toBeNull();
+  });
+});
+
+describe('add-on finder forgiveness', () => {
+  it('forgives a one-letter typo', () => {
+    expect(top('petral prices')).toBe('fuel');
+    expect(top('mum needs medicin')).toBe('health');
+    expect(top('set a remider')).toBe('reminders');
+  });
+
+  it('finds while the last word is still being typed', () => {
+    expect(top('my mum takes medi')).toBe('health');
+    expect(top('passp')).toBe('documents');
+  });
+
+  it('a finished word does not count as the start of another', () => {
+    expect(ids('I drive a car')).not.toContain('trackers');
+  });
+
+  it('understands a few Singlish words', () => {
+    expect(top('amma beheth')).toBe('health');
+    expect(top('yaluwa naya')).toBe('buddyloans');
+  });
+});
+
+describe('when to ask AI on its own', () => {
+  it('only for a real sentence the words missed', () => {
+    expect(worthAskingAi('I want to save for a new phone', 0)).toBe(true);
+    expect(worthAskingAi('I want to save for a new phone', 1)).toBe(false);
+    expect(worthAskingAi('zzzz', 0)).toBe(false);
+  });
+  it('for any non-Latin script, which the words cannot read', () => {
+    expect(worthAskingAi('බෙහෙත්', 0)).toBe(true);
   });
 });

@@ -57,3 +57,13 @@ describe('billMatchesHint', () => {
     expect(billMatchesHint('water', 'Groceries Home')).toBe(false);
   });
 });
+
+describe('creditHint — a salary from abroad is income', () => {
+  it('reads an inward SWIFT payment as earned, not as a transfer', async () => {
+    const { creditHint } = await import('../smsCategoryHints');
+    expect(
+      creditHint('Your A/C No: ********7427 is credited with USD2,500.00 on 26 NOV 2026 ref: Inward SWIFT Payment. Your bal is USD8,412.67.'),
+    ).toBe('income');
+    expect(creditHint('LKR 295,000.00 credited to AC XXXXXXXX6796 on 01 Nov 2026 13:42 as CEFTS Inward Transfer.')).toBe('transfer');
+  });
+});

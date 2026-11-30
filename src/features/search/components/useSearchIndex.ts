@@ -1,9 +1,15 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { transactionRepo } from '~/db/repositories/board';
+import { isGenericTypeLabel } from '~/features/sms/logic/merchantRules';
 import { docFileRepo, docFolderRepo } from '~/db/repositories/documents';
 import { linkBoardRepo, savedLinkRepo } from '~/db/repositories/links';
 import { tripRepo } from '~/db/repositories/trips';
+import { reminderRepo } from '~/db/repositories/reminders';
+import type { Reminder } from '~/db/schema';
+import { describeRepeat, formatWhen } from '~/features/reminders/logic/wording';
+import { reminderStatus } from '~/features/reminders/logic/reminders';
+import { toSpec } from '~/features/reminders/services/reminderSync';
 import { fuelEntryRepo, vehicleServiceRepo } from '~/db/repositories/fuel';
 import {
   healthDocumentRepo,
@@ -52,6 +58,7 @@ interface Loaded {
   links: SavedLink[];
   boards: LinkBoard[];
   trips: Trip[];
+  reminders: Reminder[];
   medicines: HealthMedicine[];
   visits: HealthVisit[];
   healthDocs: HealthDocument[];
@@ -70,6 +77,7 @@ const EMPTY: Loaded = {
   links: [],
   boards: [],
   trips: [],
+  reminders: [],
   medicines: [],
   visits: [],
   healthDocs: [],
@@ -138,6 +146,7 @@ function readAll(): Loaded {
     links: enabled.has('links') ? safe(() => savedLinkRepo.all()) : [],
     boards: enabled.has('links') ? safe(() => linkBoardRepo.all()) : [],
     trips: enabled.has('trips') ? safe(() => tripRepo.all()) : [],
+    reminders: enabled.has('reminders') ? safe(() => reminderRepo.all()) : [],
     medicines: people.flatMap((p) => safe(() => healthMedicineRepo.byPerson(p.id))),
     visits: people.flatMap((p) => safe(() => healthVisitRepo.byPerson(p.id))),
     healthDocs: people.flatMap((p) => safe(() => healthDocumentRepo.byPerson(p.id))),
@@ -227,11 +236,17 @@ export function useSearchIndex(): {
       const category = bill ? categoryById.get(bill.categoryId) : undefined;
       const card = tx.cardId ? cardById.get(tx.cardId) : undefined;
       const date = asDate(tx.date);
+      /*
+       * "CEFTS Outward Transfer" says how money moved, not what for. Such a
+       * payment is titled by its LINE ("Rent / mortgage"), with the bank's
+       * label after it; a real merchant name stays the title.
+       */
+      const generic = isGenericTypeLabel(tx.name) && Boolean(bill);
       out.push({
         key: `transactions:${tx.id}`,
         scope: 'transactions',
-        title: tx.name,
-        subtitle: join(when(date), bill?.name ?? category?.name, card ? accountName(card) : null),
+        title: generic ? bill!.name : tx.name,
+        subtitle: join(when(date), generic ? tx.name : (bill?.name ?? category?.name), card ? accountName(card) : null),
         details: [tx.note, category?.name, money(tx.amountMinor)],
         amountMinor: tx.amountMinor,
         flow: bill?.type === 'income' ? 'in' : 'out',
@@ -367,6 +382,24 @@ export function useSearchIndex(): {
         icon: platformInfo(link.platform).icon,
         route: `/mini/links/board?id=${link.boardId && board ? link.boardId : 'unsorted'}`,
         date: asDate(link.createdAt),
+      });
+    }
+
+    // Reminders: each one, with when it next happens.
+    const nowMs = Date.now();
+    for (const row of loaded.reminders) {
+      const spec = toSpec(row);
+      const status = reminderStatus(spec, nowMs);
+      out.push({
+        key: `reminders:${row.id}`,
+        scope: 'reminders',
+        title: row.title,
+        subtitle: join('occ' in status ? formatWhen(status.occ, nowMs) : 'Finished', row.repeat !== 'none' ? describeRepeat(spec) : null),
+        details: [row.notes],
+        kind: status.kind === 'done' ? 'Done' : status.kind === 'missed' ? 'Missed' : 'Reminder',
+        icon: 'alarm-outline',
+        route: `/mini/reminders/edit?id=${row.id}`,
+        date: asDate(row.updatedAt),
       });
     }
 

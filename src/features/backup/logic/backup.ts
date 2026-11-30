@@ -176,6 +176,12 @@ export const SNAPSHOT_TABLES = [
   'cycle_periods',
   'cycle_logs',
   /*
+   * The Reminders add-on — reminders before what happened to them (not a
+   * foreign key, so the order is tidiness).
+   */
+  'reminders',
+  'reminder_events',
+  /*
    * The Smart Detect queue — messages waiting for review.
    *
    * Last in the list because nothing references it, and it is the only table a
@@ -667,6 +673,7 @@ export type BackupPartKey =
   | 'links'
   | 'trips'
   | 'cycle'
+  | 'reminders'
   | 'sms';
 
 export const BACKUP_PARTS: readonly BackupPart[] = [
@@ -809,6 +816,17 @@ export const BACKUP_PARTS: readonly BackupPart[] = [
     hint: 'Periods, day notes and cycle settings',
     tables: ['cycle_profiles', 'cycle_periods', 'cycle_logs'],
   },
+  /*
+   * Reminders and their Got it / snooze log. Not history: a reminder is
+   * something you keep, and the log is what tells a restored reminder which
+   * occurrences were already answered (so it does not ring for them again).
+   */
+  {
+    key: 'reminders',
+    label: 'Reminders',
+    hint: 'Your reminders, repeats and alarms',
+    tables: ['reminders', 'reminder_events'],
+  },
   {
     key: 'sms',
     label: 'Messages awaiting review',
@@ -936,6 +954,8 @@ const TABLE_LABELS: Record<string, string> = {
   cycle_profiles: 'Periods & best days settings',
   cycle_periods: 'Periods',
   cycle_logs: 'Cycle day notes',
+  reminders: 'Reminders',
+  reminder_events: 'Reminder history',
 };
 
 function tableLabel(table: string): string {
@@ -1005,6 +1025,9 @@ export function describeParts(snapshot: Snapshot, parts: readonly BackupPartKey[
   }
   if (has('trips') && count('trips') > 0) {
     pieces.push(plural(count('trips'), 'trip'));
+  }
+  if (has('reminders') && count('reminders') > 0) {
+    pieces.push(plural(count('reminders'), 'reminder'));
   }
   if (has('cycle') && count('cycle_periods') > 0) {
     pieces.push(plural(count('cycle_periods'), 'period'));

@@ -5,10 +5,10 @@ import { Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Pressable as GHPressable } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DragReorderList } from '~/shared/components/DragReorderList';
-import { Button, Divider, FundingBar, Glyph, Label, ListRow, Row, Surface, Text } from '~/shared/components/ui';
+import { Button, Divider, Glyph, Label, ListRow, Row, SegmentBar, Surface, Text } from '~/shared/components/ui';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { formatMoney } from '~/shared/lib/money';
-import { effectiveAmount, formatPeriod } from '~/features/budget/logic/planning';
+import { dueDateFor, effectiveAmount, formatPeriod, isFlexibleDueDay } from '~/features/budget/logic/planning';
 import { accountLabel, resolveBrand } from '~/shared/data/banks';
 import { selectCategoryView, useAppStore } from '../../src/store/useAppStore';
 import { statusStyle } from '~/shared/theme';
@@ -50,8 +50,38 @@ export default function CategoryDetailScreen() {
   const { category, card, cards, summary } = view;
   /** The Income group speaks in income words: expected, received, paid into. */
   const income = view.isIncomeOnly;
+  // Income: what is still to arrive against the plan; bills: still to pay.
+  const outstanding = income
+    ? Math.max(0, view.summary.income.expectedMinor - view.summary.income.receivedMinor)
+    : view.summary.outstandingMinor;
   const transferred = view.transferStatus === 'transferred';
   const transferStyle = statusStyle('transferred', colors);
+
+  /*
+   * The money bar, split by status in the app's status colours: green for
+   * paid/received, red for unpaid bills whose day in this month has passed,
+   * amber for what is still due. Flexible-date and ongoing lines never go
+   * overdue. Income has no "overdue" — money in is late, not a debt.
+   */
+  const startOfToday = new Date(new Date().setHours(0, 0, 0, 0));
+  const overdueMinor = income
+    ? 0
+    : view.subcategories.reduce((sum, line) => {
+        if (line.status === 'paid') return sum;
+        const raw = view.rawSubcategories.find((sub) => sub.id === line.id);
+        if (!raw || raw.frequency === 'ongoing') return sum;
+        const day = raw.dueDay ?? category.dueDay;
+        if (day == null || isFlexibleDueDay(day)) return sum;
+        return dueDateFor(state.period, day) < startOfToday ? sum + effectiveAmount(line) : sum;
+      }, 0);
+  const doneMinor = income ? summary.income.receivedMinor : summary.paidMinor;
+  const planMinor = income ? summary.income.expectedMinor : summary.totalMinor;
+  const dueMinor = Math.max(0, planMinor - doneMinor - overdueMinor);
+  const barSegments = [
+    { key: 'done', label: income ? 'Received' : 'Paid', value: doneMinor, color: colors.completed },
+    { key: 'overdue', label: 'Overdue', value: overdueMinor, color: colors.danger },
+    { key: 'due', label: income ? 'To come' : 'Due', value: dueMinor, color: colors.pending },
+  ];
 
   // A short summary of how this category's bills recur — e.g. "3 monthly · 1
   // yearly". Shown on the summary card so the cadence reads at a glance.
@@ -201,9 +231,10 @@ export default function CategoryDetailScreen() {
               </View>
             </Row>
             <Text variant="caption" tone="muted">
-              {formatPeriod(state.period)} · {summary.subcategoryCount}{' '}
-              {income ? 'income' : 'bill'}
-              {summary.subcategoryCount === 1 ? '' : 's'}
+              {formatPeriod(state.period)} ·{' '}
+              {income
+                ? `${summary.income.lineCount} ${summary.income.lineCount === 1 ? 'income' : 'incomes'}`
+                : `${summary.subcategoryCount} ${summary.subcategoryCount === 1 ? 'bill' : 'bills'}`}
             </Text>
           </View>
         </Row>
@@ -215,45 +246,50 @@ export default function CategoryDetailScreen() {
               <Label>{income ? 'EXPECTED' : 'TOTAL PLAN'}</Label>
               <Text variant="display" color={income ? colors.completed : undefined}>
                 {income ? '+' : ''}
-                {formatMoney(summary.totalMinor)}
+                {formatMoney(income ? summary.income.expectedMinor : summary.totalMinor)}
               </Text>
             </View>
             <View style={{ alignItems: 'flex-end', gap: 2 }}>
               <Label>{income ? 'RECEIVED' : 'PAID'}</Label>
               <Text
                 variant="figureLarge"
-                color={summary.isSettled ? colors.completed : colors.ink}
+                color={summary.isSettled || (income && summary.income.receivedMinor > 0) ? colors.completed : colors.ink}
               >
-                {formatMoney(summary.paidMinor)}
+                {formatMoney(income ? summary.income.receivedMinor : summary.paidMinor)}
               </Text>
             </View>
           </Row>
 
           <View style={{ gap: space.sm }}>
-            <FundingBar
-              pct={
-                summary.subcategoryCount > 0
-                  ? (summary.counts.paid / summary.subcategoryCount) * 100
-                  : 0
-              }
-              color={income ? colors.completed : category.color}
-              height={10}
-              surplus={summary.isSettled}
-            />
+            <SegmentBar segments={barSegments} height={10} />
             <Row justify="space-between">
               <Text variant="caption" tone="muted">
-                {summary.counts.paid}/{summary.subcategoryCount} {income ? 'received' : 'bills paid'}
+                {income
+                  ? `${summary.income.received}/${summary.income.lineCount} received`
+                  : `${summary.counts.paid}/${summary.subcategoryCount} bills paid`}
               </Text>
               <Text
                 variant="caption"
-                color={summary.outstandingMinor > 0 ? colors.pending : colors.completed}
+                color={outstanding > 0 ? colors.pending : colors.completed}
               >
-                {summary.outstandingMinor > 0
-                  ? `${formatMoney(summary.outstandingMinor, { compact: true })} ${income ? 'still to come' : 'left'}`
+                {outstanding > 0
+                  ? `${formatMoney(outstanding, { compact: true })} ${income ? 'still to come' : 'left'}`
                   : income
                     ? 'All received'
                     : 'All paid'}
               </Text>
+            </Row>
+            <Row gap={space.md} style={{ flexWrap: 'wrap' }}>
+              {barSegments
+                .filter((seg) => seg.value > 0)
+                .map((seg) => (
+                  <Row key={seg.key} gap={5} align="center">
+                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: seg.color }} />
+                    <Text variant="caption" tone="secondary">
+                      {seg.label} {formatMoney(seg.value, { compact: true })}
+                    </Text>
+                  </Row>
+                ))}
             </Row>
           </View>
 

@@ -437,10 +437,16 @@ export const transactionRepo = {
      */
     const stateRows = db.all<{ house_id: string; total: number }>(sql`
       SELECT house_id, SUM(actual_minor) AS total
-        FROM ${subcategoryStates}
-       WHERE period = ${period}
-         AND house_id IS NOT NULL
-         AND actual_minor IS NOT NULL
+        FROM ${subcategoryStates} st
+       WHERE st.period = ${period}
+         AND st.house_id IS NOT NULL
+         AND st.actual_minor IS NOT NULL
+         -- A month with ENTRIES is their sum (see billActual): counting the
+         -- month's typed figure as well would charge the house twice.
+         AND NOT EXISTS (
+           SELECT 1 FROM ${transactions} t
+            WHERE t.subcategory_id = st.subcategory_id AND t.period = st.period
+         )
        GROUP BY house_id
     `);
 
@@ -851,9 +857,12 @@ export const accountTransferRepo = {
     status: CategoryFundingStatus,
     matchedAmountMinor: number | null = null,
     amountMinor: number | null = null,
+    /** When it moved (default now) and from where — see `fromCardId` in schema.ts. */
+    options: { at?: Date; fromCardId?: string | null } = {},
   ): void {
-    const transferredAt = status === 'transferred' ? now() : null;
+    const transferredAt = status === 'transferred' ? (options.at ?? now()) : null;
     const moved = status === 'transferred';
+    const fromCardId = moved ? (options.fromCardId ?? null) : null;
     db.insert(accountTransfers)
       .values({
         id: createId(),
@@ -863,6 +872,7 @@ export const accountTransferRepo = {
         transferredAt,
         matchedAmountMinor: moved ? matchedAmountMinor : null,
         amountMinor: moved ? amountMinor : null,
+        fromCardId,
       })
       .onConflictDoUpdate({
         target: [accountTransfers.cardId, accountTransfers.period],
@@ -871,6 +881,7 @@ export const accountTransferRepo = {
           transferredAt,
           matchedAmountMinor: moved ? matchedAmountMinor : null,
           amountMinor: moved ? amountMinor : null,
+          fromCardId,
           updatedAt: now(),
         },
       })
@@ -944,7 +955,21 @@ export const balanceCheckpointRepo = {
       .values({ ...input, id: createId() })
       .onConflictDoNothing()
       .run() as unknown as { changes?: number };
-    return (result?.changes ?? 1) > 0;
+    const added = (result?.changes ?? 1) > 0;
+    // A row stored before amounts were kept learns its amount from the
+    // re-read message — without counting as new.
+    if (!added && input.fingerprint && input.amountMinor != null) {
+      balanceCheckpointRepo.fillAmount(input.fingerprint, input.amountMinor);
+    }
+    return added;
+  },
+
+  /** Give an existing checkpoint its alert's amount, if it has none. Never creates one. */
+  fillAmount(fingerprint: string, amountMinor: number): void {
+    db.update(balanceCheckpoints)
+      .set({ amountMinor })
+      .where(and(eq(balanceCheckpoints.fingerprint, fingerprint), isNull(balanceCheckpoints.amountMinor)))
+      .run();
   },
 };
 

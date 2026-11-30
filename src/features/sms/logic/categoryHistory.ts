@@ -238,8 +238,15 @@ export function historyVotes(
       score = (0.6 * merchant + 0.2 * amount + 0.1 * sameAccount + 0.1 * sameKind) * (0.6 + 0.4 * support);
       reasons.push('same merchant as before');
     } else if (probe.tokens.length === 0) {
-      // A payee-less message: only the shape of the money can speak.
-      score = Math.min(0.7, (0.55 * amount + 0.25 * sameAccount + 0.2 * sameKind) * support);
+      /*
+       * A payee-less message ("CEFTS Outward Transfer"): only the shape of the
+       * money can speak, and only an EXACT past amount says anything. The
+       * user's bare transfers went to nine different lines; 10,000 sitting
+       * "near" two 11,000s to Samadhi was offered as a likely Samadhi payment
+       * when it was rent for the Kelaniya house. 35,000 → Rent still holds.
+       */
+      const exact = amounts.some((past) => Math.abs(past - probe.amountMinor) <= Math.max(1, past * 0.005));
+      score = exact ? Math.min(0.7, (0.55 + 0.25 * sameAccount + 0.2 * sameKind) * support) : 0;
     } else {
       /*
        * The message names a merchant this line has never seen. The amount
@@ -253,7 +260,13 @@ export function historyVotes(
     if (score > 0.02) votes.push({ subcategoryId, score: Math.min(1, score), reasons });
   }
 
-  return votes.sort((a, b) => b.score - a.score);
+  votes.sort((a, b) => b.score - a.score);
+  /*
+   * Two lines that took the same bare amount before (10,000 to Eating out AND
+   * to Kelaniya home): the history cannot say which, so it says nothing.
+   */
+  if (probe.tokens.length === 0 && votes.length > 1 && votes[0].score - votes[1].score < 0.05) return [];
+  return votes;
 }
 
 /**

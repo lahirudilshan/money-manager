@@ -38,8 +38,18 @@
  * fixtures; both get the same answer.
  */
 
+import { EXTERNAL_SOURCE } from '~/db/schema';
 import { appliesToPeriod, billActual, periodKey, shiftPeriod } from '~/features/budget/logic/planning';
+import { isDeclaredTwin } from '~/features/budget/logic/foreignPlan';
 import type { Minor } from '~/shared/lib/money';
+import { chainOrder } from './balanceChain';
+
+/**
+ * The label of the correction "Always match the bank" books when the bank's
+ * balance differs from the records. Checks that VERIFY the records
+ * (`bankCheck`, `bankGapsFor`) look past it, or matching would hide every gap.
+ */
+export const UNRECORDED_PER_BANK = 'Unrecorded — per bank';
 
 export type MovementKind =
   | 'opening'
@@ -63,6 +73,10 @@ export interface Movement {
   date: Date | null;
   /** The budget line it came from, for bills, spends and credits. */
   subcategoryId?: string;
+  /** The logged payment behind it, when there is one — opens its detail. */
+  transactionId?: string;
+  /** The hand-recorded or bank-confirmed move this came from, so it can be undone. */
+  moveId?: string;
 }
 
 export interface LedgerAccount {
@@ -156,6 +170,8 @@ export interface LedgerTransfer {
   /** What a bank message confirmed, when the tick was automatic. */
   matchedAmountMinor: Minor | null;
   transferredAt: Date | null;
+  /** Where the money came from — a card id, 'external', or null (legacy: the salary account). */
+  fromCardId?: string | null;
 }
 
 /** What an account held at a moment — the bank's own figure. */
@@ -169,6 +185,8 @@ export interface LedgerCheckpoint {
   note?: string | null;
   /** 'foreign' = the figure is for the card's foreign-currency leg. */
   leg?: string | null;
+  /** The alert's own signed movement — orders same-moment alerts (`chainOrder`). */
+  amountMinor?: Minor | null;
 }
 
 /** A move the bank confirmed between two of the user's accounts. */
@@ -181,6 +199,11 @@ export interface LedgerMove {
   /** What left, in the sending account's currency, when known. */
   sentMinor: Minor | null;
   date: Date | null;
+  /** 'foreign' when an end is the second-currency leg — see accountMoves. */
+  fromLeg?: string | null;
+  toLeg?: string | null;
+  note?: string | null;
+  id?: string;
 }
 
 export interface LedgerIncome {
@@ -202,6 +225,12 @@ export interface LedgerInput {
   moves?: readonly LedgerMove[];
   /** Balances the bank reported (or the user typed), each true at a moment. */
   checkpoints?: readonly LedgerCheckpoint[];
+  /**
+   * Accounts (card ids, both legs) the user asked to ALWAYS match the bank:
+   * every SMS balance anchors them, the difference booked as "Unrecorded —
+   * per bank". For an account whose categories the user does not track.
+   */
+  alwaysMatchBank?: ReadonlySet<string>;
   incomes: readonly LedgerIncome[];
   /** Where moved money comes FROM — usually the salary account. */
   sourceCardId: string | null;
@@ -219,6 +248,16 @@ export interface AccountLedger {
   balanceMinor: Minor;
   /** Every movement, newest first. */
   movements: Movement[];
+  /**
+   * Set when no balance was ever typed and the account starts from the bank's
+   * own figure in one of its alerts (see buildLedgers). Null otherwise.
+   */
+  startedFromBank?: { at: Date; balanceMinor: Minor } | null;
+}
+
+/** The card a ledger id belongs to — the foreign leg's card too. */
+export function cardOfLeg(legId: string): string {
+  return legId.endsWith('::foreign') ? legId.slice(0, -'::foreign'.length) : legId;
 }
 
 /**
@@ -419,16 +458,23 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
      * the full amount from one account. Charging each part to its own line's
      * account would move money between accounts that never moved.
      */
+    /*
+     * An account moves on the day the money moved. `txn.period` is the BUDGET
+     * month the payment is for (a salary landing on 2 Nov can be October's —
+     * see `paymentMonth`), which is not the month the balance changed in.
+     */
+    const movedIn = txn.date ? calendarPeriod(txn.date) : txn.period;
     push({
       cardId,
-      period: txn.period,
+      period: movedIn,
       kind: arriving ? 'credit' : line.frequency === 'ongoing' ? 'spend' : 'bill',
       amountMinor: (income ? 1 : -1) * (exact ?? input.toAccount(txn.amountMinor, cardId)),
       label: txn.name,
       date: txn.date,
       subcategoryId: line.id,
+      transactionId: txn.id,
     });
-    pushCardPayment(line, txn.amountMinor, txn.period, txn.date);
+    pushCardPayment(line, txn.amountMinor, movedIn, txn.date);
   }
 
   /*
@@ -473,16 +519,19 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     if (typed == null && isSavingPlan(line)) continue;
     const amount = typed ?? state.paidAmountMinor ?? faceValue(line);
     const income = line.type === 'income';
+    // The day it was paid, when known — a late payment for October made on
+    // 2 Nov moved the account in November. Same rule as entries above.
+    const paidIn = state.eventAt ? calendarPeriod(state.eventAt) : state.period;
     push({
       cardId: line.cardId,
-      period: state.period,
+      period: paidIn,
       kind: income ? 'income' : 'bill',
       amountMinor: (income ? 1 : -1) * input.toAccount(amount, line.cardId),
       label: line.name,
       date: state.eventAt ?? state.updatedAt ?? null,
       subcategoryId: line.id,
     });
-    pushCardPayment(line, amount, state.period, state.eventAt ?? state.updatedAt ?? null);
+    pushCardPayment(line, amount, paidIn, state.eventAt ?? state.updatedAt ?? null);
   }
 
   /*
@@ -507,25 +556,34 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
   for (const move of input.moves ?? []) {
     movedThisMonth.add(move.period);
     confirmedInto.add(`${move.toCardId}|${move.period}|${move.amountMinor}`);
+    // Each end on its own currency leg: a USD→LKR conversion leaves the USD leg.
+    const toId = move.toLeg === 'foreign' ? foreignLegId(move.toCardId) : move.toCardId;
+    const fromId = move.fromCardId
+      ? move.fromLeg === 'foreign'
+        ? foreignLegId(move.fromCardId)
+        : move.fromCardId
+      : null;
     push({
-      cardId: move.toCardId,
+      cardId: toId,
       period: move.period,
       kind: 'transfer_in',
       amountMinor: move.amountMinor,
-      label: 'Money moved in',
+      label: move.note || 'Money moved in',
       date: move.date,
+      moveId: move.id,
     });
-    if (move.fromCardId) {
+    if (fromId && fromId !== toId) {
       const sent =
         move.sentMinor ??
-        input.toAccount(input.toHome(move.amountMinor, move.toCardId), move.fromCardId);
+        input.toAccount(input.toHome(move.amountMinor, move.toCardId), move.fromCardId!);
       push({
-        cardId: move.fromCardId,
+        cardId: fromId,
         period: move.period,
         kind: 'transfer_out',
         amountMinor: -sent,
-        label: 'Money moved out',
+        label: move.note || 'Money moved out',
         date: move.date,
+        moveId: move.id,
       });
     }
   }
@@ -534,7 +592,16 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
   for (const transfer of transfers) {
     if (transfer.status !== 'transferred') continue;
     movedThisMonth.add(transfer.period);
-    if (transfer.cardId === input.sourceCardId) continue; // money already there
+    /*
+     * Where it came from, as the user said when ticking. A tick from before
+     * the question existed (null) comes out of the salary account, as it
+     * always did; 'external' — an account not in Dayly — debits nothing here.
+     */
+    const source =
+      transfer.fromCardId === EXTERNAL_SOURCE
+        ? null
+        : (transfer.fromCardId ?? input.sourceCardId);
+    if (transfer.cardId === source) continue; // money already there
     /*
      * The bank's record wins over the plan. A tick is valued at the plan; when
      * a confirmed move IS that month's funding — the tick carries its amount
@@ -553,13 +620,14 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
       transfer.matchedAmountMinor ??
       input.toAccount(plannedForAccount(lines, transfer.cardId, transfer.period), transfer.cardId);
     /*
-     * A tick is a GUESS about money moving: the plan, from the assumed salary
-     * account, at the moment the user tapped. An account the bank reports on
-     * gets the fact instead — its credit alert carries the new balance — so
-     * the guess would only count the move a second time. On the user's phone
-     * the tick came three minutes AFTER the bank's alert and doubled 294,534.
+     * A tick is something the USER recorded, so it moves money on both sides,
+     * bank-reported or not. It used to be skipped on an account whose alerts
+     * carry a balance, because that balance was booked and the tick would
+     * double it; balances from SMS no longer move an account (2026-11-30), so
+     * skipping it left Savings credited and Salary never debited. A move the
+     * bank confirms still replaces the tick — see `matchedAmountMinor` above.
      */
-    if (!bankReported.has(transfer.cardId)) {
+    {
       push({
         cardId: transfer.cardId,
         period: transfer.period,
@@ -569,13 +637,13 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
         date: transfer.transferredAt,
       });
     }
-    if (input.sourceCardId && !bankReported.has(input.sourceCardId)) {
+    if (source) {
       const home = input.toHome(arrived, transfer.cardId);
       push({
-        cardId: input.sourceCardId,
+        cardId: source,
         period: transfer.period,
         kind: 'transfer_out',
-        amountMinor: -input.toAccount(home, input.sourceCardId),
+        amountMinor: -input.toAccount(home, source),
         label: 'Money moved out',
         date: transfer.transferredAt,
       });
@@ -590,16 +658,12 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
    * A salary that also exists as a board income line is counted there instead,
    * matching `selectTotalIncome`'s de-duplication.
    */
-  const boardIncomeKeys = new Set(
-    lines
-      .filter((l) => l.type === 'income')
-      .map((l) => `${l.name.trim().toLowerCase()}:${l.plannedMinor}`),
-  );
+  const boardIncomeLines = lines.filter((l) => l.type === 'income');
   for (const income of incomes) {
     if (!income.isActive || !income.cardId) continue;
     // Inferred arrival, never for an account the bank reports on — see ticks.
     if (bankReported.has(income.cardId)) continue;
-    if (boardIncomeKeys.has(`${income.name.trim().toLowerCase()}:${income.amountMinor}`)) continue;
+    if (boardIncomeLines.some((line) => isDeclaredTwin(line, income))) continue;
     const account = accountById.get(income.cardId);
     if (!account) continue;
     for (const period of periodsBetween(account.startPeriod, currentPeriod)) {
@@ -631,12 +695,69 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     if (list) list.push(m);
     else byCard.set(m.cardId, [m]);
   }
+  /*
+   * Only balances the USER set anchor an account (2026-11-30).
+   *
+   * An SMS's "Avl Bal" used to be booked as a "(per bank)" adjustment, so the
+   * figure followed the bank and quietly absorbed anything not recorded — the
+   * books could never show they were incomplete. The user enters every
+   * transaction and sets each opening balance; the balance is that plus what
+   * was recorded, and must tally on its own. SMS balances are still stored
+   * (and still mark an account as bank-reported, above) — they just never
+   * move the figure.
+   */
   const checkpointsByCard = new Map<string, LedgerCheckpoint[]>();
   for (const cp of checkpoints) {
+    if (cp.source !== 'manual') continue;
     if (!accountById.has(cp.cardId)) continue;
     const list = checkpointsByCard.get(cp.cardId);
     if (list) list.push(cp);
     else checkpointsByCard.set(cp.cardId, [cp]);
+  }
+
+  /*
+   * Where an account STARTS, when the user never said.
+   *
+   * Counting from zero put real accounts a million out — a fixed offset no
+   * message explains, which buried every real gap under it. The bank stated
+   * the balance in its alerts, so the account starts from the first alert
+   * after the user began recording it: everything before is inside that
+   * figure, everything after is added from records. Only the START comes from
+   * the bank — later alerts still never move the balance, so anything missing
+   * after it shows as a difference, never absorbed. Typing a balance replaces it.
+   */
+  const smsByCard = new Map<string, LedgerCheckpoint[]>();
+  for (const cp of checkpoints) {
+    if (cp.source === 'manual' || !accountById.has(cp.cardId)) continue;
+    const list = smsByCard.get(cp.cardId);
+    if (list) list.push(cp);
+    else smsByCard.set(cp.cardId, [cp]);
+  }
+  const startedFromBank = new Map<string, { at: Date; balanceMinor: Minor }>();
+  for (const account of accounts) {
+    const alerts = (smsByCard.get(account.id) ?? [])
+      .slice()
+      .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+    if (alerts.length === 0) continue;
+    if (input.alwaysMatchBank?.has(cardOfLeg(account.id))) {
+      // Every alert anchors; what the records miss is booked, labelled.
+      const list = checkpointsByCard.get(account.id) ?? [];
+      for (const cp of alerts) list.push({ ...cp, source: 'manual', note: UNRECORDED_PER_BANK });
+      checkpointsByCard.set(account.id, list);
+      continue;
+    }
+    if (checkpointsByCard.has(account.id) || account.openingBalanceMinor !== 0) continue;
+    const firstRecorded = Math.min(...(byCard.get(account.id) ?? []).map(timeOf).filter((t) => t > 0), Infinity);
+    const start = alerts.find((cp) => new Date(cp.at).getTime() >= firstRecorded) ?? alerts[0]!;
+    startedFromBank.set(account.id, { at: new Date(start.at), balanceMinor: start.balanceMinor });
+    checkpointsByCard.set(account.id, [
+      {
+        ...start,
+        source: 'manual',
+        // Short: the statement's day header already says when.
+        note: "Starting balance (bank's)",
+      },
+    ]);
   }
 
   // ── Fold into per-account ledgers ─────────────────────────────────────────
@@ -646,17 +767,57 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     const anchors = (checkpointsByCard.get(account.id) ?? [])
       .slice()
       .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
-    const ledger: AccountLedger = { cardId: account.id, balanceMinor: account.openingBalanceMinor, movements: [] };
+    const ledger: AccountLedger = {
+      cardId: account.id,
+      balanceMinor: account.openingBalanceMinor,
+      movements: [],
+      startedFromBank: startedFromBank.get(account.id) ?? null,
+    };
 
+    /*
+     * Alerts that share a moment are read together. NDB sends a CEFTS transfer
+     * and its 25-rupee fee in the same minute, each with its own balance, and
+     * DFCC prints no time at all, so two same-day alerts both sit at 23:59:59.
+     * Checked one by one, everything in that minute was already inside the
+     * first alert's figure, and the account history gained a "+25 per bank"
+     * and a "−25 per bank" that cancel out. Together, the moment is checked
+     * once, against the balance the bank ended it on.
+     */
     let i = 0;
-    for (const anchor of anchors) {
-      const at = new Date(anchor.at).getTime();
+    let prevAnchor: Minor | null = null;
+    for (let a = 0; a < anchors.length; ) {
+      const at = new Date(anchors[a].at).getTime();
+      const group = [anchors[a]];
+      for (a += 1; a < anchors.length && new Date(anchors[a].at).getTime() === at; a += 1) group.push(anchors[a]);
       // Everything up to and including the anchor's moment is inside its figure.
+      let debits = 0;
+      let credits = 0;
       while (i < own.length && timeOf(own[i]) <= at) {
         ledger.movements.push(own[i]);
         ledger.balanceMinor += own[i].amountMinor;
+        if (own[i].amountMinor < 0) debits += 1;
+        else if (own[i].amountMinor > 0) credits += 1;
         i += 1;
       }
+      // The bank's figure after the whole moment. First by arithmetic: the
+      // alerts chain (each one's balance − amount is the one before's
+      // balance), and the chain's end is where the bank finished — whatever
+      // order the SMS arrived in. Without amounts: after debits the lowest of
+      // its alerts, after credits the highest, otherwise the last to arrive.
+      // A payment the user dismissed (the fee) still leaves a gap to adjust.
+      const chained: LedgerCheckpoint[] | null = group.length > 1 ? chainOrder(group, prevAnchor) : null;
+      const byBalance = [...group].sort((x, y) => x.balanceMinor - y.balanceMinor);
+      const anchor: LedgerCheckpoint =
+        group.length === 1
+          ? group[0]
+          : chained
+            ? chained[chained.length - 1]!
+            : debits > 0 && credits === 0
+            ? byBalance[0]
+            : credits > 0 && debits === 0
+              ? byBalance[byBalance.length - 1]
+              : group[group.length - 1];
+      prevAnchor = anchor.balanceMinor;
       const gap = anchor.balanceMinor - ledger.balanceMinor;
       if (gap !== 0) {
         const period = periodKey(new Date(anchor.at));
@@ -667,7 +828,7 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
           amountMinor: gap,
           label:
             anchor.source === 'manual'
-              ? 'Set to your balance'
+              ? anchor.note || 'Set to your balance'
               : anchor.note
                 ? `${anchor.note} (per bank)`
                 : 'Matched to bank balance',
@@ -794,4 +955,10 @@ export function toLedgerLines(
     cardId: s.cardId ?? categoryCard.get(s.categoryId) ?? null,
     paysCardId: s.paysCardId ?? null,
   }));
+}
+
+/** "YYYY-MM" of the local day a movement happened. */
+function calendarPeriod(date: Date | string | number): string {
+  const d = new Date(date);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }

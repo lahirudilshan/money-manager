@@ -265,3 +265,73 @@ describe('bank-confirmed moves between own accounts', () => {
     expect(ledgers.get('pay')!.balanceMinor).toBe(650);
   });
 });
+
+describe('money moved: from the account the user named', () => {
+  const accounts = ['salary', 'online', 'savings'].map((id) => ({
+    id,
+    openingBalanceMinor: 100_000,
+    startPeriod: '2026-10',
+    currency: 'LKR',
+    foreignCurrency: null,
+  }));
+  const tick = (fromCardId: string | null | undefined) => ({
+    cardId: 'online',
+    period: '2026-10',
+    status: 'transferred',
+    amountMinor: 45_200,
+    matchedAmountMinor: null,
+    transferredAt: new Date('2026-10-02T10:00:00'),
+    fromCardId,
+  });
+  const balances = (fromCardId: string | null | undefined) => {
+    const ledgers = buildLedgers(input({ accounts: accounts as never, transfers: [tick(fromCardId)], sourceCardId: 'salary' }));
+    return Object.fromEntries([...ledgers].map(([id, l]) => [id, l.balanceMinor]));
+  };
+
+  it('takes it out of the chosen account', () => {
+    expect(balances('savings')).toEqual({ salary: 100_000, online: 145_200, savings: 54_800 });
+  });
+
+  it('takes it out of nothing when it came from an account not in Dayly', () => {
+    expect(balances('external')).toEqual({ salary: 100_000, online: 145_200, savings: 100_000 });
+  });
+
+  it('keeps the old behaviour for a tick from before the question: the salary account', () => {
+    expect(balances(null)).toEqual({ salary: 54_800, online: 145_200, savings: 100_000 });
+  });
+});
+
+describe('moving money by hand', () => {
+  const accounts = [
+    { id: 'salary', openingBalanceMinor: 0, startPeriod: '2026-11', currency: 'LKR', foreignCurrency: 'USD' },
+    { id: 'online', openingBalanceMinor: 2_000_00, startPeriod: '2026-11', currency: 'LKR', foreignCurrency: null },
+  ];
+  const ledgersWith = (moves: LedgerInput['moves']) =>
+    buildLedgers(input({ accounts: accounts as never, moves, currentPeriod: '2026-11' }));
+
+  it('a USD→LKR conversion at a special rate moves each leg by what it really did', () => {
+    const ledgers = ledgersWith([
+      // USD 2,500 left the USD leg; LKR 837,500 (335/USD) arrived on the rupee leg.
+      { id: 'm1', fromCardId: 'salary', fromLeg: 'foreign', toCardId: 'salary', toLeg: null, period: '2026-11', amountMinor: 837_500_00, sentMinor: 2_500_00, date: new Date('2026-11-27T10:00:00') },
+    ]);
+    expect(ledgers.get('salary')!.balanceMinor).toBe(837_500_00);
+    expect(ledgers.get('salary::foreign')!.balanceMinor).toBe(-2_500_00);
+  });
+
+  it('a top-up takes from one account and lands in the other, with its note', () => {
+    const ledgers = ledgersWith([
+      { id: 'm2', fromCardId: 'salary', toCardId: 'online', period: '2026-11', amountMinor: 33_000_00, sentMinor: 33_000_00, date: new Date('2026-11-30T09:00:00'), note: 'Top-up for rent' },
+    ]);
+    expect(ledgers.get('online')!.balanceMinor).toBe(35_000_00);
+    expect(ledgers.get('salary')!.balanceMinor).toBe(-33_000_00);
+    expect(ledgers.get('online')!.movements[0]).toMatchObject({ label: 'Top-up for rent', moveId: 'm2' });
+  });
+
+  it('money from outside Dayly changes only the receiving account', () => {
+    const ledgers = ledgersWith([
+      { id: 'm3', fromCardId: null, toCardId: 'online', period: '2026-11', amountMinor: 10_000_00, sentMinor: null, date: new Date('2026-11-30T09:00:00') },
+    ]);
+    expect(ledgers.get('online')!.balanceMinor).toBe(12_000_00);
+    expect(ledgers.get('salary')!.balanceMinor).toBe(0);
+  });
+});
