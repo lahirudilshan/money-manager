@@ -276,6 +276,8 @@ const DDL = [
     image_uri TEXT,
     vehicle_id TEXT,
     fuel_skipped INTEGER,
+    -- 'late' | 'early' while the user has not confirmed the month — see schema.ts.
+    month_check TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
@@ -1610,6 +1612,8 @@ function ensureAdditiveColumns(): void {
     // A fuel payment's vehicle, and "not a fill-up" — see `transactions`.
     ensureColumn('transactions', 'vehicle_id', 'vehicle_id TEXT');
     ensureColumn('transactions', 'fuel_skipped', 'fuel_skipped INTEGER');
+    // An early/late payment's month, awaiting the user — see `transactions`.
+    ensureColumn('transactions', 'month_check', 'month_check TEXT');
     expoDb.execSync(
       `CREATE INDEX IF NOT EXISTS transactions_house_idx ON transactions(house_id, period)`,
     );

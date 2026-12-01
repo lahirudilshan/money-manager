@@ -2,158 +2,30 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { buildSchedule, type InterestMethod } from '~/features/loans/logic/amortization';
-import { formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
-import { BANKS, bankById } from '~/shared/data/banks';
-import type { NewLoan } from '~/db/schema';
+import { formatMoney, parseAmount } from '~/shared/lib/money';
+import { BANKS } from '~/shared/data/banks';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { Field, PillSelect } from '~/shared/components/forms';
 import { Divider, Label, Row, Surface, Text } from '~/shared/components/ui';
+import { DayPicker } from '~/features/budget/components/DayPicker';
 
-export const LOAN_KINDS = [
-  { key: 'personal', label: 'Personal', icon: 'person-outline' as const },
-  { key: 'lease', label: 'Lease', icon: 'car-outline' as const },
-  { key: 'mortgage', label: 'Mortgage', icon: 'home-outline' as const },
-  { key: 'other', label: 'Other', icon: 'ellipsis-horizontal' as const },
-];
-
-export type LoanKind = 'personal' | 'lease' | 'mortgage' | 'other';
-
-/** Everything the form collects, ready to hand to `addLoan`. */
-export interface LoanDraft {
-  name: string;
-  kind: LoanKind;
-  bankId: string | null;
-  amount: string;
-  rate: string;
-  /**
-   * How the lender charges the rate — see `InterestMethod`.
-   *
-   * Defaults to `flat` for every loan type (see `emptyLoanDraft`), and the loan
-   * type never changes it: only the user does, through the toggle.
-   */
-  interestMethod: InterestMethod;
-  years: string;
-  /** How many installments have already been paid (0 = brand new loan). */
-  paidInstallments: string;
-}
-
-export const emptyLoanDraft: LoanDraft = {
-  name: '',
-  kind: 'personal',
-  bankId: null,
-  amount: '',
-  rate: '',
-  /*
-   * Flat by default, for every loan type.
-   *
-   * This is a deliberate bias toward the more expensive reading: a flat loan
-   * entered as reducing understates what leaves the account each month, and the
-   * user only finds out when the money is short. The reverse error is visible
-   * immediately and harmlessly — the plan simply looks a little pessimistic
-   * until they flip the toggle.
-   */
-  interestMethod: 'flat',
-  years: '5',
-  paidInstallments: '0',
-};
-
-/**
- * A loan's suggested name from its lender and kind — "HNB Lease", "BOC
- * Personal loan". Saves typing the obvious thing, while staying editable.
- */
-export function suggestLoanName(bankId: string | null, kind: LoanKind): string {
-  const brand = bankById(bankId);
-  if (!brand) return '';
-  const kindLabel =
-    kind === 'personal'
-      ? 'Personal loan'
-      : kind === 'lease'
-        ? 'Lease'
-        : kind === 'mortgage'
-          ? 'Mortgage'
-          : 'Loan';
-  return `${brand.shortName} ${kindLabel}`;
-}
-
-/** True once the draft has everything `addLoan` needs. */
-export function isLoanDraftValid(draft: LoanDraft): boolean {
-  const principal = parseAmount(draft.amount);
-  const rate = Number.parseFloat(draft.rate);
-  const years = Number.parseFloat(draft.years);
-  return Boolean(
-    draft.name.trim() &&
-      principal &&
-      principal > 0 &&
-      Number.isFinite(rate) &&
-      Number.isFinite(years) &&
-      years > 0,
-  );
-}
-
-/**
- * Rebuild the form state from a saved loan, so it can be edited rather than
- * deleted and re-entered.
- *
- * The amount is grouped on the way in for the same reason the subcategory
- * editor does it: a stored figure that only gains its separators after the
- * first keystroke looks like a different control than the one you typed into.
- *
- * `paidInstallments` comes from the stored column rather than being re-derived
- * from the start date — the loan may have been created before that column
- * existed, and 0 is the honest answer there.
- */
-export function loanDraftFrom(loan: {
-  name: string;
-  kind: string;
-  bankId: string | null;
-  principalMinor: number;
-  annualRatePct: number;
-  termMonths: number;
-  paidInstallments: number;
-  interestMethod?: InterestMethod;
-}): LoanDraft {
-  return {
-    name: loan.name,
-    kind: (loan.kind as LoanKind) ?? 'personal',
-    bankId: loan.bankId,
-    amount: formatAmountInput(String(loan.principalMinor / 100)),
-    rate: String(loan.annualRatePct),
-    interestMethod: loan.interestMethod ?? 'emi',
-    // Kept as years, which is what the form's presets and field speak in. A
-    // term that is not a whole number of years still round-trips, because
-    // `loanDraftToInput` multiplies back by 12 and rounds.
-    years: String(loan.termMonths / 12),
-    paidInstallments: String(loan.paidInstallments),
-  };
-}
-
-/** Convert a validated draft into the shape `addLoan` expects. */
-export function loanDraftToInput(draft: LoanDraft, fallbackColor: string): Omit<NewLoan, 'id'> {
-  const termMonths = Math.round(Number.parseFloat(draft.years) * 12);
-  // Clamp paid count to [0, term]; a blank field means a brand-new loan.
-  const paid = Math.max(0, Math.min(termMonths, Math.round(Number.parseFloat(draft.paidInstallments) || 0)));
-  return {
-    name: draft.name.trim(),
-    kind: draft.kind,
-    bankId: draft.bankId,
-    principalMinor: parseAmount(draft.amount) ?? 0,
-    annualRatePct: Number.parseFloat(draft.rate),
-    interestMethod: draft.interestMethod,
-    termMonths,
-    // Back-date the start so "paid installments" months have already elapsed —
-    // this keeps the schedule's paid/remaining split correct without a separate
-    // per-installment ledger.
-    startDate: (() => {
-      const start = new Date();
-      start.setMonth(start.getMonth() - paid);
-      return start;
-    })(),
-    paidInstallments: paid,
-    color: fallbackColor,
-    isActive: true,
-  };
-}
+export {
+  LOAN_KINDS,
+  emptyLoanDraft,
+  isLoanDraftValid,
+  loanDraftFrom,
+  loanDraftToInput,
+  suggestLoanName,
+  type LoanDraft,
+  type LoanKind,
+} from '~/features/loans/logic/loanDraft';
+import {
+  LOAN_KINDS,
+  suggestLoanName,
+  type LoanDraft,
+  type LoanKind,
+} from '~/features/loans/logic/loanDraft';
 
 /** Common loan terms in Sri Lanka, so the usual case is one tap, not typing. */
 const TERM_PRESETS = [1, 3, 5, 7, 10];
@@ -339,10 +211,20 @@ export function LoanForm({
         </View>
       </FormSection>
 
-      {/* 3 — progress so far, so the schedule reflects reality instead of
-          assuming every loan starts today. */}
+      {/* 3 — the day it leaves the account, so the board reminds on the right
+          day. A day past a short month's end means that month's last day. */}
       <FormSection
         n={3}
+        title="When is it paid each month?"
+        hint="The day the installment is taken. Pick 30 or 31 for month-end — shorter months use their last day."
+      >
+        <DayPicker value={draft.payDay} onChange={(payDay) => update({ payDay })} label="PAY DAY" />
+      </FormSection>
+
+      {/* 4 — progress so far, so the schedule reflects reality instead of
+          assuming every loan starts today. */}
+      <FormSection
+        n={4}
         title="How far along are you?"
         hint="Leave this at 0 if the loan is brand new."
       >

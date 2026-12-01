@@ -497,6 +497,7 @@ export function ListRow({
   titleColor,
   strikethrough = false,
   accessibilityLabel,
+  onLongPress,
 }: {
   leading?: React.ReactNode;
   title: React.ReactNode;
@@ -507,6 +508,8 @@ export function ListRow({
   titleColor?: string;
   strikethrough?: boolean;
   accessibilityLabel?: string;
+  /** Hold — used to enter a list's arrange mode. */
+  onLongPress?: () => void;
 }) {
   const { colors, space } = useTheme();
 
@@ -557,6 +560,7 @@ export function ListRow({
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}

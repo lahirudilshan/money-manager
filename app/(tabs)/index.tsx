@@ -13,6 +13,7 @@ import { SmsDraftCard } from '~/features/sms/components/SmsDraftCard';
 import { UnknownAccountSheet } from '~/features/sms/components/UnknownAccountSheet';
 import { suggestedRepayment } from '~/features/buddyloans/logic/fromDraft';
 import { UpgradeSheet } from '~/features/onboarding/components/UpgradeSheet';
+import { ArrangeList, ArrangeToggle } from '~/shared/components/ArrangeList';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import {
   Divider,
@@ -46,6 +47,7 @@ import {
   selectLoanViews,
   selectRatios,
   selectReminders,
+  selectSourceCardId,
   selectBuddyReminders,
   selectTrackerReminders,
   type BuddyReminderView,
@@ -97,6 +99,16 @@ export default function DashboardScreen() {
   const ratios = useMemo(() => selectRatios(state), [state]);
   const income = useMemo(() => selectTotalIncome(state), [state]);
   const accounts = useMemo(() => selectAccountTransfers(state), [state]);
+  /*
+   * Nothing to move when every planned account IS the one the pay lands in —
+   * a one-account user was told "LKR 49,500 · click to move" with nowhere to
+   * move it to.
+   */
+  const nothingToMove = useMemo(() => {
+    const source = selectSourceCardId(state);
+    const planned = accounts.filter((a) => !a.empty);
+    return source != null && planned.length > 0 && planned.every((a) => a.card.id === source);
+  }, [accounts, state]);
   /*
    * What each account is SHORT of what is still due from it this month — the
    * overspent account with rent due today. "Moved" alone said all was well.
@@ -545,34 +557,35 @@ export default function DashboardScreen() {
               already switched on. */}
           <Row justify="space-between" align="center">
             <Label>YOUR TOOLS</Label>
-            {/* Arranging is entered by holding an icon; Done is the only way
+            {/* Arranging is entered by holding a tool; Done is the only way
                 out, like the iPhone home screen. Each drop is already saved. */}
-            {arrangingTools && miniApps.length >= GRID_FROM ? (
-              <Pressable
-                onPress={() => setArrangingTools(false)}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel="Done arranging"
-              >
-                <Text variant="small" color={colors.accent} style={{ fontWeight: '700' }}>
-                  Done
-                </Text>
-              </Pressable>
-            ) : null}
+            <ArrangeToggle
+              arranging={arrangingTools}
+              count={miniApps.length}
+              onDone={() => setArrangingTools(false)}
+            />
           </Row>
           {/* One or two add-ons: the original rows with their descriptions —
               there is room, and the description says what each one is for.
               Three or more: a compact icon grid, since a row each with its
               description pushed the board below the fold. */}
-          {miniApps.length < GRID_FROM ? (
+          {miniApps.length < GRID_FROM && arrangingTools ? (
+            <ArrangeList
+              items={miniApps}
+              onReorder={state.setMiniAppsOrder}
+              row={(app) => ({ leading: <Glyph icon={app.icon} color={app.color} size={36} />, title: app.name })}
+            />
+          ) : miniApps.length < GRID_FROM ? (
             <Surface padded={false}>
               {miniApps.map((app, index) => (
                 <View key={app.id}>
                   {index > 0 ? <Divider style={{ marginHorizontal: space.lg }} /> : null}
                   <Pressable
                     onPress={() => router.push(app.route as never)}
+                    onLongPress={miniApps.length > 1 ? () => setArrangingTools(true) : undefined}
                     accessibilityRole="button"
                     accessibilityLabel={`Open ${app.name}`}
+                    accessibilityHint={miniApps.length > 1 ? 'Hold to rearrange' : undefined}
                     style={({ pressed }) => ({
                       flexDirection: 'row',
                       alignItems: 'center',
@@ -595,7 +608,7 @@ export default function DashboardScreen() {
               ))}
             </Surface>
           ) : (
-            <Surface padded={false} style={{ paddingVertical: space.xs, paddingHorizontal: space.sm }}>
+            <Surface padded={false} style={{ paddingVertical: space.xs, paddingHorizontal: space.xs }}>
               <AddOnGrid
                 apps={miniApps}
                 editing={arrangingTools}
@@ -1004,7 +1017,7 @@ export default function DashboardScreen() {
         say what ticking it MEANS, and this one writes through to every category
         the account funds.
       */}
-      {accounts.length > 0 ? (
+      {accounts.length > 0 && !nothingToMove ? (
         <View style={{ gap: space.sm }}>
           <Row justify="space-between" align="center">
             <Label>MONEY TO MOVE</Label>

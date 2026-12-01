@@ -14,7 +14,7 @@ import { toSpec } from '../services/reminderSync';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
-export const REMINDERS_COLOR = miniAppById('reminders')?.color ?? '#EA580C';
+export const REMINDERS_COLOR = miniAppById('reminders')?.color ?? '#2563EB';
 
 export interface ReminderItem {
   row: Reminder;

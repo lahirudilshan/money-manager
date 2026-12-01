@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractBalance, parseSms } from '~/features/sms/logic/smsParser';
+import { extractBalance, parseSms, readBalanceAlert } from '~/features/sms/logic/smsParser';
 import { accountFragmentOf, matchAccountLeg } from '~/features/sms/logic/accountMasks';
 import { alertMoment, checkpointFromSms } from '../balanceCheckpoints';
 import { buildLedgers, type LedgerInput } from '../accountLedger';
@@ -180,6 +180,21 @@ describe('the ledger anchored to the bank', () => {
     );
   });
 
+  it('matched: "use bank\'s balance" at the alert\'s moment clears the gap', () => {
+    const sms = [
+      { cardId: 'bills', balanceMinor: 10_000, at: new Date(2026, 9, 10), source: 'sms' as const },
+      { cardId: 'bills', balanceMinor: 9_000, at: new Date(2026, 9, 20), source: 'sms' as const },
+    ];
+    const ledgerWith = (checkpoints: typeof sms | (typeof sms[number] | { cardId: string; balanceMinor: number; at: Date; source: 'manual'; note: string })[]) =>
+      buildLedgers(base({ alwaysMatchBank: new Set(['bills']), checkpoints: checkpoints as never })).get('bills')!;
+    const before = bankCheck(ledgerWith(sms), sms)!;
+    expect(before.gapMinor).toBe(-1_000);
+    const after = [...sms, { cardId: 'bills', balanceMinor: 9_000, at: new Date(2026, 9, 20), source: 'manual' as const, note: 'Unrecorded — matched to bank' }];
+    const ledger = ledgerWith(after);
+    expect(bankCheck(ledger, after)!.gapMinor).toBe(0);
+    expect(ledger.balanceMinor).toBe(9_000);
+  });
+
   it('matched: payments with no balance alert move the figure between anchors, and gaps are still flagged', () => {
     const lines = [{ id: 'g', name: 'Groceries', type: 'expense' as const, frequency: 'ongoing' as const, plannedMinor: 0, planTargetMinor: null, onceInPeriod: null, createdAt: new Date('2026-09-01'), cardId: 'bills' }];
     const checkpoints = [
@@ -232,5 +247,23 @@ describe('the ledger anchored to the bank', () => {
     );
     // 1,000 typed in October, then November's salary lands and 300 moves out.
     expect(ledgers.get('pay')!.balanceMinor).toBe(1_000 + 75_000_000 - 300);
+  });
+});
+
+describe('readBalanceAlert — balance from a message Smart Detect missed', () => {
+  it('reads a balance-only report', () => {
+    const r = readBalanceAlert('Your available balance in A/C XXXXXXXX6796 is LKR 12,345.67 as at 01 Nov 2026 10:15');
+    expect(r?.balance?.amountMinor).toBe(1_234_567);
+    expect(checkpointFromSms(r!, CARDS, 'LKR')?.cardId).toBe('online');
+  });
+  it('dates an undated message from its arrival', () => {
+    const r = readBalanceAlert('Txn on A/C XXXXXXXX6796 Avl Bal 500.00', new Date(2026, 10, 3, 9, 30));
+    expect(r?.date).toBe('2026-11-03');
+    expect(r?.time).toBe('09:30');
+    expect(readBalanceAlert('Txn on A/C XXXXXXXX6796 Avl Bal 500.00')).toBeNull();
+  });
+  it('needs an account and a balance', () => {
+    expect(readBalanceAlert('Avl Bal 500.00 on 01 Nov 2026')).toBeNull();
+    expect(readBalanceAlert('A/C XXXXXXXX6796 updated on 01 Nov 2026')).toBeNull();
   });
 });

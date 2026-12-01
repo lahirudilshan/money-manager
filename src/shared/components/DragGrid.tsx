@@ -14,11 +14,14 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 
+import { moveSlot, orderFromSlots } from '~/shared/lib/reorder';
+
 const SPRING = { damping: 18, stiffness: 220, mass: 0.6 };
 
 /**
- * An iPhone-style icon grid you hold to rearrange — "Your tools" on Home and
- * the category picker both use it.
+ * THE drag-to-reorder for the whole app. An iPhone-style grid you hold to
+ * rearrange — "Your tools" on Home and the category picker — and, at
+ * `columns={1}`, every reorderable list (through `ArrangeList`).
  *
  * Hold a cell to start arranging: the cells wiggle and the held one follows
  * the finger, the others sliding out of its way. Each drop is reported through
@@ -40,6 +43,7 @@ export function DragGrid<T extends { id: string }>({
   onReorder,
   renderCell,
   accessibilityLabel,
+  wiggle = true,
 }: {
   items: readonly T[];
   columns: number;
@@ -51,6 +55,8 @@ export function DragGrid<T extends { id: string }>({
   onReorder: (orderedIds: string[]) => void;
   renderCell: (item: T) => React.ReactNode;
   accessibilityLabel: (item: T) => string;
+  /** The arranging wiggle. Off for full-width rows, where it reads as a wobble. */
+  wiggle?: boolean;
 }) {
   const [width, setWidth] = useState(0);
   const cellWidth = useSharedValue(0);
@@ -105,6 +111,7 @@ export function DragGrid<T extends { id: string }>({
               columns={columns}
               cellHeight={cellHeight}
               editing={editing}
+              wiggle={wiggle}
               slots={slots}
               cellWidth={cellWidth}
               onTap={() => {
@@ -131,6 +138,7 @@ function Cell({
   editing,
   slots,
   cellWidth,
+  wiggle: wiggles,
   onTap,
   onStart,
   onCommit,
@@ -145,6 +153,7 @@ function Cell({
   editing: boolean;
   slots: SharedValue<Record<string, number>>;
   cellWidth: SharedValue<number>;
+  wiggle: boolean;
   onTap: () => void;
   onStart: () => void;
   onCommit: (ordered: string[]) => void;
@@ -178,7 +187,7 @@ function Cell({
 
   /* The arranging wiggle, offset per cell so they don't rock in unison. */
   useEffect(() => {
-    if (editing) {
+    if (editing && wiggles) {
       const phase = initialSlot % 2 === 0 ? 1 : -1;
       wiggle.value = withRepeat(
         withSequence(
@@ -192,7 +201,7 @@ function Cell({
       cancelAnimation(wiggle);
       wiggle.value = withTiming(0, { duration: 90 });
     }
-  }, [editing, wiggle, initialSlot]);
+  }, [editing, wiggles, wiggle, initialSlot]);
 
   const pan = Gesture.Pan()
     .enabled(count > 1)
@@ -221,15 +230,7 @@ function Cell({
       if (from === undefined || target === from) return;
 
       // Shift everything between the old and new slot by one, like iOS.
-      const next: Record<string, number> = {};
-      for (const key of Object.keys(current)) {
-        const p = current[key];
-        if (key === id) next[key] = target;
-        else if (from < target && p > from && p <= target) next[key] = p - 1;
-        else if (from > target && p >= target && p < from) next[key] = p + 1;
-        else next[key] = p;
-      }
-      slots.value = next;
+      slots.value = moveSlot(current, id, target);
     })
     .onFinalize(() => {
       if (!active.value) return;
@@ -238,10 +239,7 @@ function Cell({
       x.value = withSpring((slot % columns) * cellWidth.value, SPRING);
       y.value = withSpring(Math.floor(slot / columns) * cellHeight, SPRING);
 
-      const current = slots.value;
-      const ordered: string[] = [];
-      for (const key of Object.keys(current)) ordered[current[key]] = key;
-      runOnJS(onCommit)(ordered.filter(Boolean));
+      runOnJS(onCommit)(orderFromSlots(slots.value));
     });
 
   const tap = Gesture.Tap().onEnd((_event, success) => {

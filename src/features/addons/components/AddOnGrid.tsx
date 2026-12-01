@@ -2,24 +2,25 @@ import React from 'react';
 import { View } from 'react-native';
 import { DragGrid } from '~/shared/components/DragGrid';
 import { Glyph, Text } from '~/shared/components/ui';
+import { useTheme } from '~/shared/theme/ThemeProvider';
 import type { MiniApp } from '~/shared/lib/miniApps';
 
 /*
- * Three across, not four: the home screen only switches to the grid at three
- * add-ons, and wider cells let names like "Periods & best days" breathe.
+ * Four across, like the home screen's quick-action row above it, so the
+ * section stays compact and the board stays near the fold.
  */
-const COLUMNS = 3;
+const COLUMNS = 4;
+const ICON = 44;
 /*
- * One row's stride: 10 top + 52 icon + 8 gap + two 15pt name lines + 8 bottom.
- * Sized for TWO name lines so "Periods & best days" never touches the row
- * below; a one-line name just gets more air underneath.
+ * One row's stride: sm 8 top + 44 icon + xs+2 6 gap + two 14pt name lines + sm 8 bottom.
+ * Sized for TWO name lines so "Periods & best days" never touches the row below.
  */
-const CELL_HEIGHT = 108;
+const CELL_HEIGHT = 94;
 
 /**
  * The home screen's enabled add-ons as an iPhone-style icon grid.
  *
- * Three to a row, icon over a short name — a row per add-on with its whole
+ * Four to a row, icon over a short name — a row per add-on with its whole
  * description pushed the board below the fold once a few were switched on.
  * Hold to arrange; see `DragGrid`.
  */
@@ -36,6 +37,7 @@ export function AddOnGrid({
   onOpen: (app: MiniApp) => void;
   onReorder: (orderedIds: string[]) => void;
 }) {
+  const { space } = useTheme();
   return (
     <DragGrid
       items={apps}
@@ -47,9 +49,9 @@ export function AddOnGrid({
       onReorder={onReorder}
       accessibilityLabel={(app) => `Open ${app.name}`}
       renderCell={(app) => (
-        <View style={{ alignItems: 'center', paddingTop: 10, gap: 8, paddingHorizontal: 6 }}>
-          <Glyph icon={app.icon} color={app.color} size={52} />
-          <Text variant="caption" numberOfLines={2} style={{ textAlign: 'center', fontWeight: '600', lineHeight: 15 }}>
+        <View style={{ alignItems: 'center', paddingTop: space.sm, gap: space.xs + 2, paddingHorizontal: space.xs }}>
+          <Glyph icon={app.icon} color={app.color} size={ICON} />
+          <Text variant="caption" numberOfLines={2} style={{ textAlign: 'center', fontWeight: '600', lineHeight: 14, fontSize: 11 }}>
             {app.name}
           </Text>
         </View>

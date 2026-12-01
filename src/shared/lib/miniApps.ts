@@ -40,10 +40,11 @@ export const MINI_APPS: MiniApp[] = [
       'Reminders that ring like an alarm until you tap Got it — for a time or a time window, with repeats like every 2 hours, early warnings and a lock screen widget.',
     icon: 'alarm-outline',
     /*
-     * Orange: an alarm-clock warm, and the one hue no other add-on uses.
+     * Blue (category `blue`): calm rather than alarm-orange, and distinct from
+     * the sky, indigo and teal the other add-ons use.
      * Never used as text: the dashboard's Glyph draws it as a tile only.
      */
-    color: '#EA580C',
+    color: '#2563EB',
     route: '/mini/reminders',
   },
   {

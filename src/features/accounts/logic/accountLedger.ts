@@ -734,6 +734,8 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     else smsByCard.set(cp.cardId, [cp]);
   }
   const startedFromBank = new Map<string, { at: Date; balanceMinor: Minor }>();
+  /** Alerts copied in as anchors by "Always match the bank" — not the user's own figure. */
+  const fromAlert = new WeakSet<LedgerCheckpoint>();
   for (const account of accounts) {
     const alerts = (smsByCard.get(account.id) ?? [])
       .slice()
@@ -742,7 +744,11 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     if (input.alwaysMatchBank?.has(cardOfLeg(account.id))) {
       // Every alert anchors; what the records miss is booked, labelled.
       const list = checkpointsByCard.get(account.id) ?? [];
-      for (const cp of alerts) list.push({ ...cp, source: 'manual', note: UNRECORDED_PER_BANK });
+      for (const cp of alerts) {
+        const copy: LedgerCheckpoint = { ...cp, source: 'manual', note: UNRECORDED_PER_BANK };
+        fromAlert.add(copy);
+        list.push(copy);
+      }
       checkpointsByCard.set(account.id, list);
       continue;
     }
@@ -805,10 +811,21 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
       // order the SMS arrived in. Without amounts: after debits the lowest of
       // its alerts, after credits the highest, otherwise the last to arrive.
       // A payment the user dismissed (the fee) still leaves a gap to adjust.
-      const chained: LedgerCheckpoint[] | null = group.length > 1 ? chainOrder(group, prevAnchor) : null;
+      /*
+       * A balance the USER set at this moment wins over the alert copied in
+       * beside it. "Use bank's balance" dates its checkpoint at the alert's
+       * own time; when the alert's copy took the anchor instead, the
+       * correction was labelled "per bank" — which the bank check leaves out —
+       * so the button changed nothing.
+       */
+      const userSet = group.filter((cp) => !fromAlert.has(cp));
+      const chained: LedgerCheckpoint[] | null =
+        group.length > 1 && userSet.length === 0 ? chainOrder(group, prevAnchor) : null;
       const byBalance = [...group].sort((x, y) => x.balanceMinor - y.balanceMinor);
       const anchor: LedgerCheckpoint =
-        group.length === 1
+        userSet.length > 0 && userSet.length < group.length
+          ? userSet[userSet.length - 1]!
+          : group.length === 1
           ? group[0]
           : chained
             ? chained[chained.length - 1]!

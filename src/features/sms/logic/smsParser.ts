@@ -156,6 +156,7 @@ export function extractBalance(text: string): { amountMinor: Minor; currency: st
     /\bAvlBal\s*(?:(LKR|USD|EUR|GBP|AUD|Rs\.?)\s*)?(-?[\d,]+(?:\.\d+)?)(?:\s*(LKR|USD|EUR|GBP|AUD))?/i,
     /\bYour\s+bal(?:ance)?\s+is\s*(?:(LKR|USD|EUR|GBP|AUD|Rs\.?)\s*)?(-?[\d,]+(?:\.\d+)?)(?:\s*(LKR|USD|EUR|GBP|AUD))?/i,
     /\bBal(?:ance)?\s*:\s*(?:(LKR|USD|EUR|GBP|AUD|Rs\.?)\s*)?(-?[\d,]+(?:\.\d+)?)(?:\s*(LKR|USD|EUR|GBP|AUD))?/i,
+    /\bavailable\s+bal(?:ance)?(?:\s+(?:in|of|for)\s+(?:your\s+)?(?:A\/C|Ac(?:count)?)(?:\s*No)?\s*[:.]?\s*[X*\d]+)?\s*(?:is|of)?\s*:?\s*(?:(LKR|USD|EUR|GBP|AUD|Rs\.?)\s*)?(-?[\d,]+(?:\.\d+)?)(?:\s*(LKR|USD|EUR|GBP|AUD))?/i,
   ];
   for (const pattern of patterns) {
     const m = text.match(pattern);
@@ -1870,6 +1871,42 @@ function enforceChargeCeiling(parsed: ParsedSms): ParsedSms {
  */
 export function parseSms(input: string): ParsedSms | null {
   return parseBuiltIn(input) ?? parseLearned(input)?.parsed ?? null;
+}
+
+/**
+ * Just the balance a bank message states, for a message Smart Detect could
+ * NOT read as a movement — an unfamiliar format, a balance-only report.
+ *
+ * The balance still anchors the account (with "Always match the bank" on, the
+ * figure follows it), so a parser gap never leaves an account stale. Needs a
+ * balance, an account number and no noise; `fallbackDate` stands in when the
+ * message prints no date (it arrived just now).
+ */
+export function readBalanceAlert(
+  input: string,
+  fallbackDate?: Date,
+): Pick<ParsedSms, 'account' | 'balance' | 'date' | 'time' | 'raw'> | null {
+  if (typeof input !== 'string') return null;
+  const text = input.trim();
+  if (text.length === 0) return null;
+  // Only a positive veto (OTP, promo, link) drops it — a balance report has no
+  // movement wording, so the transaction classifier would reject it anyway.
+  const verdict = classifySms(text);
+  if (!verdict.isTransaction && verdict.veto !== null) return null;
+  if (firstMatch(OTP_DELIVERY_PATTERNS, text) || firstMatch(PROMO_PATTERNS, text)) return null;
+  const balance = extractBalance(text);
+  if (!balance) return null;
+  const account = extractAccount(text);
+  if (!account && !/\b\d{3,}[X*•x]{2,}\d{2,}\b/.test(text)) return null;
+  let date = extractDate(text);
+  let time = date ? extractTime(text) : null;
+  if (!date && fallbackDate) {
+    const d = fallbackDate;
+    date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  if (!date) return null;
+  return { account, balance, date, time, raw: text };
 }
 
 const TEMPLATE_READERS = { extractDate, extractTime };

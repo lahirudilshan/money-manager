@@ -52,7 +52,7 @@ export const SCOPES: ScopeInfo[] = [
   { id: 'documents', label: 'Documents', icon: 'folder-open-outline', color: '#CA8A04', addOn: 'documents' },
   { id: 'links', label: 'Collections', icon: 'albums-outline', color: '#0284C7', addOn: 'links' },
   { id: 'trips', label: 'Trips', icon: 'airplane-outline', color: '#4F46E5', addOn: 'trips' },
-  { id: 'reminders', label: 'Reminders', icon: 'alarm-outline', color: '#EA580C', addOn: 'reminders' },
+  { id: 'reminders', label: 'Reminders', icon: 'alarm-outline', color: '#2563EB', addOn: 'reminders' },
   { id: 'vehicles', label: 'Vehicles', icon: 'car-sport-outline', color: '#0E9F6E', addOn: 'fuel' },
   { id: 'buddyloans', label: 'Buddy loans', icon: 'people-outline', color: '#0E7C86', addOn: 'buddyloans' },
   { id: 'trackers', label: 'Trackers', icon: 'repeat-outline', color: '#7C3AED', addOn: 'trackers' },

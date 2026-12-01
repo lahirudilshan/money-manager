@@ -314,6 +314,46 @@ export const HEALTH_VISUALS: Record<
   },
 };
 
+/**
+ * The Loans hero's gradient for each debt-to-salary band (see loanLoad).
+ *
+ * Grey → amber → brick red as installments take more of the salary. Kept
+ * muted (slate, deep amber, a softened brick rather than alarm red) so a
+ * screen the user opens every month is not shouting at them, and dark enough
+ * at the start stop that white text stays legible. Always paired with the
+ * word and icon, never colour alone.
+ */
+export const LOAN_LOAD_VISUALS: Record<
+  'light' | 'watch' | 'heavy' | 'unknown',
+  HealthVisual
+> = {
+  light: {
+    gradient: ['#475569', '#64748B'],
+    label: 'Comfortable',
+    icon: 'shield-checkmark',
+    ink: '#475569',
+  },
+  watch: {
+    gradient: ['#A16207', '#CA8A04'],
+    label: 'Keep an eye on it',
+    icon: 'alert-circle',
+    ink: '#A16207',
+  },
+  heavy: {
+    gradient: ['#9F2D20', '#C2553F'],
+    label: 'Heavy',
+    icon: 'warning',
+    ink: '#9F2D20',
+  },
+  // No salary on record: nothing to compare against, so the neutral slate.
+  unknown: {
+    gradient: ['#475569', '#64748B'],
+    label: 'Add your salary to compare',
+    icon: 'information-circle',
+    ink: '#475569',
+  },
+};
+
 export const STATUS_ICON: Record<StatusKey, string> = {
   pending: 'ellipse-outline',
   paid: 'checkmark-circle',

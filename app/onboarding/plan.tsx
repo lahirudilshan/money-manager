@@ -5,7 +5,7 @@ import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native
 import { AddAccountSheet } from '~/features/accounts/components/AddAccountSheet';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { DayPicker } from '~/features/budget/components/DayPicker';
-import { DragList } from '~/shared/components/DragList';
+import { ArrangeList, ArrangeToggle, useArrangeMode } from '~/shared/components/ArrangeList';
 import { FrequencyPicker, ClearOverlay, CLEAR_INSET } from '~/shared/components/forms';
 import {
   emptySavingPlanDraft,
@@ -51,6 +51,7 @@ export default function OnboardingPlanScreen() {
   const lines = draft.orderedLines();
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [arranging, startArranging, stopArranging] = useArrangeMode();
 
   const totals = useMemo(() => {
     let income = 0;
@@ -340,20 +341,33 @@ export default function OnboardingPlanScreen() {
         </Row>
       </Surface>
 
-      <DragList
-        items={lines}
-        rowHeight={ROW_HEIGHT}
-        onReorder={draft.setOrder}
-        renderItem={(line, _index, dragging) => (
-          <PlanRow
-            line={line}
-            dragging={dragging}
-            expanded={editingId === line.id}
-            onToggle={() => setEditingId((id) => (id === line.id ? null : line.id))}
-            onRemove={() => draft.removeLine(line.id)}
-          />
-        )}
-      />
+      <Row justify="flex-end" align="center">
+        <ArrangeToggle arranging={arranging} count={lines.length} onStart={startArranging} onDone={stopArranging} />
+      </Row>
+      {arranging ? (
+        <ArrangeList
+          items={lines}
+          onReorder={draft.setOrder}
+          row={(line) => ({
+            leading: <Ionicons name={line.icon as never} size={18} color={colors.inkSecondary} />,
+            title: line.name,
+            subtitle: `Day ${line.dueDay}`,
+          })}
+        />
+      ) : (
+        <View style={{ gap: 8 }}>
+          {lines.map((line) => (
+            <PlanRow
+              key={line.id}
+              line={line}
+              expanded={editingId === line.id}
+              onToggle={() => setEditingId((id) => (id === line.id ? null : line.id))}
+              onLongPress={startArranging}
+              onRemove={() => draft.removeLine(line.id)}
+            />
+          ))}
+        </View>
+      )}
 
       {/* Editing opens a bottom sheet, so the fields are always in reach rather
           than pushed below a long scroll. */}
@@ -415,18 +429,19 @@ function dominantCardId(lines: DraftLine[]): string | null {
   return best;
 }
 
-/** A single fixed-height line in the drag list. */
+/** One plan line. Tap to edit, hold to arrange. */
 function PlanRow({
   line,
-  dragging,
   expanded,
   onToggle,
+  onLongPress,
   onRemove,
 }: {
   line: DraftLine;
-  dragging: boolean;
   expanded: boolean;
   onToggle: () => void;
+  /** Hold enters arrange mode. */
+  onLongPress: () => void;
   onRemove: () => void;
 }) {
   const { colors, radius, space, shadow } = useTheme();
@@ -436,6 +451,7 @@ function PlanRow({
   return (
     <Pressable
       onPress={onToggle}
+      onLongPress={onLongPress}
       accessibilityRole="button"
       accessibilityState={{ expanded }}
       accessibilityLabel={`${line.name}, ${formatMoney(line.plannedMinor)}`}
@@ -452,10 +468,9 @@ function PlanRow({
           borderColor: expanded ? colors.accent : colors.hairline,
           opacity: pressed ? 0.85 : 1,
         },
-        dragging ? shadow.lifted : shadow.card,
+        shadow.card,
       ]}
     >
-      <Ionicons name="reorder-three-outline" size={20} color={colors.inkMuted} />
       <Ionicons name={line.icon as never} size={18} color={colors.inkSecondary} />
 
       <View style={{ flex: 1 }}>

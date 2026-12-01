@@ -19,6 +19,7 @@ import {
   isRejectedAsNoise,
   looksTruncated,
   parseSms,
+  readBalanceAlert,
   splitItemisedFee,
   type ParsedSms,
 } from '~/features/sms/logic/smsParser';
@@ -34,7 +35,8 @@ import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { FOREIGN_SKIP_REASON } from '~/features/sms/logic/accountMasks';
 import { matchTransferToAccount } from '~/features/budget/logic/autoTransfer';
 import { periodKey } from '~/features/budget/logic/planning';
-import { fundsNextMonth, paymentMonth } from '~/features/budget/logic/paymentMonth';
+import { fileForMonth } from '~/store/paymentFiling';
+import { findHandEntry, type HandMatch } from '~/features/sms/logic/handEntryMatch';
 import { confidentIncomeArrival, scoreIncomeArrival } from '~/features/budget/logic/incomeArrival';
 import {
   accountFragmentOf,
@@ -172,6 +174,65 @@ export type SmsSlice = Pick<
  * log says it was automatic and why, so a wrong tick can be explained.
  * Returns how many were confirmed.
  */
+/** `findHandEntry` against the store's rows. */
+function findHandEntryFor(
+  state: AppState,
+  message: Parameters<typeof findHandEntry>[0],
+  onlyLines: readonly string[] | null,
+): HandMatch | null {
+  const lines = state.history?.lines?.length ? state.history.lines : state.subcategories;
+  const categories = state.history?.categories?.length ? state.history.categories : state.categories;
+  const lineById = new Map(lines.map((l) => [l.id, l]));
+  return findHandEntry(
+    message,
+    { transactions: state.history.transactions, states: state.history.states },
+    {
+      lineAccount: (id) => {
+        const line = lineById.get(id);
+        return line ? (line.cardId ?? categories.find((c) => c.id === line.categoryId)?.cardId ?? null) : null;
+      },
+      lineType: (id) => lineById.get(id)?.type ?? null,
+      isLinked: (note) => note != null && parseSms(note.split('\n')[0]) != null,
+      onlyLines,
+    },
+  );
+}
+
+/**
+ * Pair every waiting message with the payment the user already typed for it,
+ * without asking — the same entry, now confirmed by the bank. Only an
+ * unambiguous match (see `findHandEntry`); everything else stays in Smart
+ * Detect. Returns how many were paired.
+ */
+export function autoPairHandEntries(get: () => AppState): number {
+  let paired = 0;
+  for (const draft of [...get().smsDrafts]) {
+    const at = alertMoment(draft.parsed.date, draft.parsed.time);
+    if (!at) continue;
+    const leg = matchAccountLeg(get().cards, accountFragmentOf(draft.parsed));
+    const home = (get().currency || 'LKR').toUpperCase();
+    const stated = draft.parsed.currency?.toUpperCase() ?? null;
+    const match = findHandEntryFor(get(), {
+      direction: draft.parsed.direction === 'credit' ? 'credit' : 'debit',
+      amountMinor: draft.amountMinor,
+      foreign: stated && stated !== home ? { minor: draft.parsed.amountMinor, currency: stated } : null,
+      at,
+      accountId: leg?.account.id ?? null,
+      foreignLeg: Boolean(leg && legOf(leg.account, leg.leg, draft.parsed.currency, get().currency) === 'foreign'),
+    }, null);
+    if (!match) continue;
+    const line = match.kind === 'entries' ? match.subcategoryIds[0] : match.subcategoryId;
+    get().confirmDraft(draft.id, {
+      subcategoryId: line,
+      period: match.period,
+      monthChecked: true,
+      pairLines: match.kind === 'entries' ? match.subcategoryIds : [match.subcategoryId],
+    });
+    if (!get().smsDrafts.some((d) => d.id === draft.id)) paired += 1;
+  }
+  return paired;
+}
+
 export function autoReceiveIncome(get: () => AppState): number {
   const state = get();
   const homeCurrency = (state.currency || 'LKR').toUpperCase();
@@ -235,7 +296,7 @@ export function autoReceiveIncome(get: () => AppState): number {
  */
 export function recordBalanceCheckpoints(
   get: () => AppState,
-  entries: readonly { raw: string; sms: ParsedSms }[],
+  entries: readonly { raw: string; sms: Parameters<typeof checkpointFromSms>[0] }[],
 ): number {
   const { cards, currency } = get();
   let added = 0;
@@ -1223,7 +1284,18 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
          * transfer, an auto-filed fee: all are dropped from review, and all
          * still state what the account holds.
          */
-        if (recordBalanceCheckpoints(get, readable)) get().refreshBoard();
+        /*
+         * And the ones Smart Detect could not read: a message it misses still
+         * states the balance, and the account must not go stale because of a
+         * parser gap. Undated ones count from now — they just arrived.
+         */
+        const now = new Date();
+        const balanceOnly = parsed.flatMap((entry) => {
+          if (entry.sms) return [];
+          const sms = readBalanceAlert(entry.raw, now);
+          return sms ? [{ raw: entry.raw, sms }] : [];
+        });
+        if (recordBalanceCheckpoints(get, [...readable, ...balanceOnly])) get().refreshBoard();
 
         /*
          * A re-sent copy of a message already handled takes no part in pairing.
@@ -1731,6 +1803,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     const summary = get().drainSmsInbox();
     get().pruneSmsQueue();
     get().loadSmsDrafts();
+    if (autoPairHandEntries(get) > 0) get().refreshBoard();
     if (autoReceiveIncome(get) > 0) get().refreshBoard();
     // Only a real import changes the board's figures; the queue itself is
     // already re-rendered by `loadSmsDrafts` above.
@@ -1847,32 +1920,25 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * the 1st paid on 28 Nov is December's. See `paymentMonth`. A refund or a
      * split keeps its calendar month: neither settles a month.
      */
-    if (target && !splits && overrides?.period == null) {
-      const history = get().history;
-      const paidPeriods = new Set<string>([
-        ...history.transactions
-          .filter((t) => t.subcategoryId === target.id && t.deletedAt == null && t.amountMinor > 0)
-          .map((t) => t.period),
-        ...history.states
-          .filter((st) => st.subcategoryId === target.id && st.status === 'paid')
-          .map((st) => st.period),
-      ]);
-      const forMonth = paymentMonth({
-        occurredAt,
-        frequency: target.frequency,
-        /*
-         * The LINE's own day only. A category's day is a default every new
-         * line inherits (often the 1st), and reading it as "salary due on the
-         * 1st" filed a salary landing on the 25th as next month's.
-         */
-        dueDay: target.dueDay ?? null,
-        paidPeriods,
-        fundsNextMonth: fundsNextMonth(target),
+    let isRefund = false;
+    let monthCheck: 'late' | 'early' | null = null;
+    if (target && !splits) {
+      isRefund = target.type === 'income' ? draft.parsed.direction === 'debit' : draft.parsed.direction === 'credit';
+      /*
+       * The same rule as a payment typed by hand (see `fileForMonth`): filed
+       * where the guess puts it, and asked about in NEEDS YOU when that is
+       * early or late and the user did not pick the month themselves.
+       */
+      const filing = fileForMonth(get().history, target, occurredAt, {
+        reversed: isRefund,
+        period: overrides?.period ?? null,
+        monthChecked: overrides?.monthChecked,
       });
-      const isRefund = target.type === 'income' ? draft.parsed.direction === 'debit' : draft.parsed.direction === 'credit';
-      if (!isRefund) occurredPeriod = forMonth.period;
+      occurredPeriod = filing.period;
+      monthCheck = filing.monthCheck;
+    } else if (overrides?.period) {
+      occurredPeriod = overrides.period;
     }
-    if (overrides?.period) occurredPeriod = overrides.period;
 
     /*
      * "Thank you for your payment … made to Card # …3055" filed on a line
@@ -1942,6 +2008,52 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     const foreignCurrency = keepsForeign ? statedCurrency : null;
 
     /*
+     * Already typed by hand? Then this message IS that payment: pair it with
+     * the entry (the bank's time, account and currency figure win) and record
+     * nothing new. Confirming it as a second payment doubled every figure for
+     * anyone who types at the till and lets Smart Detect run too. A line picked
+     * on the confirm screen must agree, or it is a different payment.
+     */
+    const claimed = !splits
+      ? findHandEntryFor(get(), {
+          direction: draft.parsed.direction === 'credit' ? 'credit' : 'debit',
+          amountMinor,
+          foreign: foreignAmountMinor != null && foreignCurrency ? { minor: foreignAmountMinor, currency: foreignCurrency } : null,
+          at: occurredAt,
+          accountId: messageCardId,
+          foreignLeg: cardLeg === 'foreign',
+        }, overrides?.pairLines ?? (overrides?.subcategoryId ? [overrides.subcategoryId] : null))
+      : null;
+    if (claimed?.kind === 'entries') {
+      for (const id of claimed.ids) {
+        const entry = transactionRepo.byId(id);
+        if (!entry) continue;
+        const own = entry.note?.trim();
+        transactionRepo.update(id, {
+          note: own ? `${draft.parsed.raw}\n${own}` : draft.parsed.raw,
+          ...(claimed.ids.length === 1
+            ? {
+                date: occurredAt,
+                cardId: messageCardId && messageCardId !== lineCardId ? messageCardId : entry.cardId,
+                cardLeg,
+                foreignAmountMinor: foreignAmountMinor ?? entry.foreignAmountMinor,
+                foreignCurrency: foreignCurrency ?? entry.foreignCurrency,
+              }
+            : null),
+        });
+      }
+    } else if (claimed?.kind === 'state') {
+      const held = get().history.states.find((st) => st.subcategoryId === claimed.subcategoryId && st.period === claimed.period);
+      stateRepo.logTransaction(claimed.subcategoryId, claimed.period, {
+        status: 'paid',
+        actualMinor: held?.actualMinor ?? amountMinor,
+        note: `From SMS: ${draft.parsed.raw}`,
+        houseId: held?.houseId ?? null,
+        date: occurredAt,
+      });
+    }
+
+    /*
      * A SPLIT is always recorded as a transaction, whatever its lines are.
      *
      * The other branch below writes a month-level "actual" onto a dated bill,
@@ -1957,6 +2069,11 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * (see `transactionRepo.totalsByPeriod`), so its own line is not
      * double-counted.
      */
+    const fuelOn = !reversed && parseEnabled(get().miniApps).has('fuel');
+    const fuel = fuelOn ? overrides?.fuel : undefined;
+    let entryId: string | null = null;
+    if (claimed?.kind === 'entries') entryId = claimed.ids[0];
+    if (!claimed) {
     /*
      * A SECOND payment on a dated bill whose month already holds one figure.
      *
@@ -2001,9 +2118,6 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * A fuel payment is an entry while Fuel & vehicles is on: the month's
      * single figure has no row a vehicle or a fill-up could point at.
      */
-    const fuelOn = !reversed && parseEnabled(get().miniApps).has('fuel');
-    const fuel = fuelOn ? overrides?.fuel : undefined;
-    let entryId: string | null = null;
 
     if (splits) {
       const created = transactionRepo.create({
@@ -2039,6 +2153,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       // entry: the month's single status row can hold neither a sign nor an
       // account.
       (reversed ||
+        // Only an entry can carry the open month question.
+        monthCheck !== null ||
         paymentCardId !== null ||
         cardLeg !== null ||
         foreignAmountMinor !== null ||
@@ -2082,6 +2198,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         cardLeg,
         foreignAmountMinor,
         foreignCurrency,
+        monthCheck,
       }).id;
     } else {
       /*
@@ -2102,6 +2219,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       });
     }
 
+    }
     if (fuel && entryId) {
       applyFuelChoice(entryId, fuel);
       get().refreshMiniAppData();

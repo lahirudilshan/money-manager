@@ -2,11 +2,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { Pressable as GHPressable } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { DragReorderList } from '~/shared/components/DragReorderList';
+import { ArrangeList, ArrangeToggle, useArrangeMode } from '~/shared/components/ArrangeList';
 import { Button, Divider, Glyph, Label, ListRow, Row, SegmentBar, Surface, Text } from '~/shared/components/ui';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
+import { CategoryHistory } from '~/features/budget/components/CategoryHistory';
 import { formatMoney } from '~/shared/lib/money';
 import { dueDateFor, effectiveAmount, formatPeriod, isFlexibleDueDay } from '~/features/budget/logic/planning';
 import { accountLabel, resolveBrand } from '~/shared/data/banks';
@@ -29,6 +29,7 @@ export default function CategoryDetailScreen() {
 
   const state = useAppStore();
   const view = useMemo(() => selectCategoryView(state, id!), [state, id]);
+  const [arranging, startArranging, stopArranging] = useArrangeMode();
 
   if (!view) {
     return (
@@ -407,26 +408,30 @@ export default function CategoryDetailScreen() {
           <View style={{ gap: space.sm }}>
             <Row justify="space-between" align="center">
               <Label>{income ? 'INCOMES' : 'BILLS'}</Label>
-              <Text variant="caption" tone="muted">
-                Hold to reorder
-              </Text>
+              <ArrangeToggle
+                arranging={arranging}
+                count={view.subcategories.length}
+                onStart={startArranging}
+                onDone={stopArranging}
+              />
             </Row>
-            <Surface padded={false} style={{ overflow: 'hidden' }}>
-              {/*
-                `gap={0}` — these rows are separated by dividers rather than by
-                space, and a gap would break the continuous card face. The
-                divider sits inside each row below the first, so it travels
-                with the row it belongs to rather than being pinned to a
-                position the drag then moves out from under it.
-              */}
-              <DragReorderList
+            {arranging ? (
+              <ArrangeList
                 items={view.subcategories}
-                gap={0}
-                estimatedHeight={62}
-                onReorder={(orderedIds) =>
-                  state.reorderSubcategories(category.id, orderedIds)
-                }
-                renderItem={(line, index, dragging) => {
+                onReorder={(orderedIds) => state.reorderSubcategories(category.id, orderedIds)}
+                row={(line) => {
+                  const raw = view!.rawSubcategories.find((sub) => sub.id === line.id);
+                  return {
+                    leading: (
+                      <Ionicons name={(raw?.icon ?? 'pricetag-outline') as never} size={18} color={category.color} />
+                    ),
+                    title: line.name,
+                  };
+                }}
+              />
+            ) : (
+            <Surface padded={false} style={{ overflow: 'hidden' }}>
+              {view.subcategories.map((line, index) => {
                   const raw = view!.rawSubcategories.find((sub) => sub.id === line.id);
                   // A spending budget is never "paid" as a whole — its spend is
                   // a running total of entries — so it reports what has gone
@@ -438,23 +443,11 @@ export default function CategoryDetailScreen() {
                   const lineStyle = statusStyle(line.status, colors);
 
                   return (
-                    <View
-                      style={
-                        dragging
-                          ? {
-                              backgroundColor: colors.surfaceRaised,
-                              borderRadius: radius.md,
-                            }
-                          : undefined
-                      }
-                    >
-                      {index === 0 || dragging ? null : (
-                        <Divider style={{ marginLeft: space.lg }} />
-                      )}
-                      {/* Gesture-handler's Pressable, so the drag is not
-                          swallowed by the ScrollView above it. */}
-                      <GHPressable
+                    <View key={line.id}>
+                      {index === 0 ? null : <Divider style={{ marginLeft: space.lg }} />}
+                      <Pressable
                         onPress={() => router.push(`/subcategory/${line.id}`)}
+                        onLongPress={view!.subcategories.length > 1 ? startArranging : undefined}
                         accessibilityRole="button"
                         accessibilityLabel={`${line.name}, ${formatMoney(amount)}. Open detail.`}
                         style={({ pressed }) => ({
@@ -466,11 +459,6 @@ export default function CategoryDetailScreen() {
                           opacity: pressed ? 0.6 : 1,
                         })}
                       >
-                        <Ionicons
-                          name="reorder-three-outline"
-                          size={18}
-                          color={colors.inkMuted}
-                        />
                         <View style={{ flex: 1, gap: 2 }}>
                           <Text variant="body" numberOfLines={1}>
                             {line.name}
@@ -494,12 +482,12 @@ export default function CategoryDetailScreen() {
                           {income ? '+' : ''}
                           {formatMoney(amount)}
                         </Text>
-                      </GHPressable>
+                      </Pressable>
                     </View>
                   );
-                }}
-              />
+                })}
             </Surface>
+            )}
           </View>
         ) : null}
 
@@ -561,6 +549,13 @@ export default function CategoryDetailScreen() {
             )}
           </Surface>
         </View>
+
+        {/*
+          Every payment ever logged here — dates, bill, SMS — newest first.
+          Last on the page (above only Delete): it grows without end, so it
+          sits below the fixed-size sections instead of pushing them away.
+        */}
+        <CategoryHistory categoryId={category.id} income={income} planMinor={planMinor} />
 
         {/* The Income group is built in — every board keeps one. */}
         {income ? null : (

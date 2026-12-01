@@ -11,7 +11,7 @@ import { AddOnsSheet } from '~/features/addons/components/AddOnsSheet';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { PinPad } from '~/shared/components/PinPad';
 import { SMART_DETECT_NAME } from '~/features/sms/components/SmartDetectBadge';
-import { canUse, inheritedPerks, planById, PLANS, type Perk } from '~/features/budget/logic/plans';
+import { canUse, inheritedPerks, planById, PLANS, type Perk, type PlanId } from '~/features/budget/logic/plans';
 import { clearPin, hasPin, setPin, verifyPin } from '~/shared/lib/appPin';
 import { lockAreaName } from '~/shared/components/AppLockGate';
 import {
@@ -37,6 +37,14 @@ import { ClearDataSheet } from '~/features/backup/components/ClearDataSheet';
 import { aiUsageToday, isAiEnabled } from '~/features/health/services/aiSettings';
 import { ClearTextButton, Field } from '~/shared/components/forms';
 import { exportDatabaseWithPassphrase } from '~/db/devExport';
+import { CATEGORY_COLORS } from '~/shared/data/categoryColors';
+
+/**
+ * One hue per settings row, from the curated category set (checked in both
+ * themes as a solid fill behind white). Distinct hues let a row be found by
+ * colour, the way iOS Settings works — and no two neighbouring rows share one.
+ */
+const hue = (label: string) => CATEGORY_COLORS.find((c) => c.label === label)?.value ?? '#475569';
 
 
 
@@ -278,24 +286,7 @@ export default function SettingsScreen() {
       >
 
         {/* Plan — what the current tier is, and what the other one offers. */}
-        <Section title="YOUR PLAN">
-          {/*
-            `diamond` for the paid tier, not `sparkles`.
-
-            Sparkles is this app's Smart Detect mark — on the badge, the draft
-            card, and now the Automation section heading. Using it here too made
-            one glyph mean both "your subscription" and "the SMS feature", so
-            the row read as if it were about Smart Detect rather than billing.
-          */}
-          <SettingRow
-            icon={state.plan === 'premium' ? 'diamond' : 'person-outline'}
-            color={colors.accent}
-            title={planById(state.plan).name}
-            subtitle={planById(state.plan).tagline}
-            valueLabel={state.plan === 'premium' ? 'Active' : 'Free'}
-            onPress={() => setPlansOpen(true)}
-          />
-        </Section>
+        <PlanCard plan={state.plan} onPress={() => setPlansOpen(true)} />
 
         {/* AI & automations — SMS → draft setup, the AI switch, and the terms. */}
         {/*
@@ -345,7 +336,7 @@ export default function SettingsScreen() {
           <Divider />
           <SettingRow
             icon="document-text-outline"
-            color={colors.inkSecondary}
+            color={hue('Slate')}
             title="Terms & privacy"
             subtitle="How Dayly uses your data, in plain words"
             onPress={() => router.push('/settings/terms')}
@@ -382,7 +373,7 @@ export default function SettingsScreen() {
         <Section title="ADD-ON FEATURES">
           <SettingRow
             icon="grid-outline"
-            color={colors.accent}
+            color={hue('Indigo')}
             title="Add-ons"
             subtitle="Tell us what you need — we'll suggest the right tools"
             /* The count IS the state: "5 of 8 on" answers both "did I enable
@@ -398,7 +389,7 @@ export default function SettingsScreen() {
         <Section title="PREFERENCES">
           <SettingRow
             icon="cash-outline"
-            color={colors.accent}
+            color={hue('Green')}
             title="Currency"
             subtitle="Symbol shown on every amount"
             valueLabel={state.currency}
@@ -407,7 +398,7 @@ export default function SettingsScreen() {
           <Divider />
           <SettingRow
             icon="swap-horizontal-outline"
-            color={colors.transferred}
+            color={hue('Cyan')}
             title="Exchange rates"
             subtitle="Bank rates, and what to plan at"
             /* Counts what the app can actually convert, rather than naming USD
@@ -423,7 +414,7 @@ export default function SettingsScreen() {
         <Section title="APPEARANCE">
           <SettingRow
             icon="contrast-outline"
-            color={colors.accent}
+            color={hue('Violet')}
             title="Theme"
             subtitle="Light, dark, or follow the device"
             valueLabel={
@@ -448,7 +439,7 @@ export default function SettingsScreen() {
           */}
           <SettingRow
             icon="lock-closed-outline"
-            color={colors.pending}
+            color={hue('Gold')}
             title="App lock"
             subtitle={lockSubtitle}
             valueLabel={lockValue}
@@ -459,7 +450,7 @@ export default function SettingsScreen() {
               <Divider />
               <SettingRow
                 icon="keypad-outline"
-                color={colors.accent}
+                color={hue('Sky')}
                 title="Change PIN"
                 subtitle="The 4 digits that unlock this app"
                 onPress={() => setPinSetup('change')}
@@ -475,10 +466,9 @@ export default function SettingsScreen() {
           */}
           <SettingRow
             icon="cloud-upload-outline"
-            // Green: a saved backup is the "safe" state this screen is about.
-            // App lock above carries the contrasting colour instead — the two
-            // rows must not share one, or they read as a single group.
-            color={colors.completed}
+            // Teal-green: a saved backup is the "safe" state. App lock above
+            // carries the contrasting yellow so the two never read as one group.
+            color={hue('Emerald')}
             title="Backup & restore"
             subtitle="Save your data, or bring it back"
             onPress={() => router.push('/settings/backup')}
@@ -520,7 +510,7 @@ export default function SettingsScreen() {
           >
             <SettingRow
               icon="laptop-outline"
-              color={colors.accent}
+              color={hue('Stone')}
               title="Export database for Mac"
               subtitle="Mirror this phone's data into the simulator"
               onPress={() => setDevExportOpen(true)}
@@ -1386,6 +1376,93 @@ function PinSetupBody({
         </View>
       </View>
     </>
+  );
+}
+
+/**
+ * The plan, lifted out of the settings list into its own card at the top.
+ *
+ * Premium wears the brand gradient (the same header the Plans sheet gives it),
+ * so the tier you pay for reads as yours at a glance. Free stays a calm
+ * surface card, but with an accent border and a "See Premium" call to action
+ * so the upgrade is one obvious tap rather than a row among rows.
+ */
+function PlanCard({ plan, onPress }: { plan: PlanId; onPress: () => void }) {
+  const { colors, radius, space, shadow } = useTheme();
+  const def = planById(plan);
+  const premium = plan === 'premium';
+
+  if (premium) {
+    return (
+      <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${def.name} plan, active`}>
+        <LinearGradient
+          colors={[colors.gradientStart, colors.gradientEnd]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[{ borderRadius: radius.xl, padding: space.xl, gap: space.sm }, shadow.lifted]}
+        >
+          <Row justify="space-between" align="center">
+            <Text variant="label" color="rgba(255,255,255,0.85)">YOUR PLAN</Text>
+            <CurrentPill onDark />
+          </Row>
+          <Row gap={space.md} align="center">
+            <View
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: radius.md,
+                backgroundColor: 'rgba(255,255,255,0.22)',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="diamond" size={22} color="#FFFFFF" />
+            </View>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text variant="title" color="#FFFFFF">{def.name}</Text>
+              <Text variant="small" color="rgba(255,255,255,0.88)">{def.tagline}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="rgba(255,255,255,0.85)" />
+          </Row>
+        </LinearGradient>
+      </Pressable>
+    );
+  }
+
+  const premiumDef = planById('premium');
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${def.name} plan. See ${premiumDef.name}`}>
+      <Surface style={{ borderColor: colors.accent, gap: space.md }}>
+        <Row justify="space-between" align="center">
+          <Label>YOUR PLAN</Label>
+          <CurrentPill />
+        </Row>
+        <Row gap={space.md} align="center">
+          <Glyph icon="person" color={colors.accent} size={44} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text variant="heading">{def.name}</Text>
+            <Text variant="caption" tone="muted">{def.tagline}</Text>
+          </View>
+        </Row>
+        <LinearGradient
+          colors={[colors.gradientStart, colors.gradientEnd]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={{ borderRadius: radius.md, paddingVertical: space.md, paddingHorizontal: space.lg }}
+        >
+          <Row justify="space-between" align="center">
+            <Row gap={space.sm} align="center" style={{ flex: 1 }}>
+              <Ionicons name="diamond" size={16} color="#FFFFFF" />
+              <View style={{ flex: 1 }}>
+                <Text variant="bodyStrong" color="#FFFFFF">See {premiumDef.name}</Text>
+                <Text variant="caption" color="rgba(255,255,255,0.88)">{premiumDef.tagline}</Text>
+              </View>
+            </Row>
+            <Ionicons name="chevron-forward" size={18} color="#FFFFFF" />
+          </Row>
+        </LinearGradient>
+      </Surface>
+    </Pressable>
   );
 }
 

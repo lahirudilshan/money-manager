@@ -25,6 +25,7 @@ const CURRENCY_OPTIONS = (home: string) => {
 };
 import { AppHeader, BottomSheet, Button, Divider, Empty, FundingBar, GradientButton, Label, ListRow, Row, Segmented, Surface, Text } from '~/shared/components/ui';
 import { useTabBarClearance } from '~/shared/components/TabBar';
+import { ArrangeList, ArrangeToggle, useArrangeMode } from '~/shared/components/ArrangeList';
 import { formatMoney, parseAmount, toMajor } from '~/shared/lib/money';
 import { formatAccountNumber } from '~/features/accounts/logic/ledgerStatement';
 import { accountsSummary } from '~/features/accounts/logic/accountsSummary';
@@ -61,6 +62,7 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 export default function CardsScreen() {
   const { colors, space } = useTheme();
   const tabClearance = useTabBarClearance();
+  const [arranging, startArranging, stopArranging] = useArrangeMode();
   const router = useRouter();
   const state = useAppStore();
   const homeCurrency = state.currency;
@@ -228,7 +230,35 @@ export default function CardsScreen() {
 
             {accountViews.length > 0 ? (
               <View style={{ gap: space.sm }}>
-                <Label>ACCOUNTS</Label>
+                <Row justify="space-between" align="center">
+                  <Label>ACCOUNTS</Label>
+                  <ArrangeToggle
+                    arranging={arranging}
+                    count={accountGroups.length}
+                    onStart={startArranging}
+                    onDone={stopArranging}
+                  />
+                </Row>
+                {arranging ? (
+                  /* A linked pair moves as one; the order is saved on the cards. */
+                  <ArrangeList
+                    items={accountGroups.map((group) => ({ ...group, id: group.key }))}
+                    onReorder={(groupKeys) => {
+                      const byKey = new Map(accountGroups.map((group) => [group.key, group]));
+                      state.reorderCards(
+                        groupKeys.flatMap((key) => byKey.get(key)?.cards.map((entry) => entry.id) ?? []),
+                      );
+                    }}
+                    row={(group) => {
+                      const first = group.cards[0].card;
+                      return {
+                        leading: <BankLogo brand={resolveBrand({ bankId: first.bankId, bankName: first.bankName })} size={36} />,
+                        title: group.cards.map((entry) => accountLabel(entry.card).primary).join(' + '),
+                        subtitle: resolveBrand({ bankId: first.bankId, bankName: first.bankName }).name,
+                      };
+                    }}
+                  />
+                ) : (
                 <Surface padded={false} style={{ paddingVertical: space.xs }}>
                   {/*
                     Two accounts of ONE bank relationship draw under one heading.
@@ -276,12 +306,17 @@ export default function CardsScreen() {
                           {index > 0 ? (
                             <Divider style={{ marginLeft: 62, marginRight: space.lg }} />
                           ) : null}
-                          <AccountRow view={entry.view} onOpen={() => openAccount(entry.id)} />
+                          <AccountRow
+                            view={entry.view}
+                            onOpen={() => openAccount(entry.id)}
+                            onLongPress={accountGroups.length > 1 ? startArranging : undefined}
+                          />
                         </View>
                       ))}
                     </View>
                   ))}
                 </Surface>
+                )}
               </View>
             ) : null}
           </>
@@ -301,7 +336,16 @@ export default function CardsScreen() {
 }
 
 /** One compact account row: brand logo, name, what it holds, what draws on it. */
-function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
+function AccountRow({
+  view,
+  onOpen,
+  onLongPress,
+}: {
+  view: CardView;
+  onOpen: () => void;
+  /** Hold enters the list's arrange mode. */
+  onLongPress?: () => void;
+}) {
   /*
    * A foreign account's balance is shown in ITS OWN currency.
    *
@@ -408,6 +452,7 @@ function AccountRow({ view, onOpen }: { view: CardView; onOpen: () => void }) {
           </View>
         }
         onPress={onOpen}
+        onLongPress={onLongPress}
         /*
          * The commitment is part of what this row SAYS, so it belongs in the
          * label.

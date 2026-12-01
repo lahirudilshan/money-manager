@@ -34,6 +34,8 @@ import { accountName, resolveBrand } from '~/shared/data/banks';
 import { formatMoney } from '~/shared/lib/money';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { matchedBankIds, selectAccountLedgers, useAppStore } from '~/store/useAppStore';
+import { monthQuestions, rowReason, type MonthQuestion } from '~/features/budget/logic/monthCheck';
+import { PillSelect } from '~/shared/components/forms';
 
 const SHOW = 3;
 /** Leading tile size for every row. */
@@ -53,6 +55,8 @@ export function NeedsYou() {
   const [open, setOpen] = useState<Notice | null>(null);
   /** The "looks like yours" account whose explanation is open. */
   const [openStranger, setOpenStranger] = useState<Stranger | null>(null);
+  /** The early/late payment whose month is being asked. */
+  const [openMonth, setOpenMonth] = useState<MonthQuestion | null>(null);
   /*
    * What to do once the sheet has gone. iOS will not present a screen or an
    * alert while a sheet is still up or dismissing — it leaves the navigator
@@ -63,6 +67,7 @@ export function NeedsYou() {
     afterClose.current = next;
     setOpen(null);
     setOpenStranger(null);
+    setOpenMonth(null);
   };
   const runAfterClose = () => {
     const next = afterClose.current;
@@ -158,7 +163,17 @@ export function NeedsYou() {
     });
   }, [state.cards, state.smsDrafts]);
 
-  if (notices.length === 0 && strangers.length === 0) return null;
+  /*
+   * Payments filed into a month because they came early or late — June's
+   * salary landing 1 Jul. Counted where the guess put them; asked here until
+   * the user says which month they are for. See `monthCheck` in schema.ts.
+   */
+  const months = useMemo(
+    () => monthQuestions(state.history?.transactions ?? [], state.subcategories),
+    [state.history, state.subcategories],
+  );
+
+  if (notices.length === 0 && strangers.length === 0 && months.length === 0) return null;
   const shown = showAll ? notices : notices.slice(0, SHOW);
 
   /** Why it differs and what tapping does — short, it sits on the home screen. */
@@ -168,7 +183,7 @@ export function NeedsYou() {
     return missing;
   };
 
-  const total = notices.length + strangers.length;
+  const total = notices.length + strangers.length + months.length;
   const brandOf = (cardId: string) => {
     const card = state.cards.find((c) => c.id === cardId);
     return card ? resolveBrand({ bankId: card.bankId, bankName: card.bankName }) : null;
@@ -215,8 +230,9 @@ export function NeedsYou() {
                   <Ionicons name="add" size={18} color={colors.accentInk} />
                 </View>
               }
-              title={`Account ••${a.tail} may be yours`}
-              subtitle={`${a.skipped} alert${a.skipped === 1 ? '' : 's'} skipped`}
+              title={`New account ••${a.tail}`}
+              singleLineTitle
+              subtitle={`May be yours · ${a.skipped} alert${a.skipped === 1 ? '' : 's'} skipped`}
               trailing={
                 <Text variant="caption" color={colors.accentInk} style={{ fontWeight: '700' }}>
                   Add
@@ -225,12 +241,38 @@ export function NeedsYou() {
             />
           </React.Fragment>
         ))}
+        {months.map((q, i) => (
+          <React.Fragment key={`month-${q.transactionId}`}>
+            {i > 0 || strangers.length > 0 ? <Divider style={{ marginLeft: space.lg + TILE + space.sm + 4 }} /> : null}
+            <NeedsRow
+              onPress={() => setOpenMonth(q)}
+              accessibilityLabel={`${q.lineName}: which month is it for? ${rowReason(q)}. Open to confirm.`}
+              leading={
+                <View
+                  style={{
+                    width: TILE,
+                    height: TILE,
+                    borderRadius: radius.md,
+                    backgroundColor: colors.pendingSoft,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name="calendar-outline" size={16} color={colors.pending} />
+                </View>
+              }
+              title={`${q.lineName} — which month?`}
+              subtitle={rowReason(q)}
+              trailing={<MonthAmount q={q} />}
+            />
+          </React.Fragment>
+        ))}
         {shown.map((n, i) => {
           const brand = brandOf(n.cardId);
           const more = n.gapMinor > 0;
           return (
             <React.Fragment key={n.key}>
-              {i > 0 || strangers.length > 0 ? <Divider style={{ marginLeft: space.lg + TILE + space.sm + 4 }} /> : null}
+              {i > 0 || strangers.length > 0 || months.length > 0 ? <Divider style={{ marginLeft: space.lg + TILE + space.sm + 4 }} /> : null}
               <NeedsRow
                 onPress={() => setOpen(n)}
                 accessibilityLabel={`${n.name} differs from the bank by ${formatMoney(Math.abs(n.gapMinor), { currency: n.currency })}. ${why(n)}`}
@@ -334,6 +376,15 @@ export function NeedsYou() {
         }
       />
 
+      <MonthSheet
+        question={openMonth}
+        onClose={() => setOpenMonth(null)}
+        onSettle={(q, period) => {
+          state.settleMonthCheck(q.transactionId, period);
+          setOpenMonth(null);
+        }}
+      />
+
       <StrangerSheet
         account={openStranger}
         onClose={() => setOpenStranger(null)}
@@ -350,6 +401,89 @@ export function NeedsYou() {
   );
 }
 
+/** The payment's figure — money in GREEN with +, money out RED without a sign. */
+function MonthAmount({ q }: { q: MonthQuestion }) {
+  const { colors } = useTheme();
+  const foreign = q.foreignAmountMinor != null && q.foreignCurrency;
+  const figure = foreign
+    ? formatMoney(q.foreignAmountMinor!, { currency: q.foreignCurrency! })
+    : formatMoney(q.amountMinor);
+  return (
+    <Text variant="bodyStrong" color={q.income ? colors.completed : colors.danger}>
+      {q.income ? `+${figure}` : figure}
+    </Text>
+  );
+}
+
+/**
+ * "Which month is this for?" — the guess explained, the month before / of /
+ * after to pick from, and one button. Picking the month it is already in just
+ * confirms it; another month moves it (the money stays on the day it moved).
+ */
+function MonthSheet({
+  question,
+  onClose,
+  onSettle,
+}: {
+  question: MonthQuestion | null;
+  onClose: () => void;
+  onSettle: (q: MonthQuestion, period: string) => void;
+}) {
+  const { space } = useTheme();
+  const last = useRef<MonthQuestion | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  if (question && last.current?.transactionId !== question.transactionId) {
+    last.current = question;
+    if (picked !== null) setPicked(null);
+  }
+  const q = question ?? last.current;
+  if (!q) return null;
+  const choice = picked ?? q.period;
+  const chosen = q.choices.find((c) => c.period === choice)!;
+  const month = chosen.label.split(' ')[0];
+
+  return (
+    <BottomSheet
+      visible={question !== null}
+      onClose={onClose}
+      onDismiss={() => setPicked(null)}
+      eyebrow="NEEDS YOU"
+      title={`${q.lineName} — which month?`}
+      footer={
+        <GradientButton
+          label={choice === q.period ? `Yes, count it for ${month}` : `Move it to ${month}`}
+          icon="checkmark-circle-outline"
+          onPress={() => onSettle(q, choice)}
+        />
+      }
+    >
+      <View style={{ gap: space.md }}>
+        <Row justify="space-between" align="center">
+          <Text variant="body" tone="secondary">
+            {q.date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
+          </Text>
+          <MonthAmount q={q} />
+        </Row>
+        <Text variant="body">{q.explanation}</Text>
+        <PillSelect
+          label="COUNTS FOR"
+          singleRow
+          options={q.choices.map((c) => ({ key: c.period, label: c.label.split(' ')[0] }))}
+          selectedKey={choice}
+          onSelect={setPicked}
+        />
+        <Text variant="caption" tone="muted">
+          {chosen.taken
+            ? `${chosen.label} already has a ${q.lineName.toLowerCase()} payment — both will count there.`
+            : choice === q.period
+              ? 'Your balances don’t change either way — only which month’s budget it counts in.'
+              : `${q.choices.find((c) => c.period === q.period)!.label} will show it as not ${q.income ? 'received' : 'paid'} again. Balances don’t change.`}
+        </Text>
+      </View>
+    </BottomSheet>
+  );
+}
+
 /** One tappable line of the card: tile, title + reason (both wrap), trailing figure, chevron. */
 function NeedsRow({
   leading,
@@ -358,9 +492,12 @@ function NeedsRow({
   trailing,
   onPress,
   accessibilityLabel,
+  singleLineTitle = false,
 }: {
   leading: React.ReactNode;
   title: string;
+  /** Keep the title on one line (truncating) instead of wrapping. */
+  singleLineTitle?: boolean;
   subtitle: string;
   trailing: React.ReactNode;
   onPress: () => void;
@@ -381,7 +518,9 @@ function NeedsRow({
       <Row gap={space.sm + 4} align="center">
         {leading}
         <View style={{ flex: 1, gap: 2 }}>
-          <Text variant="bodyStrong">{title}</Text>
+          <Text variant="bodyStrong" numberOfLines={singleLineTitle ? 1 : undefined}>
+            {title}
+          </Text>
           <Text variant="caption" tone="secondary">
             {subtitle}
           </Text>

@@ -27,7 +27,7 @@ import {
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { alertMoment } from '~/features/accounts/logic/balanceCheckpoints';
 import { fundsNextMonth, paymentMonth } from '~/features/budget/logic/paymentMonth';
-import { formatPeriod, periodKey } from '~/features/budget/logic/planning';
+import { formatPeriod, periodKey, shiftPeriod } from '~/features/budget/logic/planning';
 import { draftDate } from '~/features/sms/logic/smsCategoryHints';
 import { parseEnabled } from '~/shared/lib/miniApps';
 import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
@@ -555,6 +555,8 @@ export default function SmsDraftModal() {
       houseId: houseScoped ? effectiveHouseId : null,
       fuel,
       period: periodOverride,
+      // The month picker was on screen, so the month is the user's answer.
+      monthChecked: forMonth?.shifted === true,
       // Only when the split is complete — a half-filled editor logs as an
       // ordinary single-line entry rather than silently dropping the parts.
       ...(splitting && splitValidation.valid
@@ -593,6 +595,8 @@ export default function SmsDraftModal() {
       houseId: houseScoped ? effectiveHouseId : null,
       fuel,
       period: periodOverride,
+      // The month picker was on screen, so the month is the user's answer.
+      monthChecked: forMonth?.shifted === true,
     });
     closeModal();
   };
@@ -983,8 +987,15 @@ export default function SmsDraftModal() {
               onSelect={(key) => setKeepCalendarMonth(key === 'date')}
             />
             <Text variant="caption" tone="muted">
-              {forMonth.timing === 'on_time' && targetLine && fundsNextMonth(targetLine)
-                ? `${targetLine.name} landing now is what ${formatPeriod(forMonth.period)} is spent from, so it counts as ${formatPeriod(forMonth.period)}'s.`
+              {/*
+                A pay-next-month salary is NAMED for the month it was earned
+                (1 Jul = June's salary, late) but counts for the month after,
+                which it is spent from. Say both, in the user's words.
+              */}
+              {targetLine && fundsNextMonth(targetLine)
+                ? `${formatPeriod(shiftPeriod(forMonth.period, -1))}'s ${targetLine.name.toLowerCase()}${
+                    forMonth.timing === 'late' ? ', a little late' : forMonth.timing === 'early' ? ', a little early' : ''
+                  }. ${formatPeriod(forMonth.period)} is spent from it, so it counts there.`
                 : forMonth.timing === 'late'
                 ? `${formatPeriod(forMonth.period)}'s ${targetLine?.name ?? 'payment'} hadn't arrived yet, so this looks like it came late.`
                 : `${targetLine?.name ?? 'This'} is due in ${formatPeriod(forMonth.period)}, so this looks like it was paid early.`}

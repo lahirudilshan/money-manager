@@ -1,135 +1,194 @@
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import React, { useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { Divider, Label, Row, Surface, Text } from '~/shared/components/ui';
+import { Label, Row, Text } from '~/shared/components/ui';
 import { formatMoney } from '~/shared/lib/money';
-import {
-  averageFraction,
-  budgetFraction,
-  historyBars,
-  historySummary,
-  type MonthlySpend,
-} from '~/features/budget/logic/spendHistory';
+import { historyBars, historySummary, monthLabel, type MonthlySpend } from '~/features/budget/logic/spendHistory';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
-/** How tall the plot area is. Enough to compare, small enough to sit under a form. */
-const PLOT_HEIGHT = 96;
+/** Height of the bar area; figures above the bars get LABEL_ROOM on top. */
+const PLOT_HEIGHT = 120;
+const LABEL_ROOM = 22;
 
 /**
- * The chart's own three-colour scale, softer than the theme's semantic colours.
- *
- * `colors.danger` (#DC2626) is an alert red — right for a destructive button,
- * far too loud across a dozen bars, where it reads as an emergency rather than
- * "a bit above average". These are muted, similar in weight to each other so no
- * one state shouts over the others, and distinguishable for the common forms of
- * colour blindness by lightness as well as hue.
- *
- * Deliberately local rather than added to the theme: they exist to be compared
- * with each other inside this chart, not to signal status anywhere else.
+ * Columns share the card's full width; below MIN_COLUMN each they stop
+ * shrinking and the chart scrolls instead. The bar is half its column, capped.
  */
-const SCALE = {
-  above: { light: '#C0453F', dark: '#A83A35' },
-  about: { light: '#B4801C', dark: '#9A6C15' },
-  below: { light: '#2F7D57', dark: '#28684A' },
-} as const;
+const MIN_COLUMN = 48;
+const MAX_BAR = 36;
+const GAP = 6;
+/** Strip right of the plot holding the "avg" / "plan" tags. */
+const GUTTER = 38;
+const TAG_HEIGHT = 22;
+/** Lines are their tag's colour, faded so the bars stay the first read. */
+const LINE_FADE = 0.3;
+/** The plan line: thin and faded yellow — a reference, not a mark. */
+const PLAN_FADE = 0.3;
+
+/** Two-digit hex alpha suffixes for theme colours. */
+const FADE = '40';
+const TINT = '22';
 
 /**
- * Width of one month's column.
+ * A bill's month-by-month spend, drawn as content for a card the caller owns
+ * (the bill screen puts this and the payment history in ONE card).
  *
- * Fixed rather than shared out across the available space, because dividing a
- * phone's width by a year gives ~25pt columns — too narrow for the figures the
- * chart exists to show, which then truncate to "10....". At a fixed width the
- * chart scrolls instead, and every bar stays readable however long the history
- * grows.
- */
-const BAR_WIDTH = 58;
-
-/** Roughly how many columns fit on a phone, used to clamp the arrow stepping. */
-const VISIBLE_BARS = 5;
-
-/** One column plus its gap — the distance a single arrow tap scrolls. */
-const STEP = BAR_WIDTH + 4;
-
-/**
- * A bill's month-by-month spend, as a small bar chart.
+ *   [↘] Oct was 12% lower than usual — 4.2K less.
+ *        35K   31K
+ *        ▇▇    ▇▇        - - - plan line
+ *        Sep   Oct
+ *              ▼12%
+ *   ── Plan 35K   ● Over plan
+ *   [ USUAL 33K ] [ RANGE 31K–35K ] [ VS PLAN −6% ]
  *
- * ## Why bars, and why relative to the peak
+ * Slim bars in the accent colour, a vertical gradient so they read as soft
+ * rather than as solid blocks; the selected month is full strength, the rest
+ * faded. A month over the plan turns red — the one colour that means "look".
+ * The plan is a dashed line explained in the legend, never a tag drawn on top
+ * of a bar's figure. The scale includes the plan, so the line always lands
+ * inside the plot.
  *
- * The question a recurring bill actually raises is "is this month normal?", and
- * that is a comparison between months — which is what bars are for. Heights are
- * scaled to the TALLEST month rather than to the budget, so an unusual month
- * stands out as the outlier it is; scaling to the budget would push every bar
- * to the ceiling the moment one month overran.
- *
- * The budget is a separate dashed line across the plot. That keeps two
- * different facts visually separate — what you spent, and what you meant to —
- * instead of collapsing both into one bar height.
- *
- * ## Why it can render nothing
- *
- * With one month of history there is no comparison to draw, and a lone bar
- * invites the eye to read a trend that does not exist. `historyBars` returns an
- * empty list below two months and this renders null, so a bill in its first
- * month simply looks finished rather than broken.
+ * Renders nothing below two months — one bar compares with nothing.
  */
 export function SpendHistoryChart({
   months,
   budgetMinor,
   currentPeriod,
+  income = false,
 }: {
   months: readonly MonthlySpend[];
   budgetMinor?: number | null;
-  /** The month being viewed, highlighted among the rest. */
+  /** The month being viewed, drawn full strength. */
   currentPeriod?: string;
+  /** Income line: more is good, and "over plan" is not a warning. */
+  income?: boolean;
 }) {
-  const { colors, space } = useTheme();
-
+  const { colors, space, radius } = useTheme();
   const bars = historyBars(months, { budgetMinor, currentPeriod });
+  const scroller = useRef<ScrollView>(null);
+  /** Measured width of the chart row — the columns divide it. */
+  const [width, setWidth] = useState(0);
+  const [offset, setOffset] = useState(Number.MAX_SAFE_INTEGER);
   if (bars.length === 0) return null;
 
-  const budgetAt = budgetFraction(months, budgetMinor);
-  const summary = historySummary(months);
-  const averageAt = averageFraction(months);
-  /** More months than fit on a phone at a readable bar width. */
-  const scrollable = bars.length > VISIBLE_BARS;
+  const n = bars.length;
+  const fitted = width > 0 ? (width - (n - 1) * GAP) / n : MIN_COLUMN;
+  // (width is the ScrollView's, already net of the tag strip beside it.)
+  const COLUMN = Math.max(fitted, MIN_COLUMN);
+  const BAR = Math.min(Math.round(COLUMN * 0.5), MAX_BAR);
+  const STEP = COLUMN + GAP;
+  const scrollable = width > 0 && fitted < MIN_COLUMN;
+  const visible = scrollable ? Math.max(Math.floor((width + GAP) / STEP), 1) : n;
+  const maxOffset = Math.max(n - visible, 0);
+  const at = Math.min(offset, maxOffset);
 
-  /*
-   * Stepping the chart one month per tap.
-   *
-   * `offset` counts bars from the left rather than pixels, so the arrows move
-   * by exactly one column whatever the history's length, and the disabled
-   * states know when there is genuinely nothing further to show.
-   */
-  const scroller = useRef<ScrollView>(null);
-  const [offset, setOffset] = useState(Math.max(bars.length - VISIBLE_BARS, 0));
-  const maxOffset = Math.max(bars.length - VISIBLE_BARS, 0);
+  const summary = historySummary(months)!;
+  const plan = budgetMinor && budgetMinor > 0 ? budgetMinor : null;
+  const peak = Math.max(...bars.map((b) => b.totalMinor), 0);
+  // Include the plan in the scale unless it's wildly above everything spent.
+  const scaleMax = Math.max(peak, plan && plan <= peak * 2 ? plan : 0) || 1;
+  const planAt = plan && plan <= peak * 2 ? plan / scaleMax : null;
+  const avgAt = summary.averageMinor > 0 ? summary.averageMinor / scaleMax : null;
+  const hasCurrent = bars.some((b) => b.current);
+  const short = (minor: number) => formatMoney(minor, { compact: true, showCurrency: false });
+  const lineTags: { key: string; label: string; value: string; color: string; bottom: number }[] = [];
+  if (avgAt !== null) {
+    lineTags.push({ key: 'avg', label: 'avg', value: short(summary.averageMinor), color: colors.inkMuted, bottom: avgAt * PLOT_HEIGHT });
+  }
+  if (planAt !== null && plan) {
+    lineTags.push({ key: 'plan', label: 'plan', value: short(plan), color: colors.pending, bottom: planAt * PLOT_HEIGHT });
+  }
+  if (lineTags.length === 2) {
+    const [lo, hi] = [...lineTags].sort((a, b) => a.bottom - b.bottom);
+    const gap = hi.bottom - lo.bottom;
+    if (gap < TAG_HEIGHT) {
+      const push = (TAG_HEIGHT - gap) / 2;
+      hi.bottom += push;
+      lo.bottom -= push;
+    }
+  }
+  for (const tag of lineTags) {
+    tag.bottom = Math.min(Math.max(tag.bottom, TAG_HEIGHT / 2), PLOT_HEIGHT + LABEL_ROOM - TAG_HEIGHT / 2);
+  }
+  const isOver = (total: number) => !income && plan !== null && total > plan * 1.02;
+  const anyOver = bars.some((b) => isOver(b.totalMinor));
+  const plotWidth = bars.length * COLUMN + (bars.length - 1) * GAP;
 
   const step = (direction: 1 | -1) => {
-    const next = Math.min(Math.max(offset + direction, 0), maxOffset);
+    const next = Math.min(Math.max(at + direction, 0), maxOffset);
     setOffset(next);
     scroller.current?.scrollTo({ x: next * STEP, animated: true });
   };
 
-  return (
-    <View style={{ gap: space.sm }}>
-      {/* Just the heading. The month-on-month figure that sat here is already
-          printed inside the current bar, and the AVERAGE row below gives the
-          baseline — a third restatement in red read as an alert. */}
-      <Label>LAST {bars.length} MONTHS</Label>
+  const latest = bars[bars.length - 1];
+  const takeaway = (() => {
+    const name = monthLabel(latest.period);
+    if (summary.vsAveragePct === null) return null;
+    const pct = Math.abs(summary.vsAveragePct);
+    if (pct < 5) {
+      return { text: `${name} was right on your usual.`, color: colors.accent, icon: 'checkmark' as const };
+    }
+    const up = summary.vsAveragePct > 0;
+    const good = income ? up : !up;
+    return {
+      text: `${name} was ${pct}% ${up ? 'higher' : 'lower'} than usual — ${formatMoney(Math.abs(summary.vsAverageMinor), { compact: true })} ${up ? 'more' : 'less'}.`,
+      color: good ? colors.completed : colors.danger,
+      icon: up ? ('trending-up' as const) : ('trending-down' as const),
+    };
+  })();
 
-      <Surface>
-        <Row gap={space.xs} align="center">
-        {/* Step one month at a time. A chart that only free-scrolls hides how
-            far back it goes; a tap that always advances exactly one bar makes
-            the history walkable rather than something to swipe at. */}
+  const steady = summary.lowMinor === summary.highMinor;
+  const vsPlanPct = plan ? Math.round((summary.averageMinor / plan - 1) * 100) : null;
+  const stats: { label: string; value: string; color?: string}[] = [
+    { label: 'USUAL', value: formatMoney(summary.averageMinor, { compact: true }) },
+    {
+      label: 'RANGE',
+      value: steady
+        ? 'Steady'
+        : `${formatMoney(summary.lowMinor, { compact: true, showCurrency: false })}–${formatMoney(summary.highMinor, { compact: true, showCurrency: false })}`,
+    },
+  ];
+  if (vsPlanPct !== null) {
+    const good = Math.abs(vsPlanPct) < 3 ? null : income ? vsPlanPct > 0 : vsPlanPct < 0;
+    stats.push({
+      label: 'VS PLAN',
+      value: Math.abs(vsPlanPct) < 3 ? 'On plan' : `${vsPlanPct > 0 ? '+' : '−'}${Math.abs(vsPlanPct)}%`,
+      color: good === null ? colors.ink : good ? colors.completed : colors.danger,
+    });
+  }
+
+  return (
+    <View style={{ gap: space.md }}>
+      {takeaway ? (
+        <Row gap={space.sm} align="center">
+          <View
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 9,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: takeaway.color + TINT,
+            }}
+          >
+            <Ionicons name={takeaway.icon} size={16} color={takeaway.color} />
+          </View>
+          <Text variant="small" style={{ flex: 1, fontWeight: '600' }}>
+            {takeaway.text}
+          </Text>
+        </Row>
+      ) : null}
+
+      <Row gap={space.xs} align="center">
         {scrollable ? (
           <Pressable
             onPress={() => step(-1)}
-            disabled={offset <= 0}
+            disabled={at <= 0}
             accessibilityRole="button"
             accessibilityLabel="Earlier months"
             hitSlop={8}
-            style={{ opacity: offset <= 0 ? 0.25 : 1 }}
+            style={{ opacity: at <= 0 ? 0.25 : 1 }}
           >
             <Ionicons name="chevron-back" size={18} color={colors.inkMuted} />
           </Pressable>
@@ -137,272 +196,256 @@ export function SpendHistoryChart({
 
         <ScrollView
           horizontal
-          showsHorizontalScrollIndicator={false}
-          /* Opens showing the LATEST month, which is the one being asked about;
-             older months are a scroll back through time. */
-          contentContainerStyle={{ flexDirection: 'column' }}
           ref={scroller}
-          onLayout={() => scroller.current?.scrollToEnd({ animated: false })}
-          onScroll={(event) =>
-            setOffset(Math.round(event.nativeEvent.contentOffset.x / STEP))
-          }
+          showsHorizontalScrollIndicator={false}
+          scrollEnabled={scrollable}
+          onLayout={(event) => {
+            setWidth(event.nativeEvent.layout.width);
+            scroller.current?.scrollToEnd({ animated: false });
+          }}
+          onScroll={(event) => setOffset(Math.round(event.nativeEvent.contentOffset.x / STEP))}
           scrollEventThrottle={16}
           style={{ flex: 1 }}
         >
-        <View
-          style={{
-            height: PLOT_HEIGHT,
-            position: 'relative',
-            justifyContent: 'flex-end',
-            /* Sized to the bars, so the reference lines below (left:0/right:0)
-               span the whole scrolled history rather than only the viewport. */
-            width: bars.length * BAR_WIDTH + (bars.length - 1) * space.xs,
-          }}
-        >
-          {/* The AVERAGE, drawn across the plot so "is this month normal?" is
-              answered by looking at the bars rather than by reading a figure
-              elsewhere and holding it in mind. */}
-          {averageAt !== null ? (
-            <View
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                left: 0,
-                right: 0,
-                bottom: averageAt * PLOT_HEIGHT,
-                /* Above the bars. They are opaque, so a line drawn behind them
-                   is invisible exactly where it matters — crossing a bar is how
-                   you see which side of the average that month fell. */
-                zIndex: 2,
-                borderTopWidth: 1,
-                borderTopColor: colors.inkMuted,
-                borderStyle: 'dashed',
-                opacity: 0.55,
-              }}
-            >
-              {/* Labelled in place, so the line does not depend on the legend
-                  below to be identifiable. */}
-              <Text
-                variant="caption"
-                tone="muted"
-                style={{ fontSize: 9, marginTop: -12, marginLeft: 2 }}
-              >
-                avg
-              </Text>
-            </View>
-          ) : null}
-
-          {/* The budget line, drawn behind the bars so it never hides one. */}
-          {budgetAt !== null ? (
-            <View
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                left: 0,
-                right: 0,
-                bottom: budgetAt * PLOT_HEIGHT,
-                borderTopWidth: 1,
-                borderTopColor: colors.inkMuted,
-                borderStyle: 'dashed',
-                opacity: 0.6,
-              }}
-            />
-          ) : null}
-
-          {/* `align="stretch"` so each column fills the plot height; the bar
-              inside then sits on the floor at its own height. With flex-end the
-              column shrank to fit the bar and every bar drew the same size. */}
-          <Row gap={space.xs} align="stretch" style={{ height: '100%' }}>
-            {bars.map((bar) => (
-              <View key={bar.period} style={{ width: BAR_WIDTH, justifyContent: 'flex-end' }}>
-                {/* The figure sits ON the chart, so a bar's height never has to
-                    be converted to money by eye — which is the whole reason to
-                    look at a bill's history in the first place. */}
-                {/* The month's own figure, above its bar. Compact so a year of
-                    them fits: "9.1K" rather than "LKR 9,100". */}
-                <Text
-                  variant="caption"
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.7}
-                  style={{
-                    textAlign: 'center',
-                    marginBottom: 3,
-                    fontSize: 12,
-                    fontWeight: '700',
-                    // Full ink: these are the chart's primary figures, and at
-                    // muted grey they receded behind the labels beneath them.
-                    color: colors.ink,
-                  }}
-                >
-                  {formatMoney(bar.totalMinor, { compact: true, showCurrency: false })}
-                </Text>
+          <View style={{ width: plotWidth }}>
+            <View style={{ height: PLOT_HEIGHT + LABEL_ROOM, justifyContent: 'flex-end' }}>
+              <View style={{ height: PLOT_HEIGHT }}>
+                {/* Faint gridlines and a baseline give the bars a floor to stand on. */}
+                {[0.5, 1]
+                  // A gridline under the avg/plan line would grey it out — skip it.
+                  .filter((g) => ![avgAt, planAt].some((at) => at !== null && Math.abs(at - g) * PLOT_HEIGHT < 4))
+                  .map((g) => (
+                  <View
+                    key={g}
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      bottom: g * PLOT_HEIGHT,
+                      height: 1,
+                      backgroundColor: colors.hairline,
+                      opacity: 0.5,
+                    }}
+                  />
+                ))}
                 <View
-                  accessibilityLabel={`${bar.label}, ${formatMoney(bar.totalMinor)}`}
-                  style={{
-                    /* The delta sits toward the BOTTOM of the bar, clear of
-                       the month's own total printed just above the bar's top
-                       edge — at the top the two figures crowded each other. */
-                    justifyContent: 'flex-end',
-                    alignItems: 'center',
-                    paddingBottom: 6,
-                    /* A floor of 2px so a month that cost almost nothing is
-                       still visibly a month, not a gap in the chart. */
-                    height: Math.max(bar.fraction * PLOT_HEIGHT, 2),
-                    borderRadius: 4,
-                    /* Coloured against the AVERAGE, which is the comparison
-                       the chart is actually making: red above what this bill
-                       usually costs, amber around it, green below. Colouring by
-                       budget instead put a whole year in red on a line that was
-                       simply budgeted low, saying nothing about any one month.
+                  style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, backgroundColor: colors.hairline }}
+                />
+                {/* The average: a faint grey dashed line, so "is this month normal?"
+                    reads off the bars without competing with the plan line. */}
+                {avgAt !== null ? (
+                  <View
+                    pointerEvents="none"
+                    style={{
+                      position: 'absolute',
+                      left: -4,
+                      right: -4,
+                      bottom: avgAt * PLOT_HEIGHT,
+                    }}
+                  >
+                    <Dashes color={colors.inkMuted} thickness={1} opacity={LINE_FADE} />
+                  </View>
+                ) : null}
+                {planAt !== null ? (
+                  <View
+                    pointerEvents="none"
+                    style={{
+                      position: 'absolute',
+                      left: -4,
+                      right: -4,
+                      bottom: planAt * PLOT_HEIGHT,
+                    }}
+                  >
+                    <Dashes color={colors.pending} thickness={1} opacity={PLAN_FADE} />
+                  </View>
+                ) : null}
 
-                       Full opacity throughout — the earlier pale treatment used
-                       `surfaceSunken` (#EEF2F6), near enough to white that a
-                       tall bar read as shorter than a solid one beside it. */
-                    backgroundColor: SCALE[bar.vsAverage].light,
-                    /* No dimming: fading a past month faded the figure printed
-                       on it too. The current month is marked by its outline
-                       instead, which costs the text nothing. */
-                    /* The current month is ringed in a DARKER SHADE OF ITS OWN
-                       colour, not black. Black read as an error state against
-                       these fills; this marks "you are here" while staying part
-                       of the same scale.
+                {/* Bars after the lines and on top, so avg/plan run BEHIND them. */}
+                <Row gap={GAP} align="flex-end" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 3 }}>
+                  {bars.map((bar) => {
+                    const over = isOver(bar.totalMinor);
+                    const base = over ? colors.danger : colors.accent;
+                    const strong = bar.current || !hasCurrent;
+                    const h = Math.max((bar.totalMinor / scaleMax) * PLOT_HEIGHT, 4);
+                    return (
+                      <View key={bar.period} style={{ width: COLUMN, alignItems: 'center' }}>
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.7}
+                          variant="caption"
+                          style={{
+                            // Card-coloured patch so the avg/plan lines pass BEHIND the figure.
+                            backgroundColor: colors.surface,
+                            paddingHorizontal: 3,
+                            marginBottom: 5,
+                            fontSize: 12,
+                            fontWeight: '700',
+                            color: over ? colors.danger : strong ? colors.ink : colors.inkSecondary,
+                            fontVariant: ['tabular-nums'],
+                          }}
+                        >
+                          {formatMoney(bar.totalMinor, { compact: true, showCurrency: false })}
+                        </Text>
+                        {/* Solid card-coloured backing: the gradient is translucent, and
+                            without it the avg/plan lines showed through the bar. */}
+                        <View
+                          style={{
+                            width: BAR,
+                            height: h,
+                            borderRadius: 7,
+                            borderBottomLeftRadius: 3,
+                            borderBottomRightRadius: 3,
+                            overflow: 'hidden',
+                            backgroundColor: colors.surface,
+                          }}
+                        >
+                          <LinearGradient
+                            accessibilityLabel={`${bar.label}, ${formatMoney(bar.totalMinor)}${over ? ', over plan' : ''}`}
+                            colors={strong ? [base, base + '99'] : [base + '99', base + FADE]}
+                            style={{ flex: 1 }}
+                          />
+                        </View>
+                      </View>
+                    );
+                  })}
+                </Row>
+              </View>
+            </View>
 
-                       An outline rather than the dimming used before, because
-                       fading a bar fades the figure printed inside it too. */
-                    borderWidth: bar.current ? 2 : 0,
-                    borderColor: SCALE[bar.vsAverage].dark,
-                  }}
-                >
-                  {/* The month-on-month CHANGE, printed inside the bar it
-                      belongs to — the axis below stays a clean row of month
-                      names instead of carrying a second row of figures. Hidden
-                      on a bar too short to hold text without overflowing it. */}
-                  {bar.changeMinor !== null && bar.fraction > 0.25 ? (
+            <Row gap={GAP} style={{ marginTop: space.sm }} align="flex-start">
+              {bars.map((bar) => {
+                const pct = bar.changePct;
+                const up = (bar.changeMinor ?? 0) > 0;
+                const good = income ? up : !up;
+                const show = pct !== null && Math.abs(pct) >= 1;
+                return (
+                  <View key={bar.period} style={{ width: COLUMN, alignItems: 'center', gap: 2 }}>
                     <Text
                       variant="caption"
                       numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.6}
                       style={{
-                        fontSize: 11,
-                        fontWeight: '700',
-                        // White on the solid fills, so it reads on danger and
-                        // accent alike; the pale past-month bars take ink.
-                        // The fills are deep enough that white clears WCAG AA
-                        // against all three; the earlier pastels did not, which
-                        // is why the figures inside the bars were hard to read.
-                        color: '#FFFFFF',
+                        fontSize: 12,
+                        fontWeight: bar.current ? '800' : '600',
+                        color: bar.current ? colors.ink : colors.inkSecondary,
                       }}
                     >
-                      {bar.changeMinor > 0 ? '+' : bar.changeMinor < 0 ? '−' : ''}
-                      {formatMoney(Math.abs(bar.changeMinor), {
-                        compact: true,
-                        showCurrency: false,
-                      })}
+                      {bar.label}
                     </Text>
-                  ) : null}
-                </View>
+                    <Text
+                      variant="caption"
+                      numberOfLines={1}
+                      style={{
+                        fontSize: 10,
+                        fontWeight: '700',
+                        color: show ? (good ? colors.completed : colors.danger) : 'transparent',
+                      }}
+                    >
+                      {show ? `${up ? '▲' : '▼'}${Math.abs(pct!)}%` : '·'}
+                    </Text>
+                  </View>
+                );
+              })}
+            </Row>
+          </View>
+        </ScrollView>
+
+        {/*
+          Line labels, in their own strip right of the plot so they never sit
+          on a bar's figure. Each tag is centred on its line's height; when avg
+          and plan land close together they're nudged apart to stay legible.
+        */}
+        {lineTags.length > 0 ? (
+          <View style={{ width: GUTTER, height: PLOT_HEIGHT + LABEL_ROOM, alignSelf: 'flex-start' }}>
+            {lineTags.map((tag) => (
+              <View
+                key={tag.key}
+                style={{ position: 'absolute', left: 4, right: 0, bottom: tag.bottom - TAG_HEIGHT / 2, height: TAG_HEIGHT, justifyContent: 'center' }}
+              >
+                <Text style={{ fontSize: 9, lineHeight: 10, fontWeight: '700', color: tag.color }}>{tag.label}</Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                  style={{ fontSize: 10, lineHeight: 12, fontWeight: '700', color: tag.color, fontVariant: ['tabular-nums'] }}
+                >
+                  {tag.value}
+                </Text>
               </View>
             ))}
-          </Row>
-        </View>
-
-        <Row gap={space.xs} style={{ marginTop: space.xs }} align="flex-start">
-          {bars.map((bar) => (
-            <View key={bar.period} style={{ width: BAR_WIDTH, alignItems: 'center' }}>
-              <Text
-                variant="caption"
-                numberOfLines={1}
-                style={{
-                  fontSize: 12,
-                  fontWeight: bar.current ? '700' : '600',
-                  color: bar.current ? colors.ink : colors.inkSecondary,
-                }}
-              >
-                {bar.label}
-              </Text>
-              {/* Movement since the month before, so the direction of travel is
-                  legible bar by bar rather than only in the total. */}
-
-            </View>
-          ))}
-        </Row>
-        </ScrollView>
+          </View>
+        ) : null}
 
         {scrollable ? (
           <Pressable
             onPress={() => step(1)}
-            disabled={offset >= maxOffset}
+            disabled={at >= maxOffset}
             accessibilityRole="button"
             accessibilityLabel="Later months"
             hitSlop={8}
-            style={{ opacity: offset >= maxOffset ? 0.25 : 1 }}
+            style={{ opacity: at >= maxOffset ? 0.25 : 1 }}
           >
             <Ionicons name="chevron-forward" size={18} color={colors.inkMuted} />
           </Pressable>
         ) : null}
-        </Row>
+      </Row>
 
-        {/* Three words against three swatches, centred. The colours are
-            relative to the average, and the "avg" line in the plot says what
-            they are relative TO — so the legend need not repeat it. */}
-        <Row gap={space.md} justify="center" style={{ marginTop: space.sm }}>
-          {(
-            [
-              ['above', 'Higher'],
-              ['about', 'Typical'],
-              ['below', 'Lower'],
-            ] as const
-          ).map(([key, label]) => (
-            <Row key={key} gap={4} align="center">
-              <View
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: 2,
-                  backgroundColor: SCALE[key].light,
-                }}
-              />
+      {/* No Avg/Plan legend: each line is labelled at its right end in the chart. */}
+      {anyOver ? (
+        <Row gap={space.lg} justify="center">
+          {anyOver ? (
+            <Row gap={6} align="center">
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.danger }} />
               <Text variant="caption" tone="muted">
-                {label}
+                Over plan
               </Text>
             </Row>
-          ))}
+          ) : null}
         </Row>
+      ) : null}
 
-        {/* Breathing room on BOTH sides, so the rule separates the legend from
-            the figures rather than sitting tight against one of them. */}
-        <Divider style={{ marginTop: space.lg, marginBottom: space.md }} />
+      <Row gap={space.sm}>
+        {stats.map((stat) => (
+          <View
+            key={stat.label}
+            style={{
+              flex: 1,
+              gap: 2,
+              paddingVertical: space.sm,
+              paddingHorizontal: space.md,
+              borderRadius: radius.md,
+              backgroundColor: colors.surfaceSunken,
+            }}
+          >
+            <Label>{stat.label}</Label>
+            <Text
+              variant="small"
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.7}
+              color={stat.color ?? colors.ink}
+              style={{ fontWeight: '700', fontVariant: ['tabular-nums'] }}
+            >
+              {stat.value}
+            </Text>
+          </View>
+        ))}
+      </Row>
+    </View>
+  );
+}
 
-        {/* The three figures worth knowing about a recurring bill: what it
-            usually costs, and the range it moves between. Plain words — the
-            earlier "DEAREST"/"CHEAPEST" pair read as shop language rather than
-            as the two ends of this bill's own range. */}
-        {summary ? (
-          <Row justify="space-between" style={{ marginTop: space.sm }}>
-            <View>
-              <Label>AVERAGE</Label>
-              <Text variant="small" style={{ fontWeight: '700' }}>
-                {formatMoney(summary.averageMinor)}
-              </Text>
-            </View>
-            <View style={{ alignItems: 'center' }}>
-              <Label>LOWEST</Label>
-              <Text variant="small" color={SCALE.below.light} style={{ fontWeight: '700' }}>
-                {formatMoney(summary.lowMinor)}
-              </Text>
-            </View>
-            <View style={{ alignItems: 'flex-end' }}>
-              <Label>HIGHEST</Label>
-              <Text variant="small" color={SCALE.above.light} style={{ fontWeight: '700' }}>
-                {formatMoney(summary.highMinor)}
-              </Text>
-            </View>
-          </Row>
-        ) : null}
-      </Surface>
-
+/**
+ * A horizontal dashed line built from segments. iOS ignores `borderStyle:
+ * 'dashed'` on a single-side border, which left the avg/plan lines invisible.
+ * Fills its parent's width; extra segments are clipped.
+ */
+function Dashes({ color, thickness, opacity }: { color: string; thickness: number; opacity: number }) {
+  return (
+    <View style={{ flexDirection: 'row', overflow: 'hidden', height: thickness, opacity, gap: 3 }}>
+      {Array.from({ length: 80 }, (_, i) => (
+        <View key={i} style={{ width: 5, height: thickness, borderRadius: thickness / 2, backgroundColor: color }} />
+      ))}
     </View>
   );
 }

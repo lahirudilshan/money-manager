@@ -4,7 +4,7 @@
  */
 
 import { and, asc, desc, eq, exists, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { db } from '~/db/client';
+import { db, expoDb } from '~/db/client';
 import {
   cards,
   categories,
@@ -76,6 +76,15 @@ export const cardRepo = {
   },
   remove(id: string): void {
     db.delete(cards).where(eq(cards.id, id)).run();
+  },
+  /** Persist a new order — the Accounts screen's drag-to-reorder. */
+  reorder(orderedIds: readonly string[]): void {
+    orderedIds.forEach((id, index) => {
+      db.update(cards)
+        .set({ sortOrder: index, updatedAt: now() })
+        .where(eq(cards.id, id))
+        .run();
+    });
   },
 };
 
@@ -745,9 +754,11 @@ export const stateRepo = {
       houseId?: string | null;
       /** What the tick cost when no actual is typed — see `setStatus`. */
       paidAmountMinor?: number | null;
+      /** When the payment HAPPENED (the date the user picked), else now. */
+      date?: Date | null;
     },
   ): void {
-    const statusTimestamps = { completedAt: input.status === 'paid' ? now() : null };
+    const statusTimestamps = { completedAt: input.status === 'paid' ? (input.date ?? now()) : null };
     const paidAmountMinor = input.status === 'paid' ? (input.paidAmountMinor ?? null) : null;
 
     const patch: Partial<typeof subcategoryStates.$inferInsert> = {
@@ -920,8 +931,49 @@ export const accountMoveRepo = {
     }
   },
 
-  /** Records a move once: a re-delivered message (same fingerprint) is ignored. */
+  /**
+   * Records a move once: a re-delivered message (same fingerprint) is ignored.
+   *
+   * A move the BANK reports (it carries a fingerprint) that the user already
+   * typed by hand — same destination, same amount, within a day, not yet tied
+   * to a message — IS that move: the typed one takes the bank's fingerprint
+   * and time instead of a second move being added. Without this, typing a
+   * top-up and then letting Smart Detect confirm both banks' alerts moved the
+   * money twice.
+   */
   create(input: Omit<NewAccountMove, 'id'>): boolean {
+    if (input.fingerprint) {
+      const when = new Date(input.date).getTime();
+      const typed = expoDb.getFirstSync<{ id: string; from_card_id: string | null; sent_minor: number | null }>(
+        `SELECT id, from_card_id, sent_minor FROM account_moves
+          WHERE deleted_at IS NULL AND fingerprint IS NULL
+            AND to_card_id = ? AND IFNULL(to_leg, '') = IFNULL(?, '') AND amount_minor = ?
+            AND ABS(date - ?) <= 86400000
+            AND (from_card_id IS NULL OR ? IS NULL OR from_card_id = ?)
+          ORDER BY ABS(date - ?) LIMIT 1`,
+        input.toCardId,
+        input.toLeg ?? null,
+        input.amountMinor,
+        when,
+        input.fromCardId ?? null,
+        input.fromCardId ?? null,
+        when,
+      );
+      if (typed) {
+        db.update(accountMoves)
+          .set({
+            fingerprint: input.fingerprint,
+            date: input.date,
+            period: input.period,
+            fromCardId: typed.from_card_id ?? input.fromCardId ?? null,
+            sentMinor: typed.sent_minor ?? input.sentMinor ?? null,
+            updatedAt: new Date(),
+          })
+          .where(eq(accountMoves.id, typed.id))
+          .run();
+        return true;
+      }
+    }
     const result = db
       .insert(accountMoves)
       .values({ ...input, id: createId() })

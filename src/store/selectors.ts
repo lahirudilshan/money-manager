@@ -11,7 +11,7 @@
  */
 
 import { isIncomeCategory } from '~/features/budget/logic/incomeCategory';
-import { isDeclaredTwin } from '~/features/budget/logic/foreignPlan';
+import { isDeclaredTwin, isForeignLine } from '~/features/budget/logic/foreignPlan';
 import {
   buildSchedule,
   paymentsElapsed,
@@ -494,7 +494,22 @@ export function selectTotalIncome(state: AppState): Minor {
   const onBoard = sumMinor(
     incomeLines
       .filter(({ line }) => !state.incomes.some((income) => isDeclaredTwin(line, income)))
-      .map(({ line, actual }) => Math.max(line.plannedMinor, actual - (absorbed.get(line.id) ?? 0))),
+      .map(({ line, actual }) => {
+        const received = actual - (absorbed.get(line.id) ?? 0);
+        /*
+         * A foreign-currency line that has arrived IN FULL counts what landed.
+         * Its plan is the foreign amount at TODAY's rate, so max(plan, arrival)
+         * re-valued September's $2,500 (750K when it landed) at December's
+         * rate — every past month's income drifted with the exchange rate.
+         */
+        if (isForeignLine(line)) {
+          const foreignIn = arrivals
+            .filter((t) => t.subcategoryId === line.id && t.foreignCurrency === line.foreignCurrency)
+            .reduce((sum, t) => sum + (t.foreignAmountMinor ?? 0), 0);
+          if (foreignIn >= line.foreignAmountMinor) return received;
+        }
+        return Math.max(line.plannedMinor, received);
+      }),
   );
 
   return declared + onBoard;
@@ -684,7 +699,17 @@ export function selectAccountLedgers(state: AppState): Map<string, AccountLedger
     lines,
     states: history.states.map((state) => ({
       ...state,
-      eventAt: smsMomentOf(state.note),
+      /*
+       * When the money moved. A tick paid BEFORE the month it is for — next
+       * month's salary ticked on 25 Sep, rent paid early — moved the account
+       * that day, not on the 1st of the month it funds; without this a salary
+       * typed by hand was missing from the balance for a whole month while the
+       * same salary from SMS was not. A tick on a PAST month keeps its month
+       * (its completedAt is just when the user got round to ticking it).
+       */
+      eventAt:
+        smsMomentOf(state.note) ??
+        (state.completedAt && periodKey(new Date(state.completedAt)) < state.period ? new Date(state.completedAt) : null),
     })),
     transactions: history.transactions.map(withForeignAmount),
     transfers: history.transfers,
@@ -1155,28 +1180,6 @@ export function selectReminders(state: AppState, today = new Date()): ReminderVi
        */
       if (isOngoing(sub.frequency) && sub.plannedMinor <= 0) continue;
 
-      const status: SubcategoryStatus =
-        (state.states.get(sub.id)?.status as SubcategoryStatus) ?? 'pending';
-      /*
-       * Done means done — by whichever rule this line's kind uses.
-       *
-       * A dated bill is done when ticked; a budgeted ongoing line is done when
-       * its spending reaches the budget. Testing `status` alone would leave a
-       * fully-spent Weligama transfer sitting in "Coming up" for the rest of
-       * the month, which is the permanent-overdue problem the old exclusion
-       * existed to prevent.
-       */
-      if (
-        isObligationMet({
-          frequency: sub.frequency,
-          status,
-          plannedMinor: sub.plannedMinor,
-          actualMinor: state.transactionTotals.get(sub.id) ?? null,
-        })
-      ) {
-        continue;
-      }
-
       // A flexible bill has no fixed date, so it can never be "overdue" and
       // must not appear in the due-date reminder list.
       const effectiveDueDay = sub.dueDay ?? category.dueDay;
@@ -1197,6 +1200,44 @@ export function selectReminders(state: AppState, today = new Date()): ReminderVi
        * settled bill cannot roll forward and reappear as upcoming.
        */
       const dueDate = nextDueDate(effectiveDueDay, today);
+      /*
+       * Paid or not is judged in the month the reminder is FOR — the month of
+       * `dueDate` — not the month being browsed. "Coming up" is about today;
+       * reading October's board while December's dates were shown listed every
+       * December budget as untouched and due "Today" on a past month's screen.
+       */
+      const forPeriod = periodKey(dueDate);
+      const onScreen = forPeriod === state.period;
+      const monthState = onScreen
+        ? state.states.get(sub.id)
+        : (state.history?.states ?? []).find((st) => st.subcategoryId === sub.id && st.period === forPeriod);
+      const monthActual = onScreen
+        ? (state.transactionTotals.get(sub.id) ?? null)
+        : (state.history?.transactions ?? [])
+            .filter((t) => t.subcategoryId === sub.id && t.period === forPeriod && t.deletedAt == null)
+            .reduce<number | null>((sum, t) => (sum ?? 0) + t.amountMinor, null);
+      const status: SubcategoryStatus = (monthState?.status as SubcategoryStatus) ?? 'pending';
+      /*
+       * Done means done — by whichever rule this line's kind uses.
+       *
+       * A dated bill is done when ticked; a budgeted ongoing line is done when
+       * its spending reaches the budget. Testing `status` alone would leave a
+       * fully-spent Weligama transfer sitting in "Coming up" for the rest of
+       * the month, which is the permanent-overdue problem the old exclusion
+       * existed to prevent.
+       */
+      if (
+        isObligationMet({
+          frequency: sub.frequency,
+          status,
+          plannedMinor: sub.plannedMinor,
+          actualMinor: monthActual,
+        })
+      ) {
+        continue;
+      }
+
+
       reminders.push({
         subcategory: sub,
         categoryName: category.name,
@@ -1210,7 +1251,10 @@ export function selectReminders(state: AppState, today = new Date()): ReminderVi
          * bill can legitimately be logged at 0 (a waived charge), and the
          * reminder should then show what is still PLANNED, not the zero.
          */
-        amountMinor: state.states.get(sub.id)?.actualMinor || sub.plannedMinor,
+        // A part-spent budget is owed only what is LEFT of it.
+        amountMinor: isOngoing(sub.frequency)
+          ? Math.max(0, sub.plannedMinor - (monthActual ?? 0))
+          : monthState?.actualMinor || sub.plannedMinor,
         status,
         dueDate,
         daysUntil: daysUntil(dueDate, today),

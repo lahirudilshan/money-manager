@@ -12,7 +12,6 @@ import {
   UIManager,
   View,
 } from 'react-native';
-import { Pressable as GHPressable } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { BillFields, useBillDraft } from '~/features/budget/components/BillFields';
@@ -30,7 +29,8 @@ import {
   type BoardTotals,
   type PlanHealth,
 } from '~/features/budget/logic/planning';
-import { DragReorderList } from '~/shared/components/DragReorderList';
+import * as Haptics from 'expo-haptics';
+import { ArrangeList, ArrangeToggle } from '~/shared/components/ArrangeList';
 import { isForeignLine } from '~/features/budget/logic/foreignPlan';
 import { expectedDateFor, fundsNextMonth } from '~/features/budget/logic/paymentMonth';
 import { computePlanInsights, type DueLine, type PlanInsights } from '~/features/budget/logic/planInsights';
@@ -73,7 +73,7 @@ const animate = () =>
  * rather than a stray tap on a screen whose every other gesture navigates.
  */
 export default function ListScreen() {
-  const { colors, space } = useTheme();
+  const { colors, radius, space } = useTheme();
   const tabClearance = useTabBarClearance();
   /*
    * NO scroll-to-top on this tab, deliberately.
@@ -158,19 +158,15 @@ export default function ListScreen() {
     }, []),
   );
   /**
-   * True for the duration of a card drag.
-   *
-   * While it is set, EVERY card renders collapsed regardless of the user's own
-   * choices — an expanded category is several hundred points tall, so dragging
-   * one meant scrolling blind past a wall of bills with no sense of where the
-   * card would land. Collapsed, the whole board is short uniform rows and the
-   * destination is visible.
-   *
-   * The user's own `collapsed` set is untouched, so releasing restores exactly
-   * what they had open. Kept separate from that set rather than folded into it
-   * for precisely that reason.
+   * What is being arranged, if anything: the categories themselves, or the
+   * bills inside one category (its id). Same flow as "Your tools" on Home —
+   * hold to enter, drag uniform rows, Done to leave.
    */
-  const [dragging, setDragging] = useState(false);
+  const [arranging, setArranging] = useState<null | 'categories' | string>(null);
+  const startArranging = useCallback((target: 'categories' | string) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    setArranging(target);
+  }, []);
 
   const addingToView = views.find((v) => v.category.id === addingToCategoryId);
   const addingToCategory = addingToView?.category;
@@ -380,26 +376,32 @@ export default function ListScreen() {
             })}
           </Row>
 
-          <Pressable
-            onPress={toggleAll}
-            hitSlop={8}
-            accessibilityRole="button"
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 3,
-              opacity: pressed ? 0.6 : 1,
-            })}
-          >
-            <Ionicons
-              name={allCollapsed ? 'chevron-down' : 'chevron-up'}
-              size={14}
-              color={colors.accent}
-            />
-            <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-              {allCollapsed ? 'Expand' : 'Collapse'}
-            </Text>
-          </Pressable>
+          {/* No Arrange button: holding a card's header starts arranging, and
+              only then does the header offer Done. Expand stays. */}
+          {arranging === 'categories' ? (
+            <ArrangeToggle arranging count={views.length} onDone={() => setArranging(null)} />
+          ) : (
+            <Pressable
+              onPress={toggleAll}
+              hitSlop={8}
+              accessibilityRole="button"
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 3,
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              <Ionicons
+                name={allCollapsed ? 'chevron-down' : 'chevron-up'}
+                size={14}
+                color={colors.accent}
+              />
+              <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+                {allCollapsed ? 'Expand' : 'Collapse'}
+              </Text>
+            </Pressable>
+          )}
         </Row>
       ) : null}
 
@@ -423,68 +425,56 @@ export default function ListScreen() {
         />
       ) : (
         /*
-         * Hold a card to drag it into a new position.
-         *
-         * Reordering is DISABLED while a filter or a search is narrowing the
-         * list: what is on screen is then a subset, and an arrangement made
-         * against it would be written as though it were the whole board — the
-         * user would drag two visible cards and silently renumber the eight
-         * they cannot see. `reorderCategories` persists the order, so the
-         * arrangement survives the month change and the next launch.
+         * Hold a card's header to arrange the categories:
+         * the board turns into one short row per category, the same arrange
+         * list "Your tools" and Accounts use. Not offered while a filter or a
+         * search narrows the list — an order made against a subset would be
+         * written as though it were the whole board.
          */
-        <DragReorderList
-          /*
-           * Animate the collapse, so the board folding down at the start of a
-           * drag reads as one motion rather than a jump cut.
-           *
-           * `animate()` is the same 160ms configureNext the manual collapse
-           * toggle uses, so a card closing because a drag began and a card
-           * closing because it was tapped look identical.
-           */
-          onDragActiveChange={(active) => {
-            animate();
-            setDragging(active);
-          }}
-          /*
-           * `id` is lifted from the nested category so the list has the stable
-           * key it sorts by — a `CategoryView` is a composite with no id of its
-           * own, and keying on the array index would reshuffle every row's
-           * identity on the very reorder being performed.
-           */
-          items={filtered.map((view) => ({ ...view, id: view.category.id }))}
-          enabled={!reorderLocked}
-          estimatedHeight={220}
-          gap={space.md}
-          onReorder={(orderedIds) => state.reorderCategories(orderedIds)}
-          renderItem={(view, _index, isDraggedCard) => (
-            <View style={{ gap: space.sm }}>
+        arranging === 'categories' ? (
+          <ArrangeList
+            items={views.map((view) => ({ ...view, id: view.category.id }))}
+            onReorder={(orderedIds) => state.reorderCategories(orderedIds)}
+            row={(view) => ({
+              leading: (
+                <View
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: radius.md,
+                    backgroundColor: view.category.color,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name={view.category.icon as never} size={17} color="#FFFFFF" />
+                </View>
+              ),
+              title: view.category.name,
+              subtitle: `${view.subcategories.length} ${view.isIncomeOnly ? 'income' : view.subcategories.length === 1 ? 'bill' : 'bills'}`,
+            })}
+          />
+        ) : (
+        <View style={{ gap: space.md }}>
+          {filtered.map((view) => (
+            <View key={view.category.id} style={{ gap: space.sm }}>
             {/*
               Money in, then money out: the Income card heads its own section
               and the first expense card opens "Expenses", so the board reads
-              as two kinds of category rather than one long list. Hidden while
-              dragging — a label riding along under the finger is noise.
+              as two kinds of category rather than one long list.
             */}
-            {!dragging && (view.isIncomeOnly ? view.category.id === firstIncomeId : view.category.id === firstExpenseId) ? (
+            {(view.isIncomeOnly ? view.category.id === firstIncomeId : view.category.id === firstExpenseId) ? (
               <Row justify="space-between" align="center">
                 <Label>{view.isIncomeOnly ? 'INCOME' : 'EXPENSES'}</Label>
               </Row>
             ) : null}
             <CategoryCard
               view={view}
-              dragging={isDraggedCard}
-              reorderLocked={reorderLocked}
-              /*
-               * `dragging` is the LIST's state — true while ANY card is being
-               * dragged — not this row's flag.
-               *
-               * This read `dragging`, the third `renderItem` argument, which is
-               * true only for the card under the finger. So the one card being
-               * dragged collapsed and every other card stayed expanded: the
-               * exact opposite of the intent, and the reason the board still
-               * scrolled past walls of bills mid-drag. The row flag is now
-               * named `isDraggedCard` so the two cannot be confused again.
-               */
-              collapsed={dragging || collapsed.has(view.category.id)}
+              arrangingBills={arranging === view.category.id}
+              onArrangeCategories={reorderLocked ? undefined : () => startArranging('categories')}
+              onArrangeBills={reorderLocked ? undefined : () => startArranging(view.category.id)}
+              onDoneArranging={() => setArranging(null)}
+              collapsed={collapsed.has(view.category.id) && arranging !== view.category.id}
               onToggleCollapsed={() => toggle(view.category.id)}
               onOpenSettings={() => router.push(`/category/${view.category.id}`)}
               onOpenBill={(id) => router.push(`/subcategory/${id}`)}
@@ -494,8 +484,9 @@ export default function ListScreen() {
               }
             />
             </View>
-          )}
-        />
+          ))}
+        </View>
+        )
       )}
 
         {/*
@@ -1051,8 +1042,10 @@ function ProgressBar({ pct, color, height = 8 }: { pct: number; color: string; h
 function CategoryCard({
   view,
   collapsed,
-  dragging = false,
-  reorderLocked = false,
+  arrangingBills = false,
+  onArrangeCategories,
+  onArrangeBills,
+  onDoneArranging,
   onToggleCollapsed,
   onOpenSettings,
   onOpenBill,
@@ -1061,10 +1054,13 @@ function CategoryCard({
 }: {
   view: CategoryView;
   collapsed: boolean;
-  /** True while this card is the one being dragged, so it can lift. */
-  dragging?: boolean;
-  /** True when a filter/search means the visible order is not the real one. */
-  reorderLocked?: boolean;
+  /** True while this card's bills are in arrange mode. */
+  arrangingBills?: boolean;
+  /** Hold the header to arrange categories. Absent while a filter/search is on. */
+  onArrangeCategories?: () => void;
+  /** Hold a bill to arrange this card's bills. Absent while a filter/search is on. */
+  onArrangeBills?: () => void;
+  onDoneArranging: () => void;
   onToggleCollapsed: () => void;
   onOpenSettings: () => void;
   onOpenBill: (subcategoryId: string) => void;
@@ -1116,14 +1112,7 @@ function CategoryCard({
          */
         overflow: 'hidden',
         borderWidth: 1.5,
-        // The dragged card borrows the category's full-strength colour, so the
-        // row under the finger is unmistakable even mid-flight.
-        borderColor: dragging
-          ? category.color
-          : collapsed
-            ? colors.hairlineStrong
-            : `${category.color}55`,
-        ...(dragging ? shadow.lifted : null),
+        borderColor: collapsed ? colors.hairlineStrong : `${category.color}55`,
       }}
     >
       {/* Header. */}
@@ -1142,20 +1131,13 @@ function CategoryCard({
             <Ionicons name={category.icon as never} size={22} color="#FFFFFF" />
           </View>
 
-          {/*
-            Gesture-handler's Pressable, NOT React Native's.
-
-            RN's uses the legacy JS responder system, which claims a touch
-            outright — once it has one, the drag gesture wrapping this card
-            never sees the movement, so a long press landed anywhere on the
-            header simply did nothing. Gesture-handler's version negotiates with
-            the pan instead: a tap still toggles, and a hold-then-move becomes a
-            drag. Same everywhere a touch target sits inside a draggable row.
-          */}
-          <GHPressable
+          {/* Tap folds the card; hold arranges the categories. */}
+          <Pressable
             onPress={onToggleCollapsed}
+            onLongPress={onArrangeCategories}
             accessibilityRole="button"
             accessibilityState={{ expanded: !collapsed }}
+            accessibilityHint={onArrangeCategories ? 'Hold to arrange categories' : undefined}
             style={{ flex: 1 }}
           >
             {/* The name gets the whole column and wraps rather than truncating. */}
@@ -1167,7 +1149,7 @@ function CategoryCard({
                 ? `${summary.income.received}/${summary.income.lineCount} received`
                 : `${summary.counts.paid}/${summary.subcategoryCount} paid`}
             </Text>
-          </GHPressable>
+          </Pressable>
 
           <View style={{ alignItems: 'flex-end', gap: 2, flexShrink: 0 }}>
             {/*
@@ -1210,7 +1192,7 @@ function CategoryCard({
                 {formatMoney(summary.actualTotalMinor, { compact: true })} spent
               </Text>
             ) : null}
-            <GHPressable
+            <Pressable
               onPress={onToggleCollapsed}
               hitSlop={8}
               accessibilityRole="button"
@@ -1221,7 +1203,7 @@ function CategoryCard({
                 size={18}
                 color={colors.inkMuted}
               />
-            </GHPressable>
+            </Pressable>
           </View>
         </Row>
 
@@ -1232,25 +1214,34 @@ function CategoryCard({
       {!collapsed ? (
         <View>
           {/*
-            Hold a bill to drag it within its category.
-
-            Bills reorder only among their SIBLINGS — `sortOrder` on a
-            subcategory is compared against the other lines in its category and
-            nowhere else — so each card owns its own list rather than the board
-            running one big one across category boundaries.
-
-            `gap={0}` because these rows are separated by dividers rather than
-            by space, and a gap would break the continuous card face; the
-            divider moves into each row (below the first) so it travels with
-            the row it belongs to instead of being keyed to a fixed position.
+            Hold a bill to arrange this card's bills — they reorder only among
+            their SIBLINGS (`sortOrder` on a subcategory is compared against the
+            other lines in its category and nowhere else), so each card has its
+            own arrange mode rather than the board running one across category
+            boundaries.
           */}
-          <DragReorderList
-            items={subcategories}
-            enabled={!reorderLocked}
-            gap={0}
-            estimatedHeight={64}
-            onReorder={onReorderBills}
-            renderItem={(line, index, draggingLine) => {
+          {arrangingBills ? (
+            <View style={{ padding: space.md, gap: space.sm }}>
+              <Row justify="space-between" align="center">
+                <Label>{income ? 'ARRANGE INCOMES' : 'ARRANGE BILLS'}</Label>
+                <ArrangeToggle arranging count={subcategories.length} onDone={onDoneArranging} />
+              </Row>
+              <ArrangeList
+                items={subcategories}
+                onReorder={onReorderBills}
+                row={(line) => {
+                  const raw = view.rawSubcategories.find((s) => s.id === line.id);
+                  return {
+                    leading: (
+                      <Ionicons name={(raw?.icon ?? 'pricetag-outline') as never} size={18} color={category.color} />
+                    ),
+                    title: line.name,
+                  };
+                }}
+              />
+            </View>
+          ) : (
+            subcategories.map((line, index) => {
             const raw = view.rawSubcategories.find((s) => s.id === line.id);
             /*
              * Done, by whichever rule this line's kind uses.
@@ -1285,6 +1276,24 @@ function CategoryCard({
             // that differs from the plan, so the row tells you at a glance whether
             // it came in over/under. `amount` (actual-or-planned) stays the figure.
             const hasActual = line.actualMinor != null && line.actualMinor !== line.plannedMinor;
+            /*
+             * What actually ARRIVED on an income line this month: the day it
+             * landed (not the day it was expected) and, for a USD salary, the
+             * USD received — which is what "in full" is judged by. Judging it in
+             * rupees turned a full $2,500 red whenever the rate had moved more
+             * than 2% since it landed.
+             */
+            const lineIncome = raw?.type === 'income';
+            const arrivals = lineIncome
+              ? (state.history?.transactions ?? []).filter(
+                  (t) => t.subcategoryId === line.id && t.period === state.period && t.deletedAt == null && t.amountMinor > 0,
+                )
+              : [];
+            const receivedOn = arrivals.length ? new Date(Math.max(...arrivals.map((t) => new Date(t.date).getTime()))) : null;
+            const foreignReceived =
+              raw && isForeignLine(raw) && arrivals.some((t) => t.foreignCurrency === raw.foreignCurrency)
+                ? arrivals.reduce((sum, t) => sum + (t.foreignCurrency === raw.foreignCurrency ? (t.foreignAmountMinor ?? 0) : 0), 0)
+                : null;
             // An ongoing line past its monthly amount — the one state worth
             // flagging here, since everything under it is going to plan.
             const overspent =
@@ -1297,24 +1306,8 @@ function CategoryCard({
             const markColor = shadeHex(category.color, mode === 'dark' ? 0.25 : -0.28);
 
             return (
-              /*
-               * No `key` — `DragReorderList` keys the wrapper it renders this
-               * into, and a second key here would be inert.
-               *
-               * A dragged row takes the card's surface colour and a full-width
-               * divider-free edge, so it visibly detaches from the rows it is
-               * moving between.
-               */
-              <View
-                style={
-                  draggingLine
-                    ? { backgroundColor: colors.surfaceRaised, borderRadius: radius.md }
-                    : undefined
-                }
-              >
-                {index === 0 || draggingLine ? null : (
-                  <Divider style={{ marginLeft: space.lg }} />
-                )}
+              <View key={line.id}>
+                {index === 0 ? null : <Divider style={{ marginLeft: space.lg }} />}
                 {/*
                  * The whole row opens the line's detail page — where a planned
                  * bill is settled and an ongoing line's entries are logged. Nothing
@@ -1323,10 +1316,9 @@ function CategoryCard({
                  * single tap sat awkwardly beside a row whose only other
                  * gesture navigates.
                  */}
-                {/* Gesture-handler's, so the bill drag is not swallowed —
-                    see the card header above. */}
-                <GHPressable
+                <Pressable
                   onPress={() => onOpenBill(line.id)}
+                  onLongPress={subcategories.length > 1 ? onArrangeBills : undefined}
                   accessibilityRole="button"
                   accessibilityLabel={`${line.name}, ${formatMoney(amount)}, ${
                     // A met ongoing line reads as paid: its budget is spent,
@@ -1485,7 +1477,7 @@ function CategoryCard({
                              without the budget beside it there is nothing to
                              judge that number against. */
                           line.plannedMinor > 0
-                          ? `${formatMoney(line.actualMinor ?? 0, { compact: true })} of ${formatMoney(line.plannedMinor, { compact: true })} spent`
+                          ? `${formatMoney(line.actualMinor ?? 0, { compact: true })} of ${formatMoney(line.plannedMinor, { compact: true })} ${lineIncome ? 'received' : 'spent'}`
                           : /*
                                Spending against NO budget still names the
                                spend.
@@ -1498,12 +1490,19 @@ function CategoryCard({
                                outflow on the board was also its quietest row.
                             */
                             (line.actualMinor ?? 0) > 0
-                            ? `${formatMoney(line.actualMinor ?? 0, { compact: true })} spent · no budget set`
+                            ? lineIncome
+                              ? `${formatMoney(line.actualMinor ?? 0, { compact: true })} received · nothing planned`
+                              : `${formatMoney(line.actualMinor ?? 0, { compact: true })} spent · no budget set`
                             : 'Ongoing · no monthly amount set'
                         : /* The due-day stays visible even once paid — "was it
                              the 1st or the 5th" is still worth answering, and
                              the tick on the marker already says it is paid. */
-                          `${
+                          income && paid && receivedOn
+                          ? /* Received: the day it LANDED. The expected day read
+                               as the arrival — "Received · 25 Sep" for a salary
+                               that came on the 30th. */
+                            `Received · ${receivedOn.getDate()} ${receivedOn.toLocaleString('en', { month: 'short' })}`
+                          : `${
                             income ? (paid ? 'Received · ' : 'Expected · ') : ''
                           }${
                             isFlexibleDueDay(raw?.dueDay ?? category.dueDay)
@@ -1544,8 +1543,11 @@ function CategoryCard({
                                * estimate: an arrival within 2% of it (the bank's
                                * rate vs the estimate) is on plan, not a shortfall.
                                */
-                              (raw && isForeignLine(raw) && Math.abs(line.actualMinor! - line.plannedMinor) <= line.plannedMinor * 0.02
-                                ? false
+                              (raw && isForeignLine(raw)
+                                ? foreignReceived != null
+                                  ? foreignReceived !== raw.foreignAmountMinor && (foreignReceived > raw.foreignAmountMinor) !== income
+                                  : Math.abs(line.actualMinor! - line.plannedMinor) > line.plannedMinor * 0.02 &&
+                                    (line.actualMinor! > line.plannedMinor) !== income
                                 : (line.actualMinor! > line.plannedMinor) !== income)
                               ? colors.danger
                               : colors.completed
@@ -1581,11 +1583,11 @@ function CategoryCard({
                     ) : null}
                   </View>
                   <Ionicons name="chevron-forward" size={14} color={colors.inkMuted} />
-                </GHPressable>
+                </Pressable>
               </View>
             );
-            }}
-          />
+            })
+          )}
 
           {subcategories.length > 0 ? <Divider style={{ marginLeft: space.lg }} /> : null}
 

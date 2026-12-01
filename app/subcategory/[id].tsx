@@ -55,6 +55,7 @@ import {
 } from '../../src/store/useAppStore';
 import { withForeignAmount } from '~/features/accounts/logic/balanceCheckpoints';
 import { SpendHistoryChart } from '~/features/budget/components/SpendHistoryChart';
+import { CategoryHistory } from '~/features/budget/components/CategoryHistory';
 import {
   billAccumulatesPerHouse,
   budgetedSpendMinor,
@@ -66,7 +67,7 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /** Edit one subcategory: its plan, its actual cost, and its status this month. */
 export default function SubcategoryScreen() {
-  const { colors, space } = useTheme();
+  const { colors, space, radius } = useTheme();
   const router = useRouter();
   const closeModal = useModalClose();
   const { id, txn: openTxnId } = useLocalSearchParams<{ id: string; txn?: string }>();
@@ -272,6 +273,11 @@ export default function SubcategoryScreen() {
    * chart beside a fresh figure is worse than no chart.
    */
   const history = useMemo(() => (id ? selectMonthlyHistory(id) : []), [state, id]);
+  const [showPayments, setShowPayments] = useState(false);
+  const paymentCount = useMemo(
+    () => (id ? (state.history?.transactions ?? []).filter((t) => t.subcategoryId === id).length : 0),
+    [state.history, id],
+  );
 
   /*
    * The budget is judged against the user's OWN house, not the combined total.
@@ -1082,13 +1088,67 @@ export default function SubcategoryScreen() {
           ) : null}
         </View>
 
-        {/* How this line has behaved month to month. Renders nothing until
-            there are two months to compare — see SpendHistoryChart. */}
-        <SpendHistoryChart
-          months={history}
-          budgetMinor={plannedMinor}
-          currentPeriod={state.period}
-        />
+        {/*
+          History: the chart and the payment list in ONE card. The chart is the
+          first read; the list folds open under it on demand so it never buries
+          Delete. The chart renders nothing below two months — the list still
+          works then.
+        */}
+        {subcategory ? (
+          <View style={{ gap: space.sm }}>
+            <Label>HISTORY</Label>
+            <Surface style={{ gap: space.md }}>
+              <SpendHistoryChart
+                months={history}
+                budgetMinor={plannedMinor}
+                currentPeriod={state.period}
+                income={isIncome}
+              />
+              {history.length >= 2 ? <Divider /> : null}
+              <Pressable
+                onPress={() => setShowPayments((v) => !v)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showPayments }}
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: space.md,
+                  opacity: pressed ? 0.6 : 1,
+                })}
+              >
+                <View
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: colors.accentSoft,
+                  }}
+                >
+                  <Ionicons name="receipt-outline" size={16} color={colors.accent} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text variant="bodyStrong">{showPayments ? 'Hide payments' : 'Payment history'}</Text>
+                  <Text variant="caption" tone="muted">
+                    {paymentCount === 0
+                      ? 'Nothing logged yet'
+                      : `${paymentCount} ${paymentCount === 1 ? 'payment' : 'payments'} · dates, amounts, bank SMS`}
+                  </Text>
+                </View>
+                <Ionicons name={showPayments ? 'chevron-up' : 'chevron-down'} size={18} color={colors.inkMuted} />
+              </Pressable>
+              {showPayments ? (
+                <CategoryHistory
+                  categoryId={subcategory.categoryId}
+                  income={isIncome}
+                  planMinor={plannedMinor}
+                  lineId={subcategory.id}
+                />
+              ) : null}
+            </Surface>
+          </View>
+        ) : null}
 
         <Pressable
           onPress={confirmDelete}

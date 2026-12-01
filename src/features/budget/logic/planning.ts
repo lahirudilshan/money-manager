@@ -284,7 +284,14 @@ export function summariseCategory(
   const income = {
     expectedMinor: sumMinor(incomeLines.map((s) => monthlyAmountOf(s, s.plannedMinor))),
     receivedMinor: sumMinor(incomeLines.map((s) => s.actualMinor ?? 0)),
-    received: incomeLines.filter((s) => (s.actualMinor ?? 0) > 0 || s.status === 'paid').length,
+    /*
+     * Received = settled: ticked, or what arrived reached what was planned. Any
+     * amount at all read "1/1 received" for a freelancer with 136K of a 150K
+     * month in.
+     */
+    received: incomeLines.filter(
+      (s) => s.status === 'paid' || ((s.actualMinor ?? 0) > 0 && (s.actualMinor ?? 0) >= s.plannedMinor),
+    ).length,
     lineCount: incomeLines.length,
   };
 

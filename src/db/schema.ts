@@ -370,6 +370,14 @@ export const transactions = sqliteTable(
     /** ISO code of `foreignAmountMinor` — "USD". */
     foreignCurrency: text('foreign_currency'),
     /**
+     * Set when Dayly filed this payment into `period` because it came EARLY or
+     * LATE (see `paymentMonth`) and the user has not yet said which month it is
+     * for — 1 Jul's SWIFT credit is June's salary, late, counted for July. NEEDS
+     * YOU asks; answering clears it (and moves `period` if they pick another
+     * month). Null — every other row — means the month is settled.
+     */
+    monthCheck: text('month_check', { enum: ['late', 'early'] }),
+    /**
      * The vehicle a fuel payment was for, chosen when it was logged. The
      * fill-up itself arrives later, with the meter and litres (see
      * `fuelEntries.transactionId`). No foreign key: the column is added to

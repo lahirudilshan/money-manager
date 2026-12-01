@@ -194,7 +194,19 @@ export default function NewTransactionScreen() {
   // The account defaults to whatever the chosen line (or its category) funds
   // from, so the common case needs no tap; the picker only overrides it.
   const lineCardId = resolveCardId(selected?.line.cardId, selected?.category.cardId);
+  /*
+   * An account with a USD leg (DFCC USD …7427) can take the amount in USD —
+   * the same record Smart Detect makes from a SWIFT alert, so a payment typed
+   * by hand moves the USD balance, not the rupee one.
+   */
+  const [inForeign, setInForeign] = useState(false);
   const effectiveCardId = cardId ?? lineCardId;
+  const foreignCode = (() => {
+    const code = state.cards.find((c) => c.id === effectiveCardId)?.foreignCurrency?.toUpperCase();
+    // Only USD has a stored rate to value it in rupees (see `usdRate`).
+    return code === 'USD' ? code : null;
+  })();
+  const useForeign = inForeign && foreignCode != null;
   const isIncomeLine = selected?.line.type === 'income';
   const direction = directionChoice ?? (isIncomeLine ? 'in' : 'out');
   /*
@@ -237,7 +249,9 @@ export default function NewTransactionScreen() {
 
   function handleSave() {
     if (!categoryId || !canSave) return;
-    const parsed = parseAmount(amount) ?? 0;
+    const typed = parseAmount(amount) ?? 0;
+    // A USD amount is kept as typed and valued in rupees at the stored rate.
+    const parsed = useForeign ? Math.round(typed * state.usdRate) : typed;
 
     let targetId: string;
     if (creatingNew) {
@@ -269,7 +283,7 @@ export default function NewTransactionScreen() {
     // A refund, or a bill paid from another account, is an entry too: the
     // month's single status row can carry neither a sign nor an account.
     const target = state.subcategories.find((s) => s.id === targetId);
-    if ((target && isOngoing(target.frequency)) || reversed || paymentCardId || (fuelPayment && parsed > 0)) {
+    if ((target && isOngoing(target.frequency)) || reversed || paymentCardId || useForeign || (fuelPayment && parsed > 0)) {
       state.addTransaction({
         subcategoryId: targetId,
         name: `${(selected?.line.name ?? newName.trim()) || 'Transaction'}${
@@ -285,6 +299,9 @@ export default function NewTransactionScreen() {
         cardId: paymentCardId,
         fuel: fuelPayment ? fuelForm.choice : undefined,
         keepOthers: fuelPayment && month.keepOthers,
+        ...(useForeign
+          ? { foreignAmountMinor: typed, foreignCurrency: foreignCode, cardLeg: 'foreign' as const }
+          : null),
       });
     } else {
       state.logTransaction(targetId, {
@@ -388,7 +405,7 @@ export default function NewTransactionScreen() {
 
         {/* 1 · Amount — the number in hand, front and centre. */}
       <View style={{ paddingVertical: space.sm }}>
-        <AmountField label="Amount" value={amount} onChangeText={setAmount} currency={state.currency} />
+        <AmountField label="Amount" value={amount} onChangeText={setAmount} currency={useForeign ? foreignCode! : state.currency} />
       </View>
 
       {/* Which way it went — two tinted chips under the amount, NOT a second
@@ -557,6 +574,24 @@ export default function NewTransactionScreen() {
         selectedId={effectiveCardId}
         onSelect={setCardId}
       />
+
+      {foreignCode ? (
+        <View style={{ gap: space.xs }}>
+          <Segmented
+            options={[
+              { key: 'home', label: (state.currency || 'LKR').toUpperCase(), icon: 'cash-outline' },
+              { key: 'foreign', label: foreignCode, icon: 'logo-usd' },
+            ]}
+            selectedKey={useForeign ? 'foreign' : 'home'}
+            onSelect={(key) => setInForeign(key === 'foreign')}
+          />
+          {useForeign && (parseAmount(amount) ?? 0) > 0 ? (
+            <Text variant="caption" tone="muted">
+              {`${formatMoney(parseAmount(amount) ?? 0, { currency: foreignCode })} ≈ ${formatMoney(Math.round((parseAmount(amount) ?? 0) * state.usdRate))} at ${state.usdRate}`}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
 
       {fuelPayment ? <MonthPaymentChoice month={month} /> : null}
       {fuelPayment ? <FuelChargeFields form={fuelForm} amountMinor={parseAmount(amount) ?? 0} date={date} /> : null}

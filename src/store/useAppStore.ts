@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { autoReceiveIncome, createSmsSlice, recordBalanceCheckpoints } from '~/store/smsSlice';
+import { autoPairHandEntries, autoReceiveIncome, createSmsSlice, recordBalanceCheckpoints } from '~/store/smsSlice';
+import { fileForMonth } from '~/store/paymentFiling';
 import { attributeSmsPayments, repairSmsPaymentTimes, sameEventDuplicatePayments } from '~/features/accounts/logic/attributeSmsPayments';
 import { alertMoment, checkpointFromSms } from '~/features/accounts/logic/balanceCheckpoints';
 import { sequenceCheckpoints } from '~/features/accounts/logic/balanceChain';
@@ -116,6 +117,7 @@ import {
   isRejectedAsNoise,
   looksTruncated,
   parseSms,
+  readBalanceAlert,
   splitItemisedFee,
   type ParsedSms,
 } from '~/features/sms/logic/smsParser';
@@ -225,6 +227,7 @@ import {
   type NewHealthPerson,
 } from '../db/schema';
 import { isHouseScopedHint, isHouseScopedName, PLACEHOLDER_HOUSES } from '~/features/budget/logic/houses';
+import { mergeSubsetOrder } from '~/shared/lib/reorder';
 import { parseEnabled, reorderMiniApps, toggleMiniApp, type MiniAppId } from '~/shared/lib/miniApps';
 import { readCachedRates } from '~/features/rates/logic/bankRatesApi';
 import {
@@ -595,6 +598,10 @@ export interface AppState {
       date?: Date;
       /** Which property this payment was for — see core/houses.ts. */
       houseId?: string | null;
+      /** The month it is FOR, when the user picked one. Absent: the same rule as Smart Detect. */
+      period?: string;
+      /** The user saw and chose the month — no NEEDS YOU question afterwards. */
+      monthChecked?: boolean;
     },
   ) => void;
   /** Mark every bill in a category paid or pending at once. */
@@ -667,6 +674,11 @@ export interface AppState {
   unfundCategory: (categoryId: string) => void;
 
   reorderCategories: (orderedIds: string[]) => void;
+  /**
+   * Reorder accounts. `orderedIds` may be a SUBSET (the Accounts list shows
+   * bank accounts, not credit cards); the rest keep their slots.
+   */
+  reorderCards: (orderedIds: string[]) => void;
   /**
    * Reorder the bills inside ONE category.
    *
@@ -754,10 +766,24 @@ export interface AppState {
     fuel?: FuelChoice;
     /** Add beside the month's payments: a second tank is not a correction of the first. */
     keepOthers?: boolean;
+    /** The month it is FOR, when the user picked one. Absent: the same rule as Smart Detect. */
+    period?: string;
+    /** The user saw and chose the month — no NEEDS YOU question afterwards. */
+    monthChecked?: boolean;
+    /** What moved in the account's other currency (USD 2,500), with `amountMinor` its home value. */
+    foreignAmountMinor?: Minor | null;
+    foreignCurrency?: string | null;
+    /** Moved on the card's foreign-currency leg (DFCC USD …7427). */
+    cardLeg?: 'foreign' | null;
   }) => void;
   /** Set or clear the vehicle of a fuel payment. */
   setTransactionFuel: (id: string, choice: FuelChoice) => void;
   updateTransaction: (id: string, patch: Partial<NewTransaction>) => void;
+  /**
+   * Answer NEEDS YOU's "which month is this for?" on an early/late payment:
+   * keep it in its month or move it to `period`. Clears `monthCheck` either way.
+   */
+  settleMonthCheck: (transactionId: string, period: string) => void;
   /**
    * Replace an existing transaction's splits — an empty list removes them and
    * returns the entry to a single line.
@@ -781,9 +807,10 @@ export interface AppState {
   updateIncome: (id: string, patch: Partial<NewIncome>) => void;
   deleteIncome: (id: string) => void;
 
-  addLoan: (input: Omit<NewLoan, 'id'>) => void;
+  /** `payDay` is the loan line's due day (1–31; 0 = flexible). Omitted → follows the Debt category. */
+  addLoan: (input: Omit<NewLoan, 'id'>, payDay?: number) => void;
   /** Change a loan's terms; the board line's installment is re-derived. */
-  updateLoan: (id: string, patch: Partial<NewLoan>) => void;
+  updateLoan: (id: string, patch: Partial<NewLoan>, payDay?: number) => void;
   deleteLoan: (id: string) => void;
 
   /**
@@ -872,6 +899,13 @@ export interface AppState {
        * Absent: worked out by `paymentMonth` (a late salary is last month's).
        */
       period?: string;
+      /**
+       * The user SAW and chose the month (the confirm screen's month picker),
+       * so an early/late filing needs no NEEDS YOU question afterwards.
+       */
+      monthChecked?: boolean;
+      /** The lines of the hand-typed entries this message pairs with (a split typed as two). */
+      pairLines?: readonly string[];
       /**
        * SPLIT this payment across several budget lines.
        *
@@ -1117,10 +1151,12 @@ function learnTransferAmountsFromHistory(): void {
  * de-duplicated by message, so running it on every launch adds nothing new.
  */
 function learnBalancesFromHistory(get: () => AppState): void {
-  const entries = smsInboxRepo
-    .everyRawMessage()
-    .map((raw) => ({ raw, sms: parseSms(raw) }))
-    .filter((entry): entry is { raw: string; sms: ParsedSms } => entry.sms !== null);
+  // A message Smart Detect could not read still states the balance — read
+  // just that (dated messages only: a re-read has no arrival time).
+  const entries = smsInboxRepo.everyRawMessage().flatMap((raw) => {
+    const sms = parseSms(raw) ?? readBalanceAlert(raw);
+    return sms ? [{ raw, sms }] : [];
+  });
   recordBalanceCheckpoints(get, entries);
   /*
    * Own-account transfers never enter Smart Detect — they live only in the
@@ -1631,6 +1667,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     seedAndReloadTemplates();
     get().loadSmsDrafts();
     // A salary credit already waiting is ticked now, not on the next import.
+    if (autoPairHandEntries(get) > 0) get().refreshBoard();
     if (autoReceiveIncome(get) > 0) get().refreshBoard();
 
     /*
@@ -2707,10 +2744,40 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   },
 
   logTransaction(subcategoryId, input) {
-    // A caller that supplies a date is stating which month this belongs to, so
-    // it wins over the month currently on screen — otherwise back-dating an
-    // entry would silently file it under whichever period was being viewed.
-    const period = input.date ? periodKey(input.date) : get().period;
+    // A caller that supplies a date is stating WHEN it happened, so it wins over
+    // the month currently on screen — otherwise back-dating an entry would
+    // silently file it under whichever period was being viewed.
+    let period = input.period ?? (input.date ? periodKey(input.date) : get().period);
+
+    /*
+     * A dated payment marked PAID is filed by the same rule as Smart Detect
+     * (`fileForMonth`). One that lands early or late becomes an entry — only an
+     * entry can carry the NEEDS YOU "which month?" question — exactly as the
+     * SMS path records it.
+     */
+    const dated = get().subcategories.find((s) => s.id === subcategoryId);
+    if (dated && input.date && input.status === 'paid' && !isOngoing(dated.frequency)) {
+      const filing = fileForMonth(get().history, dated, input.date, {
+        period: input.period ?? null,
+        monthChecked: input.monthChecked,
+      });
+      period = filing.period;
+      if (filing.monthCheck && !billAccumulatesPerHouse(get().houses, dated.houseScoped)) {
+        transactionRepo.create({
+          subcategoryId,
+          period,
+          name: dated.name,
+          amountMinor: input.actualMinor ?? faceValue(dated),
+          date: input.date,
+          note: input.note ?? null,
+          imageUri: input.imageUri ?? null,
+          houseId: input.houseId ?? null,
+          monthCheck: filing.monthCheck,
+        });
+        get().refreshBoard();
+        return;
+      }
+    }
 
     /*
      * A house-scoped bill on a multi-house board records an ENTRY per payment.
@@ -2936,6 +3003,14 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     const { period } = get();
     fundingRepo.clearForCategory(categoryId, period);
     categoryStateRepo.setStatus(categoryId, period, 'pending');
+    get().refreshBoard();
+  },
+
+  reorderCards(orderedIds) {
+    const full = get().cards.map((card) => card.id);
+    const next = mergeSubsetOrder(full, orderedIds);
+    if (next.join(',') === full.join(',')) return;
+    cardRepo.reorder(next);
     get().refreshBoard();
   },
 
@@ -3238,7 +3313,22 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   },
 
   addTransaction(input) {
-    const period = periodKey(input.date);
+    /*
+     * Filed by the SAME rule as a Smart Detect confirm (`fileForMonth`): rent
+     * typed on 29 Nov is December's, and an early/late guess is asked about in
+     * NEEDS YOU. A payment typed by hand and the same payment from the bank's
+     * SMS must land in the same month.
+     */
+    const lineForMonth = get().subcategories.find((s) => s.id === input.subcategoryId);
+    const filing =
+      lineForMonth && !isOngoing(lineForMonth.frequency)
+        ? fileForMonth(get().history, lineForMonth, input.date, {
+            reversed: input.amountMinor < 0,
+            period: input.period ?? null,
+            monthChecked: input.monthChecked,
+          })
+        : { period: input.period ?? periodKey(input.date), monthCheck: null };
+    const period = filing.period;
 
     /*
      * A DATED line holds ONE entry a month — it is a single bill paid once
@@ -3310,6 +3400,10 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       imageUri: input.imageUri ?? null,
       houseId: input.houseId ?? null,
       cardId: input.cardId ?? null,
+      monthCheck: filing.monthCheck,
+      foreignAmountMinor: input.foreignAmountMinor ?? null,
+      foreignCurrency: input.foreignCurrency ?? null,
+      cardLeg: input.cardLeg ?? null,
     });
     if (input.fuel) {
       applyFuelChoice(created.id, input.fuel);
@@ -3368,6 +3462,40 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     const hasFill = keepFillInStep(id, () => transactionRepo.update(id, next));
     get().refreshBoard();
     if (hasFill) get().refreshMiniAppData();
+  },
+  settleMonthCheck(transactionId, period) {
+    const entry = transactionRepo.byId(transactionId);
+    if (!entry) return;
+    if (period !== entry.period) {
+      /*
+       * The month it moves INTO may hold the line's single month figure (a
+       * bill ticked paid with an amount, no entries). Once an entry lands
+       * there the board and the ledger read entries only (`billActual`, the
+       * ledger's dated-bill pass), so that figure would silently vanish. Make
+       * it an entry first — the same step confirmDraft takes for a second
+       * payment — so both payments count, once each.
+       */
+      const held = get().history.states.find(
+        (st) => st.subcategoryId === entry.subcategoryId && st.period === period,
+      );
+      const heldFigure = held?.status === 'paid' ? (held.actualMinor ?? 0) : 0;
+      if (held && heldFigure > 0 && transactionRepo.bySubcategoryPeriod(entry.subcategoryId, period).length === 0) {
+        const line = get().subcategories.find((s) => s.id === entry.subcategoryId);
+        transactionRepo.create({
+          subcategoryId: entry.subcategoryId,
+          period,
+          name: line?.name ?? entry.name,
+          amountMinor: heldFigure,
+          date: held.completedAt ?? held.updatedAt ?? new Date(),
+          note: held.note?.startsWith('From SMS: ') ? held.note.slice('From SMS: '.length) : (held.note ?? null),
+          houseId: held.houseId ?? null,
+          cardId: null,
+        });
+      }
+    }
+    // `period` only — the date stays the day the money moved, so balances do not shift.
+    transactionRepo.update(transactionId, { period, monthCheck: null });
+    get().refreshBoard();
   },
   deleteTransaction(id) {
     const hasFill = fuelEntryRepo.byTransaction(id) !== null;
@@ -3468,7 +3596,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
    * Creating the line here means a loan can never again exist without appearing
    * in the plan, which is how a loan could previously be invisible in PLANNED.
    */
-  addLoan(input) {
+  addLoan(input, payDay) {
     const loan = loanRepo.create(input);
 
     // The installment is derived, never stored, so the line always agrees with
@@ -3513,6 +3641,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
        */
       color: loan.bankId ? resolveBrand({ bankId: loan.bankId }).color : debtCategory.color,
       loanId: loan.id,
+      ...(payDay !== undefined ? { dueDay: payDay } : null),
     });
 
     get().refreshBoard();
@@ -3526,7 +3655,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
    * OLD installment, which is the kind of wrong figure nobody notices until the
    * money is short.
    */
-  updateLoan(id, patch) {
+  updateLoan(id, patch, payDay) {
     const updated = loanRepo.update(id, patch);
     if (!updated) return;
 
@@ -3547,6 +3676,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
         // board would keep showing the old bank's hue.
         ...(updated.bankId ? { color: resolveBrand({ bankId: updated.bankId }).color } : null),
         icon: LOAN_LINE_ICON[updated.kind] ?? 'cash-outline',
+        ...(payDay !== undefined ? { dueDay: payDay } : null),
       });
     }
 

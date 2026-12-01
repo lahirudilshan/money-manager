@@ -191,7 +191,7 @@ beforeAll(async () => {
   // a bank's SMS balance no longer stands in for what was not (2026-11-30).
   add('salary', 'Salary', category('Income', 'Salary'), 300_000, 'monthly', { type: 'income' });
   add('family', 'Family support', living, 10_000, 'ongoing');
-});
+}, 60_000); // a whole year of setup; under a full parallel run 10s was not always enough
 
 afterAll(() => {
   vi.useRealTimers();

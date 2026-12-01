@@ -18,10 +18,10 @@ import { buildSchedule } from '~/features/loans/logic/amortization';
 import { isFlexibleDueDay } from '~/features/budget/logic/planning';
 import { formatMoney } from '~/shared/lib/money';
 import { useBrand } from '~/shared/hooks/useBrand';
-import { resolveBrand } from '~/shared/data/banks';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
-import { selectLoanViews, useAppStore, type LoanView } from '../../src/store/useAppStore';
-import { readableOn, shadeHex } from '~/shared/theme';
+import { selectLoanViews, selectTotalIncome, useAppStore, type LoanView } from '~/store/useAppStore';
+import { loanLoad, LOAN_LOAD_THRESHOLDS } from '~/features/loans/logic/loanLoad';
+import { LOAN_LOAD_VISUALS, readableOn, shadeHex, type HealthVisual } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 export default function LoansScreen() {
@@ -55,49 +55,25 @@ export default function LoansScreen() {
   );
 
   /**
-   * The hero's gradient, taken from the LENDER the figure is mostly about.
-   *
-   * Every loan card below already wears its own bank's colours, and the summary
-   * above them was painted in one fixed magenta that belonged to no bank at
-   * all — so the one panel stating the headline number was the only thing on
-   * the screen not connected to whose money it is.
-   *
-   * The largest outstanding balance wins, because that is the debt the total is
-   * mostly made of: with one loan the hero and its card now match exactly, and
-   * with several it takes the colour of the one dominating the figure. A tie or
-   * an empty list cannot reach here — the hero only renders with loans present
-   * — and a loan with no bank recorded resolves to the neutral brand, which is
-   * the same fallback its own card uses.
+   * The hero's colour says how heavy the loans are against the salary:
+   * slate when comfortable, amber to watch, brick red when heavy. The word,
+   * icon and "x% of salary" meter carry the same meaning without colour.
    */
-  const heroBrand = useMemo(() => {
-    /*
-     * Guarded for the EMPTY board, even though the hero only renders with loans
-     * present. This hook runs on every render, including the first-run one that
-     * shows the empty state instead — and `reduce` with no initial value throws
-     * on an empty array, so leaving it unguarded crashed the tab for exactly the
-     * users who had not added a loan yet.
-     */
-    const biggest = views.length
-      ? views.reduce((top, view) => (view.remainingMinor > top.remainingMinor ? view : top))
-      : undefined;
-    return resolveBrand({
-      bankId: biggest?.loan.bankId,
-      name: biggest?.loan.name,
-    });
-  }, [views]);
+  const income = useMemo(() => selectTotalIncome(state), [state]);
+  const { load, pct: loadPct } = loanLoad({ installmentsMinor: totals.monthly, incomeMinor: income });
+  const loadVisual = LOAN_LOAD_VISUALS[load];
+  const heroInk = '#FFFFFF';
+  const heroMuted = 'rgba(255,255,255,0.78)';
+  const heroFaint = 'rgba(255,255,255,0.68)';
+  const heroRule = 'rgba(255,255,255,0.2)';
 
-  /*
-   * The hero's secondary inks, keyed to whether its face is dark or light.
-   *
-   * The old fixed-white panel faded its labels with `rgba(255,255,255,0.75)`,
-   * which is invisible on a pale brand. These fade the ACTUAL ink colour
-   * instead, so the labels sit the same distance behind the figures on either
-   * kind of face.
-   */
-  const heroDark = heroBrand.onColor === '#FFFFFF';
-  const heroMuted = heroDark ? 'rgba(255,255,255,0.75)' : 'rgba(16,24,40,0.6)';
-  const heroFaint = heroDark ? 'rgba(255,255,255,0.65)' : 'rgba(16,24,40,0.5)';
-  const heroRule = heroDark ? 'rgba(255,255,255,0.2)' : 'rgba(16,24,40,0.15)';
+  /** The day the loan's board line is due — its own day, else the Debt category's. */
+  function loanLinePayDay(loanId: string): number | null {
+    const appState = useAppStore.getState();
+    const line = appState.subcategories.find((sub) => sub.loanId === loanId);
+    if (!line) return null;
+    return line.dueDay ?? appState.categories.find((cat) => cat.id === line.categoryId)?.dueDay ?? null;
+  }
 
   function handleSave() {
     if (!isLoanDraftValid(draft)) return;
@@ -109,9 +85,9 @@ export default function LoansScreen() {
       // `updateLoan` re-derives the board line's installment from the new
       // terms — the figure is never stored, so editing a rate has to rewrite
       // the bill or the plan quietly funds the old amount.
-      state.updateLoan(editingId, input);
+      state.updateLoan(editingId, input, draft.payDay);
     } else {
-      state.addLoan(input);
+      state.addLoan(input, draft.payDay);
     }
 
     setDraft(emptyLoanDraft);
@@ -127,7 +103,7 @@ export default function LoansScreen() {
 
   function openEditLoan(view: LoanView) {
     setEditingId(view.loan.id);
-    setDraft(loanDraftFrom({ ...view.loan, paidInstallments: view.paidCount }));
+    setDraft(loanDraftFrom({ ...view.loan, paidInstallments: view.paidCount }, loanLinePayDay(view.loan.id)));
     setOpen(true);
   }
 
@@ -175,15 +151,13 @@ export default function LoansScreen() {
                 paddingVertical: 8,
                 paddingHorizontal: space.md,
                 borderRadius: 999,
-                // The same brand as the hero directly beneath it — these two
-                // were the screen's last two hardcoded magentas, and a pill in
-                // a colour no loan uses reads as belonging to something else.
-                backgroundColor: heroBrand.color,
+                // The same colour as the hero directly beneath it.
+                backgroundColor: loadVisual.gradient[0],
                 opacity: pressed ? 0.85 : 1,
               })}
             >
-              <Ionicons name="add" size={16} color={heroBrand.onColor} />
-              <Text variant="caption" color={heroBrand.onColor} style={{ fontWeight: '700' }}>
+              <Ionicons name="add" size={16} color={heroInk} />
+              <Text variant="caption" color={heroInk} style={{ fontWeight: '700' }}>
                 Loan
               </Text>
             </Pressable>
@@ -215,24 +189,14 @@ export default function LoansScreen() {
               style={{ borderRadius: radius.xl, overflow: 'hidden' }}
             >
               <LinearGradient
-                colors={[heroBrand.color, shadeHex(heroBrand.color, -0.35)]}
+                colors={loadVisual.gradient}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 1 }}
                 style={{ padding: space.xl, gap: space.lg }}
               >
-                {/*
-                  Ink follows the BRAND, not a fixed white.
-
-                  These figures were hardcoded `#FFFFFF` back when the panel was
-                  always the same deep magenta. Now that it wears the lender's
-                  colour, a bank with a pale brand — and the catalog has
-                  several — would put white text on a light ground and lose the
-                  headline number entirely. `onColor` is the same choice each
-                  loan card already makes for its own face.
-                */}
                 <View style={{ gap: 2 }}>
                   <Label color={heroMuted}>TOTAL OUTSTANDING</Label>
-                  <Text variant="hero" color={heroBrand.onColor}>
+                  <Text variant="hero" color={heroInk}>
                     {formatMoney(totals.outstanding)}
                   </Text>
                 </View>
@@ -240,17 +204,18 @@ export default function LoansScreen() {
                 <Row justify="space-between">
                   <View style={{ gap: 2 }}>
                     <Label color={heroFaint}>PER MONTH</Label>
-                    <Text variant="figureLarge" color={heroBrand.onColor}>
+                    <Text variant="figureLarge" color={heroInk}>
                       {formatMoney(totals.monthly, { compact: true })}
                     </Text>
                   </View>
                   <View style={{ alignItems: 'flex-end', gap: 2 }}>
                     <Label color={heroFaint}>LIFETIME INTEREST</Label>
-                    <Text variant="figureLarge" color={heroBrand.onColor}>
+                    <Text variant="figureLarge" color={heroInk}>
                       {formatMoney(totals.interest, { compact: true })}
                     </Text>
                   </View>
                 </Row>
+                <LoanLoadMeter visual={loadVisual} pct={loadPct} muted={heroMuted} />
               </LinearGradient>
             </View>
 
@@ -292,6 +257,60 @@ export default function LoansScreen() {
   );
 }
 
+
+/**
+ * "x% of salary" in the hero: the band's word and icon, and a bar with ticks
+ * at the band edges so the user sees how far from the next band they are.
+ */
+function LoanLoadMeter({ visual, pct, muted }: { visual: HealthVisual; pct: number | null; muted: string }) {
+  const { space } = useTheme();
+  return (
+    <View style={{ gap: space.sm }}>
+      <Row justify="space-between" align="center">
+        <Row gap={6} align="center">
+          <Ionicons name={visual.icon as keyof typeof Ionicons.glyphMap} size={15} color="#FFFFFF" />
+          <Text variant="small" color="#FFFFFF" style={{ fontWeight: '700' }}>
+            {visual.label}
+          </Text>
+        </Row>
+        {pct === null ? null : (
+          <Text variant="small" color={muted}>
+            <Text variant="small" color="#FFFFFF" style={{ fontWeight: '800' }}>
+              {pct}%
+            </Text>{' '}
+            of salary
+          </Text>
+        )}
+      </Row>
+      {pct === null ? null : (
+        <View style={{ height: 8, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.22)' }}>
+          <View
+            style={{
+              width: `${Math.min(100, pct)}%`,
+              height: '100%',
+              borderRadius: 999,
+              backgroundColor: '#FFFFFF',
+            }}
+          />
+          {[LOAN_LOAD_THRESHOLDS.watch, LOAN_LOAD_THRESHOLDS.heavy].map((edge) => (
+            <View
+              key={edge}
+              style={{
+                position: 'absolute',
+                left: `${edge}%`,
+                top: -2,
+                bottom: -2,
+                width: 2,
+                borderRadius: 1,
+                backgroundColor: 'rgba(255,255,255,0.55)',
+              }}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
 
 /**
  * First run on the Loans tab.

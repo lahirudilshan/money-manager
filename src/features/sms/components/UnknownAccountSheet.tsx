@@ -113,6 +113,7 @@ export function UnknownAccountSheet({
       icon={account.bill ? (account.bill.card ? 'card-outline' : 'flash-outline') : 'card-outline'}
       eyebrow="Not in Dayly yet"
       title={account.bill?.card ? `Card ending ${tail}` : `Account ending ${tail}`}
+      scroll
       footer={
         chosen && canLink ? (
           <GradientButton

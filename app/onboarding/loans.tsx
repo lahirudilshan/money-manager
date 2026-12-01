@@ -63,8 +63,16 @@ export default function OnboardingLoansScreen() {
 
   function openEdit(view: (typeof views)[number]) {
     setEditingId(view.loan.id);
-    setDraft(loanDraftFrom({ ...view.loan, paidInstallments: view.paidCount }));
+    setDraft(loanDraftFrom({ ...view.loan, paidInstallments: view.paidCount }, loanLinePayDay(view.loan.id)));
     setOpen(true);
+  }
+
+  /** The day the loan's board line is due — its own day, else the Debt category's. */
+  function loanLinePayDay(loanId: string): number | null {
+    const appState = useAppStore.getState();
+    const line = appState.subcategories.find((sub) => sub.loanId === loanId);
+    if (!line) return null;
+    return line.dueDay ?? appState.categories.find((cat) => cat.id === line.categoryId)?.dueDay ?? null;
   }
 
   function handleSave() {
@@ -73,9 +81,9 @@ export default function OnboardingLoansScreen() {
     const input = loanDraftToInput(draft, colors.pending);
 
     if (editingId) {
-      state.updateLoan(editingId, input);
+      state.updateLoan(editingId, input, draft.payDay);
     } else {
-      state.addLoan(input);
+      state.addLoan(input, draft.payDay);
     }
 
     setDraft(emptyLoanDraft);
