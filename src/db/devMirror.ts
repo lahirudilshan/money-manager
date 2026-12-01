@@ -21,6 +21,12 @@ import { AppState, DevSettings } from 'react-native';
 import { expoDb } from './client';
 
 export const DEV_MIRROR_NAME = 'dayly-dev.db';
+/**
+ * SQL the Mac drops into `Library/Caches` (scripts/dev-sql.sh) for a dev build
+ * to apply ONCE at launch, then delete — the write-side twin of the mirror, so
+ * a data fix reaches the encrypted DB without tapping through screens.
+ */
+export const DEV_APPLY_NAME = 'dayly-dev-apply.sql';
 const TEMP_NAME = 'dayly-dev.tmp.db';
 const FIRST_SNAPSHOT_DELAY_MS = 2500;
 
@@ -55,9 +61,30 @@ export function writeDevDbSnapshot(): void {
   }
 }
 
+/**
+ * Apply and delete a pending dev SQL file, in one transaction. Dev builds
+ * only; never throws. Returns true when something was applied.
+ */
+export function applyDevSql(): boolean {
+  if (!__DEV__) return false;
+  try {
+    const file = new File(Paths.cache, DEV_APPLY_NAME);
+    if (!file.exists) return false;
+    const sql = file.textSync();
+    file.delete();
+    expoDb.withTransactionSync(() => expoDb.execSync(sql));
+    console.log(`[devMirror] applied ${DEV_APPLY_NAME} (${sql.length} chars)`);
+    return true;
+  } catch (e) {
+    console.warn('[devMirror] dev SQL failed', e);
+    return false;
+  }
+}
+
 /** Start mirroring (call once at launch). Returns a cleanup. */
-export function startDevDbMirror(): () => void {
+export function startDevDbMirror(onApplied?: () => void): () => void {
   if (!__DEV__) return () => {};
+  if (applyDevSql()) onApplied?.();
   const timer = setTimeout(writeDevDbSnapshot, FIRST_SNAPSHOT_DELAY_MS);
   const sub = AppState.addEventListener('change', (state) => {
     if (state !== 'active') writeDevDbSnapshot();

@@ -13,10 +13,17 @@
 const fs = require('fs');
 const path = require('path');
 const { withDangerousMod, withXcodeProject, withInfoPlist } = require('expo/config-plugins');
+const PbxFile = require('xcode/lib/pbxFile');
 
 const TARGET = 'DaylyWidgets';
 const SOURCE_DIR = path.join(__dirname, 'ios', 'ReminderWidgets');
-const SWIFT = ['DaylyWidgets.swift', 'DaylyReminderShared.swift'];
+const SWIFT = [
+  'DaylyWidgets.swift',
+  'DaylyReminderShared.swift',
+  'DaylyMoneyWidgets.swift',
+  'DaylyDetectShared.swift',
+  'DaylyDetectIntents.swift',
+];
 const FILES = [...SWIFT, 'Info.plist'];
 const EMBED_PHASE = 'Embed Foundation Extensions';
 
@@ -43,8 +50,11 @@ function withReminderWidgets(config) {
 
   return withXcodeProject(config, (cfg) => {
     const project = cfg.modResults;
-    const existing = project.pbxTargetByName(TARGET) ?? project.pbxTargetByName(`"${TARGET}"`);
-    if (existing) return cfg;
+    const existingUuid = project.findTargetKey(TARGET) ?? project.findTargetKey(`"${TARGET}"`);
+    if (existingUuid) {
+      addMissingSources(project, existingUuid);
+      return cfg;
+    }
 
     const mainTarget = project.getFirstTarget();
     const mainConfigs = project.pbxXCConfigurationList()[mainTarget.firstTarget.buildConfigurationList];
@@ -142,6 +152,32 @@ function withReminderWidgets(config) {
 
     return cfg;
   });
+}
+
+/**
+ * A prebuild over an existing ios/ finds the target already there; files added
+ * to SWIFT since it was created still need to join its Sources phase.
+ */
+function addMissingSources(project, targetUuid) {
+  const groups = project.hash.project.objects.PBXGroup;
+  const groupKey = Object.keys(groups).find(
+    (key) => !key.endsWith('_comment') && (groups[key].name === TARGET || groups[key].path === TARGET),
+  );
+  const sources = project.pbxSourcesBuildPhaseObj(targetUuid);
+  const compiled = new Set((sources?.files ?? []).map((file) => String(file.comment ?? '').split(' in ')[0]));
+  for (const name of SWIFT) {
+    if (compiled.has(name)) continue;
+    // By hand rather than addSourceFile: that skips a file whose name the app
+    // target already uses (DaylyDetectShared.swift is in both on purpose).
+    const file = new PbxFile(name, {});
+    file.uuid = project.generateUuid();
+    file.fileRef = project.generateUuid();
+    file.target = targetUuid;
+    project.addToPbxFileReferenceSection(file);
+    project.addToPbxBuildFileSection(file);
+    project.addToPbxSourcesBuildPhase(file);
+    if (groupKey) project.addToPbxGroup(file, groupKey);
+  }
 }
 
 module.exports = withReminderWidgets;

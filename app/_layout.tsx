@@ -18,6 +18,7 @@ import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { selectCategoryViews, selectSavingPlans, useAppStore } from '../src/store/useAppStore';
 import { userGeminiKey } from '~/features/health/services/userGemini';
 import { onNotificationRoute, onReminderNotification, syncCategoryReminders } from '~/shared/lib/notifications';
+import { startWidgetSync } from '~/features/widgets/services/widgetSync';
 import { resyncReminders, snoozeReminder, answerReminder, hasNativeReminderModule, isRingScreenOpen } from '~/features/reminders/services/reminderSync';
 import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanceReminders';
 import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
@@ -271,7 +272,8 @@ function RootNavigator() {
   // A developer export (Settings → version ×7) never outlives its session.
   useEffect(sweepStaleDevExport, []);
   // Debug builds only: a plain DB copy for scripts/dev-db.sh. No-op in Release.
-  useEffect(startDevDbMirror, []);
+  // A dev SQL file from scripts/dev-sql.sh is applied first, then the board reloads.
+  useEffect(() => startDevDbMirror(() => useAppStore.getState().refresh()), []);
 
   const [splashArmed, setSplashArmed] = useState(false);
   useEffect(() => {
@@ -412,6 +414,9 @@ function RootNavigator() {
     // able to break startup, so they are awaited separately and swallowed.
     initialise()
       .then(() => {
+        // Widgets and the Smart Detect lock-screen card follow the store from here.
+        startWidgetSync();
+
         // Remind about categories that still need money moved into them.
         const state = useAppStore.getState();
         const reminders = selectCategoryViews(state)

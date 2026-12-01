@@ -48,6 +48,7 @@ import { alertMoment, checkpointFromSms, legOf } from '~/features/accounts/logic
 import { accountCurrency } from '~/features/accounts/logic/accountCurrency';
 import { rateBetween } from '~/features/rates/logic/rateTable';
 import { interestTaxOf, isFundingAmount } from '~/features/accounts/logic/ownMove';
+import { INTEREST_TAX_NAME, findInterestLine } from '~/features/budget/logic/interestTax';
 import { formatMoney } from '~/shared/lib/money';
 
 /** "YYYY-MM-DD" of a local date, for same-day comparisons. */
@@ -78,6 +79,7 @@ import {
 } from '~/features/sms/logic/smsInboxFile';
 import { onForeground } from '~/shared/lib/network';
 import { notifyDraftsImported } from '~/shared/lib/notifications';
+import { lockScreenCardWillShow } from '~/features/widgets/logic/lockScreenGate';
 import {
   accountMoveRepo,
   balanceCheckpointRepo,
@@ -93,6 +95,7 @@ import {
   transactionSplitRepo,
   SETTINGS_KEYS,
 } from '~/db/repositories';
+import { expoDb } from '~/db/client';
 import type { AppState } from '~/store/useAppStore';
 import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
 import { applyFuelChoice } from '~/features/fuel/services/fuelCharges';
@@ -231,6 +234,71 @@ export function autoPairHandEntries(get: () => AppState): number {
     if (!get().smsDrafts.some((d) => d.id === draft.id)) paired += 1;
   }
   return paired;
+}
+
+/**
+ * Log, without asking, every waiting payment Smart Detect is 95%+ sure of
+ * (`SmsDraft.autoConfirm`): a merchant the user has filed to the same line at
+ * least twice, or a payment to an account number linked to a bill. The SMS log
+ * says it was automatic and why. Returns how many were logged.
+ */
+/**
+ * Settle "which month?" questions the app can now answer itself: re-file each
+ * flagged payment by `fileForMonth` (without counting the payment itself) and,
+ * where the month is clear-cut and is where it already sits, clear the flag.
+ * Only genuinely unclear ones stay in NEEDS YOU. Returns how many were settled.
+ */
+export function settleClearMonths(get: () => AppState): number {
+  let settled = 0;
+  const history = get().history;
+  for (const t of history.transactions.filter((x) => x.monthCheck && x.deletedAt == null)) {
+    const line = get().subcategories.find((l) => l.id === t.subcategoryId);
+    if (!line) continue;
+    const others = { transactions: history.transactions.filter((x) => x.id !== t.id), states: history.states };
+    const filing = fileForMonth(others, line, new Date(t.date));
+    if (filing.monthCheck == null && filing.period === t.period) {
+      get().settleMonthCheck(t.id, t.period);
+      settled += 1;
+    }
+  }
+  return settled;
+}
+
+/** Has a payment from this merchant ever been split across lines? */
+function wasEverSplit(merchant: string): boolean {
+  const hit = expoDb.getFirstSync(
+    `SELECT 1 FROM transaction_splits ts JOIN transactions t ON t.id = ts.transaction_id
+      WHERE ts.deleted_at IS NULL AND t.deleted_at IS NULL AND instr(lower(t.note), lower(?)) > 0 LIMIT 1`,
+    merchant,
+  );
+  return hit != null;
+}
+
+export function autoConfirmSure(get: () => AppState): number {
+  let logged = 0;
+  for (const draft of [...get().smsDrafts]) {
+    if (!draft.autoConfirm || !draft.subcategoryId) continue;
+    // A shop the user SPLITS (groceries + pet food) is never one line: keep asking.
+    if (draft.parsed.merchant && wasEverSplit(draft.parsed.merchant)) continue;
+    get().confirmDraft(draft.id, { subcategoryId: draft.subcategoryId });
+    if (get().smsDrafts.some((d) => d.id === draft.id)) continue;
+    logged += 1;
+    const line = get().subcategories.find((s) => s.id === draft.subcategoryId);
+    smsLogRepo.record({
+      raw: draft.parsed.raw,
+      fingerprint: fingerprintMessage(draft.parsed.raw),
+      outcome: 'queued',
+      reason:
+        draft.parsed.merchant === INTEREST_TAX_NAME
+          ? `Logged automatically to ${line?.name ?? 'the interest line'} — tax withheld on the interest credited at the same time`
+          : `Logged automatically to ${line?.name ?? 'its line'} — you filed this before`,
+      amountMinor: draft.parsed.amountMinor,
+      merchant: draft.parsed.merchant,
+      kind: draft.parsed.kind,
+      occurredOn: draft.parsed.date,
+    });
+  }
+  return logged;
 }
 
 export function autoReceiveIncome(get: () => AppState): number {
@@ -1166,18 +1234,27 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * Rent / Fuel / Donations as guesses. It belongs with the interest it was
      * taken from: filed on that line it nets the interest down, as the bank did.
      */
-    const interestLine = subcategories.find((s) => s.type === 'income' && /interest/i.test(s.name)) ?? null;
+    const interestLine = findInterestLine(subcategories);
+    // The interest is usually confirmed first (it reads plainly), so the tax
+    // must be matched against messages already filed too, not only the queue.
+    const taxPeers = [...drafts.map((d) => d.parsed), ...recentParsed];
     const withTax = drafts.map((draft) => {
-      const tax = interestTaxOf(draft.parsed, drafts.map((d) => d.parsed));
+      const tax = interestTaxOf(draft.parsed, taxPeers);
       if (!tax) return draft;
       return {
         ...draft,
         // Named for what it is: "Debit Arrangement" is the bank's word for nothing.
-        parsed: { ...draft.parsed, merchant: 'Tax on interest' },
+        parsed: { ...draft.parsed, merchant: INTEREST_TAX_NAME },
         subcategoryId: interestLine?.id ?? draft.subcategoryId,
         // Worked out, not learned: "likely", so the screen never claims the user confirmed it before.
         confidence: interestLine ? ('likely' as const) : draft.confidence,
         matches: interestLine ? [{ subcategoryId: interestLine.id, score: 1 }] : draft.matches,
+        /*
+         * Certain, not guessed: same account, same minute, a small fraction of
+         * an interest credit. Logged on the interest line without asking —
+         * nothing for the user to decide (see `autoConfirmSure`).
+         */
+        autoConfirm: Boolean(interestLine),
         note: `Tax on interest — ${tax.percent}% of the ${formatMoney(tax.interestMinor, { showDecimals: true })} credited at the same time. Kept with the interest, so it shows what you really earned.`,
       };
     });
@@ -1725,7 +1802,9 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
        * declined. Only fires when rows were genuinely queued — see
        * `notifyDraftsImported`.
        */
-      void notifyDraftsImported(queued);
+      // Not when the Smart Detect card will be on the lock screen instead —
+      // the Shortcuts intent shows it (with Log it) once this drain is done.
+      if (!lockScreenCardWillShow()) void notifyDraftsImported(queued);
 
       /*
        * Let AI teach Smart Detect from what this batch could not handle — an
@@ -1805,6 +1884,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     get().loadSmsDrafts();
     if (autoPairHandEntries(get) > 0) get().refreshBoard();
     if (autoReceiveIncome(get) > 0) get().refreshBoard();
+    if (autoConfirmSure(get) > 0) get().refreshBoard();
+    settleClearMonths(get);
     // Only a real import changes the board's figures; the queue itself is
     // already re-rendered by `loadSmsDrafts` above.
     if (summary.queued > 0) {

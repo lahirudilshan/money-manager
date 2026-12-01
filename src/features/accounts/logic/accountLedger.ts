@@ -132,6 +132,11 @@ export interface LedgerState {
   /** What the tick cost, frozen at the time; null on older rows. */
   paidAmountMinor?: Minor | null;
   /**
+   * The account that really paid, pinned when the line's account changed
+   * later; null/absent = the line's account.
+   */
+  cardId?: string | null;
+  /**
    * When the payment happened, when known — a bill confirmed from a bank SMS
    * happened at the message's time, not when the user tapped confirm (which
    * would put it AFTER the bank's balance that already includes it).
@@ -499,7 +504,10 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
   // ── Dated bills ticked off without an entry: the month's single figure ────
   for (const state of states) {
     const line = lineById.get(state.subcategoryId);
-    if (!line?.cardId || line.frequency === 'ongoing') continue;
+    if (!line || line.frequency === 'ongoing') continue;
+    // Where it was really paid from: pinned when the line later changed account.
+    const paidFrom = state.cardId ?? line.cardId;
+    if (!paidFrom) continue;
     // Entries already moved this month's money for the line — see `billActual`.
     const entries = entriesByLinePeriod.get(`${line.id}|${state.period}`) ?? [];
     const entryTotal = entries.reduce((sum, t) => sum + t.amountMinor, 0);
@@ -523,10 +531,10 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     // 2 Nov moved the account in November. Same rule as entries above.
     const paidIn = state.eventAt ? calendarPeriod(state.eventAt) : state.period;
     push({
-      cardId: line.cardId,
+      cardId: paidFrom,
       period: paidIn,
       kind: income ? 'income' : 'bill',
-      amountMinor: (income ? 1 : -1) * input.toAccount(amount, line.cardId),
+      amountMinor: (income ? 1 : -1) * input.toAccount(amount, paidFrom),
       label: line.name,
       date: state.eventAt ?? state.updatedAt ?? null,
       subcategoryId: line.id,

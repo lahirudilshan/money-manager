@@ -54,6 +54,15 @@ export const TOUR: TourSlide[] = [
     example: '“LKR 4,250 spent at Keells” → Groceries',
   },
   {
+    key: 'widgets',
+    icon: 'phone-portrait-outline',
+    color: 'teal',
+    title: 'Lock Screen & widgets',
+    line: 'Log payments right from the Lock Screen.',
+    example: 'Keells · LKR 2,350 · Log it',
+    isNew: true,
+  },
+  {
     key: 'accounts',
     icon: 'swap-horizontal-outline',
     color: 'accent',

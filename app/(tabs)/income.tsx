@@ -6,6 +6,7 @@ import { Alert, ScrollView, View } from 'react-native';
 import { Field, PillSelect } from '~/shared/components/forms';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
+import { InterestTaxCard } from '~/features/budget/components/InterestTaxCard';
 import { AppHeader, BottomSheet, Button, Divider, Empty, GradientButton, GradientCard, Glyph, Label, ListRow, Row, Surface, Text } from '~/shared/components/ui';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { convertToLocalMinor, formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
@@ -154,6 +155,8 @@ export default function IncomeScreen() {
             </Surface>
           </View>
         ) : null}
+
+        <InterestTaxCard />
 
         {state.incomes.length > 0 ? (
           <View style={{ gap: space.sm }}>

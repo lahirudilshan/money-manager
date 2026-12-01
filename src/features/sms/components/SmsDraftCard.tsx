@@ -4,8 +4,7 @@ import { Pressable, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { shortWhen } from '~/shared/lib/dates';
 import { formatMoney } from '~/shared/lib/money';
-import { HINT_META } from '~/features/sms/logic/smsCategoryHints';
-import { proposalKeyFor } from '~/features/sms/logic/hintCatalog';
+import { draftHintMeta, draftKindLabel } from '~/features/sms/logic/draftLabels';
 import { accountFragmentOf } from '~/features/sms/logic/accountMasks';
 import { extractStatementBill, type StatementBill } from '~/features/sms/logic/smsParser';
 import { accountLabelFor, cardForAccount, statedForeign, type SmsDraft } from '~/features/sms/logic/smsReconcile';
@@ -98,17 +97,7 @@ export function SmsDraftCard({
   const { colors, radius, space } = useTheme();
 
   const { parsed, hint } = draft;
-  /*
-   * Bank interest carries the `income` hint, so the chip read "Income" — which
-   * looks like salary. "Yes, log this" files it under "Interest / dividends"
-   * (see `proposalKeyFor`), so the chip says so.
-   */
-  const hintMeta =
-    proposalKeyFor(draft) === 'interest'
-      ? { label: 'Interest', icon: 'trending-up-outline' }
-      : hint
-        ? HINT_META[hint]
-        : null;
+  const hintMeta = draftHintMeta(draft);
   const isCredit = parsed.direction === 'credit';
   /**
    * Whether "Yes, log this" has somewhere to put the money.
@@ -129,23 +118,7 @@ export function SmsDraftCard({
   // mapping before, so committing is genuinely a one-tap confirmation.
   const isExact = draft.confidence === 'exact';
 
-  const kindLabel = {
-    purchase: 'Purchase',
-    atm: 'ATM cash',
-    transfer_out: 'Transfer out',
-    transfer_in: 'Transfer in',
-    // A charge being taken back. Normally cancelled against its original debit
-    // before it ever reaches the UI (see `cancelReversals`), so this label only
-    // shows for a reversal whose charge was not in the same batch.
-    reversal: 'Refund',
-    loan_payment: 'Loan payment',
-    bill_payment: 'Bill paid',
-    // Filed automatically onto the shared charges line, so this label is only
-    // seen on a fee the user opened from history.
-    bank_charge: 'Bank charge',
-    utility: 'Bill due',
-    other: isCredit ? 'Money in' : 'Paid out',
-  }[parsed.kind];
+  const kindLabel = draftKindLabel(parsed.kind, isCredit);
 
   // A recognised account is named in full ("HNB Salary ••4150"); an unrecognised
   // one keeps the bare digits. `matchedCard` is kept alongside the label so the

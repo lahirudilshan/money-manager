@@ -12,6 +12,8 @@ import { settingsRepo, SETTINGS_KEYS } from '../../src/db/repositories';
 import { lastDrainReport, useAppStore } from '../../src/store/useAppStore';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+import { lockScreenDetectOn, setLockScreenDetect } from '~/features/widgets/services/widgetSync';
+import DaylyWidgets from '../../modules/dayly-widgets';
 
 /**
  * Setup for the iOS Shortcuts automation behind Smart Detect.
@@ -50,6 +52,8 @@ export default function SmsAutomationGuide() {
 
   // The link lives on the server so a new shortcut needs no app release. Start
   // from the cached one, then take the server's if it answers with a valid link.
+  const [lockScreen, setLockScreen] = React.useState(lockScreenDetectOn);
+  const liveActivities = DaylyWidgets?.liveActivitiesEnabled() ?? false;
   const [shortcutUrl, setShortcutUrl] = React.useState(() =>
     resolveShortcutUrl(settingsRepo.get(SETTINGS_KEYS.smsShortcutUrl)),
   );
@@ -307,6 +311,32 @@ export default function SmsAutomationGuide() {
           To improve suggestions for everyone, the app shares shop names it has learned — like
           “KEELLS SUPER” → Groceries — and nothing else.
         </Text>
+      </Surface>
+
+      {/*
+        The Smart Detect card on the Lock Screen: a new detection shows there
+        with Log it, like the dashboard card. A switch because it puts amounts
+        on a screen anyone holding the phone can read.
+      */}
+      <Surface padded={false} style={{ overflow: 'hidden' }}>
+        <Row gap={space.md} style={{ paddingHorizontal: space.lg, paddingVertical: space.md }}>
+          <Ionicons name="phone-portrait-outline" size={19} color={colors.accent} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text variant="bodyStrong">Show on Lock Screen</Text>
+            <Text variant="caption" tone="muted">
+              {liveActivities
+                ? 'A new detection appears on the Lock Screen with Log it, so you can file it without opening the app. It shows the shop and amount.'
+                : 'Turn on Live Activities for Dayly in iPhone Settings to log detections from the Lock Screen.'}
+            </Text>
+          </View>
+          <Switch
+            value={lockScreen}
+            onValueChange={(next) => {
+              setLockScreen(next);
+              setLockScreenDetect(next);
+            }}
+          />
+        </Row>
       </Surface>
 
       {/*

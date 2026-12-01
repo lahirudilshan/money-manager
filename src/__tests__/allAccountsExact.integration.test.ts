@@ -282,7 +282,7 @@ describe('December', () => {
     exact('December Amex purchase');
   });
 
-  it('the next card payment is filed on the Amex line by itself', () => {
+  it('the next card payment is logged on the Amex line by itself — no review needed', () => {
     at('2026-12-20T21:00:00');
     debit('Online', 20_000);
     credit('Amex', 20_000);
@@ -291,10 +291,14 @@ describe('December', () => {
       ndb(`LKR 20,000.00 debited from AC XXXXXXXX6796 on 20 Dec 2026 20:41 as CEFTS Outward Transfer. Avl Bal ${bal('Online')}`),
     );
     S().loadSmsDrafts();
-    const left = S().smsDrafts.filter((d) => d.parsed.raw.includes('20,000.00'));
-    expect(left).toHaveLength(1);
-    expect(left[0].subcategoryId).toBe(ids.amex);
-    S().confirmDraft(left[0].id);
+    // The card's account is linked to the Amex line, so it is 95%+ sure: logged
+    // without waiting in Smart Detect (see `autoConfirmSure`).
+    expect(S().smsDrafts.filter((d) => d.parsed.raw.includes('20,000.00'))).toHaveLength(0);
+    const logged = [...S().history.transactions, ...[]].filter(
+      (t) => t.subcategoryId === ids.amex && t.deletedAt == null && t.amountMinor === rs(20_000) && t.period === '2026-12',
+    );
+    const ticked = S().history.states.filter((st) => st.subcategoryId === ids.amex && st.period === '2026-12' && st.status === 'paid');
+    expect(logged.length + ticked.length).toBe(1);
     exact('December Amex paid');
   });
 

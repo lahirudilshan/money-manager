@@ -162,6 +162,8 @@ export default function AccountLedgerScreen() {
       </View>
 
       <BalanceCheck
+        cardId={card.id}
+        leg={activeLeg === 'foreign' ? 'foreign' : null}
         check={check}
         currency={currency}
         estimated={!balanceSet}

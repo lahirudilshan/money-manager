@@ -8,6 +8,7 @@ import { ImageUploader } from '~/shared/components/ImageUploader';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
 import { MonthPaymentChoice, useMonthPayments } from '~/features/fuel/components/MonthPaymentChoice';
+import { confirmAgainstBalanceSet } from '~/features/accounts/components/confirmAgainstBalanceSet';
 import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
 import { parseEnabled } from '~/shared/lib/miniApps';
 import { parseAmount } from '~/shared/lib/money';
@@ -60,16 +61,21 @@ export default function AddOngoingTransaction() {
     // The chosen date decides the month this counts toward (the store derives
     // the period from it), so an entry back-dated into last month lands there
     // rather than being forced into whichever month is on screen.
-    state.addTransaction({
-      subcategoryId,
-      name: name.trim(),
-      amountMinor,
-      date,
-      imageUri,
-      fuel: fuelPayment ? fuelForm.choice : undefined,
-      keepOthers: fuelPayment && month.keepOthers,
+    const id = subcategoryId;
+    const accountId =
+      subcategory?.cardId ?? state.categories.find((c) => c.id === subcategory?.categoryId)?.cardId ?? null;
+    confirmAgainstBalanceSet(state, accountId, date, (when) => {
+      state.addTransaction({
+        subcategoryId: id,
+        name: name.trim(),
+        amountMinor,
+        date: when,
+        imageUri,
+        fuel: fuelPayment ? fuelForm.choice : undefined,
+        keepOthers: fuelPayment && month.keepOthers,
+      });
+      closeModal();
     });
-    closeModal();
   }
 
   return (

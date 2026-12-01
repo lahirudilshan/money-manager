@@ -259,9 +259,9 @@ export default function BuddyLoanDetail() {
             title={`All loans with ${loan.personName}`}
             note={
               ledger.netMinor > 0
-                ? `${loan.personName} owes me ${formatMoney(ledger.netMinor)} across ${ledger.openCount} open`
+                ? `${loan.personName} owes me ${formatMoney(ledger.netMinor)} on ${ledger.openCount} open ${ledger.openCount === 1 ? 'loan' : 'loans'}`
                 : ledger.netMinor < 0
-                  ? `I owe ${loan.personName} ${formatMoney(-ledger.netMinor)} across ${ledger.openCount} open`
+                  ? `I owe ${loan.personName} ${formatMoney(-ledger.netMinor)} on ${ledger.openCount} open ${ledger.openCount === 1 ? 'loan' : 'loans'}`
                   : `${ledger.lines.length} loans · all square`
             }
           >
@@ -549,9 +549,13 @@ function TimelineRow({
       icon = late ? 'alert-circle' : 'calendar-outline';
       tint = late ? colors.danger : colors.pending;
       wash = late ? colors.dangerSoft : colors.pendingSoft;
-      title = late ? 'Was due back' : 'Due back';
-      detail = `${formatDate(event.on)} · ${describeDue(d)}`;
-      after = `${formatMoney(event.balanceAfter)} left`;
+      // Not a thing that happened — the promised date, and whether it was kept.
+      // "Was due back" read as "was given back", so say plainly who has not paid.
+      title = late ? 'Not paid back' : lent ? 'Expected back' : 'I pay back by';
+      detail = late
+        ? `Promised by ${formatDate(event.on)} · ${describeDue(d)}`
+        : `${formatDate(event.on)} · ${describeDue(d)}`;
+      after = `${formatMoney(event.balanceAfter)} owed`;
       break;
     }
   }

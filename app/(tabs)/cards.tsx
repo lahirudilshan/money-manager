@@ -411,6 +411,7 @@ function AccountRow({
                 {accountNumberShown}
               </Text>
             ) : null}
+            {/* Holder name lives in the detail view (bank details / card), not the row. */}
           </View>
         }
         trailing={
@@ -616,6 +617,13 @@ function CardFormModal({
     ? validateAccountNumber(foreignAccountNumber)
     : null;
   const [branch, setBranch] = useState(existing?.branch ?? '');
+  /*
+   * Who it is held in. A new account starts from the name the user's other
+   * accounts already carry — most people hold every account in one name.
+   */
+  const knownHolder = state.cards.find((c) => c.holderName?.trim())?.holderName ?? '';
+  const [holderName, setHolderName] = useState(existing?.holderName ?? (existing ? '' : knownHolder));
+  const [holderForAll, setHolderForAll] = useState(false);
   const [bankCode, setBankCode] = useState(existing?.bankCode ?? '');
   /*
    * What this account HOLDS.
@@ -788,6 +796,7 @@ function CardFormModal({
               accountNumber.replace(/\D/g, '').slice(-4)) || null
           : null,
       branch: !isCard ? branch.trim() || null : null,
+      holderName: holderName.trim() || null,
       bankCode: !isCard ? bankCode.trim() || null : null,
       /*
        * Stored as null when it matches the home currency.
@@ -805,6 +814,12 @@ function CardFormModal({
       ? (state.updateCard(editId, patch), editId)
       : state.addCard({ ...patch, sortOrder: state.cards.length }).id;
     if (typed !== null) state.setAccountBalance(savedId, typed);
+    // "Use on all my accounts": the same holder on every account and card.
+    if (holderForAll && holderName.trim()) {
+      for (const other of state.cards) {
+        if (other.id !== savedId && other.holderName !== holderName.trim()) state.updateCard(other.id, { holderName: holderName.trim() });
+      }
+    }
     if (!isCard && showForeignAccount && foreignBalanceText.trim() !== initialForeignText.trim()) {
       state.setAccountBalance(savedId, parseAmount(foreignBalanceText) ?? 0, 'foreign');
     }
@@ -930,6 +945,24 @@ function CardFormModal({
               ? `You already have ${sameBankCount} ${brand?.shortName ?? 'other'} account${sameBankCount === 1 ? '' : 's'} — a nickname keeps them apart.`
               : `Your own name for it. Leave it empty and it shows as ${brand?.shortName ?? 'the bank'}.`}
           </Text>
+
+          <Field
+            label={isCard ? 'Name on card' : 'Account holder'}
+            value={holderName}
+            onChangeText={setHolderName}
+            placeholder="As the bank prints it, e.g. MN Lahiru Dilshan"
+          />
+          {holderName.trim() && state.cards.some((c) => c.id !== existing?.id && c.holderName !== holderName.trim()) ? (
+            <Pressable
+              onPress={() => setHolderForAll((v) => !v)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: holderForAll }}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: -space.xs }}
+            >
+              <Ionicons name={holderForAll ? 'checkbox' : 'square-outline'} size={20} color={holderForAll ? colors.accent : colors.inkMuted} />
+              <Text variant="small" tone="secondary">Use this name on all my accounts and cards</Text>
+            </Pressable>
+          ) : null}
 
           {/* Step 4: the identifying details for each type. */}
           {isCard && !secretsUnlocked ? (

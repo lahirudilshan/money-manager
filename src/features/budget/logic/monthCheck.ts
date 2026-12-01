@@ -118,10 +118,11 @@ export function explain(line: MonthCheckLine, timing: 'late' | 'early', period: 
   const verb = line.type === 'income' ? 'Arrived' : 'Paid';
   return calendar === period
     ? `${verb} ${dayMonth(date)}, ${when}. Counted for ${formatPeriod(period)}.`
-    : `${verb} ${dayMonth(date)} — looks like ${formatPeriod(period)}'s, ${when}, so it counts there.`;
+    : `${verb} ${dayMonth(date)} — looks like ${formatPeriod(period).split(' ')[0]}'s, ${when}, so it counts there.`;
 }
 
 /** Short reason for the NEEDS YOU row. */
 export function rowReason(q: MonthQuestion): string {
-  return `${q.timing === 'late' ? 'Came late' : 'Came early'} · counted for ${formatPeriod(q.period).split(' ')[0]}`;
+  const month = new Date(`${q.period}-01T12:00:00`).toLocaleDateString(undefined, { month: 'short' });
+  return `${q.timing === 'late' ? 'Late' : 'Early'} · in ${month}`;
 }

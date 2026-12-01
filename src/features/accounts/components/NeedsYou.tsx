@@ -233,6 +233,7 @@ export function NeedsYou() {
               title={`New account ••${a.tail}`}
               singleLineTitle
               subtitle={`May be yours · ${a.skipped} alert${a.skipped === 1 ? '' : 's'} skipped`}
+              subtitleColor={colors.accentInk}
               trailing={
                 <Text variant="caption" color={colors.accentInk} style={{ fontWeight: '700' }}>
                   Add
@@ -261,9 +262,10 @@ export function NeedsYou() {
                   <Ionicons name="calendar-outline" size={16} color={colors.pending} />
                 </View>
               }
-              title={`${q.lineName} — which month?`}
-              subtitle={rowReason(q)}
-              trailing={<MonthAmount q={q} />}
+              title={q.lineName}
+              subtitle={`Which month? ${rowReason(q)}`}
+              subtitleColor={colors.pending}
+              trailing={<MonthAmount q={q} compact />}
             />
           </React.Fragment>
         ))}
@@ -317,6 +319,7 @@ export function NeedsYou() {
                 }
                 title={n.name}
                 subtitle={why(n)}
+                subtitleColor={colors.pending}
                 trailing={
                   <View style={{ alignItems: 'flex-end', gap: 2 }}>
                     <Text
@@ -402,12 +405,12 @@ export function NeedsYou() {
 }
 
 /** The payment's figure — money in GREEN with +, money out RED without a sign. */
-function MonthAmount({ q }: { q: MonthQuestion }) {
+function MonthAmount({ q, compact = false }: { q: MonthQuestion; compact?: boolean }) {
   const { colors } = useTheme();
   const foreign = q.foreignAmountMinor != null && q.foreignCurrency;
   const figure = foreign
-    ? formatMoney(q.foreignAmountMinor!, { currency: q.foreignCurrency! })
-    : formatMoney(q.amountMinor);
+    ? formatMoney(q.foreignAmountMinor!, { currency: q.foreignCurrency!, compact })
+    : formatMoney(q.amountMinor, { compact });
   return (
     <Text variant="bodyStrong" color={q.income ? colors.completed : colors.danger}>
       {q.income ? `+${figure}` : figure}
@@ -492,11 +495,14 @@ function NeedsRow({
   trailing,
   onPress,
   accessibilityLabel,
-  singleLineTitle = false,
+  singleLineTitle = true,
+  subtitleColor,
 }: {
   leading: React.ReactNode;
   title: string;
-  /** Keep the title on one line (truncating) instead of wrapping. */
+  /** The reason's colour — says at a glance what KIND of thing needs you. */
+  subtitleColor?: string;
+  /** Keep the title AND reason on one line each (truncating) instead of wrapping. */
   singleLineTitle?: boolean;
   subtitle: string;
   trailing: React.ReactNode;
@@ -521,7 +527,13 @@ function NeedsRow({
           <Text variant="bodyStrong" numberOfLines={singleLineTitle ? 1 : undefined}>
             {title}
           </Text>
-          <Text variant="caption" tone="secondary">
+          <Text
+            variant="caption"
+            tone={subtitleColor ? undefined : 'secondary'}
+            color={subtitleColor}
+            style={subtitleColor ? { fontWeight: '600' } : undefined}
+            numberOfLines={singleLineTitle ? 1 : undefined}
+          >
             {subtitle}
           </Text>
         </View>

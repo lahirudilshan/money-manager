@@ -119,6 +119,8 @@ export const cards = sqliteTable('cards', {
   foreignLast4: text('foreign_last4'),
   branch: text('branch'),
   bankCode: text('bank_code'),
+  /** The name the account or card is held in, as the bank prints it ("MN Lahiru Dilshan"). */
+  holderName: text('holder_name'),
   /**
    * What this account HOLDS, as an ISO code — "LKR", "USD".
    *
@@ -502,6 +504,16 @@ export const subcategoryStates = sqliteTable(
      * precisely the user's situation. Null when the line is not house-scoped.
      */
     houseId: text('house_id').references(() => houses.id, { onDelete: 'set null' }),
+    /**
+     * The account this month's payment really came from, pinned when the
+     * line's account later changed. Null = the line's account, which is what
+     * every tick means when it is made.
+     *
+     * Same idea as `transactions.cardId`. Without it, moving Rent to a new
+     * bank re-booked every past rent payment onto the new bank, rewriting both
+     * accounts' history. No FK: deleting an account with history archives it.
+     */
+    cardId: text('card_id'),
     ...timestamps,
   },
   (t) => [

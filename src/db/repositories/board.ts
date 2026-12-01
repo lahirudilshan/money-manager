@@ -565,6 +565,25 @@ export const transactionRepo = {
   remove(id: string): void {
     db.delete(transactions).where(eq(transactions.id, id)).run();
   },
+
+  /**
+   * Pin a line's entries that read their account from the line (`cardId`
+   * null) to `cardId` — see `stateRepo.pinAccount`.
+   */
+  pinAccount(subcategoryId: string, cardId: string): void {
+    db.update(transactions)
+      .set({ cardId, updatedAt: now() })
+      .where(and(eq(transactions.subcategoryId, subcategoryId), isNull(transactions.cardId)))
+      .run();
+  },
+
+  /** Whether anything was ever paid from this account (entries naming it). */
+  namesAccount(cardId: string): boolean {
+    return (
+      db.select({ id: transactions.id }).from(transactions).where(eq(transactions.cardId, cardId)).limit(1).all()
+        .length > 0
+    );
+  },
 };
 
 /**
@@ -667,6 +686,24 @@ export const stateRepo = {
     return new Map(rows.map((row) => [row.subcategoryId, readSubState(row)]));
   },
 
+  /**
+   * Pin every PAID month of a line that still reads its account from the line
+   * to `cardId` — called just before the line's account changes, so past
+   * payments stay on the account that really paid them.
+   */
+  pinAccount(subcategoryId: string, cardId: string): void {
+    db.update(subcategoryStates)
+      .set({ cardId, updatedAt: now() })
+      .where(
+        and(
+          eq(subcategoryStates.subcategoryId, subcategoryId),
+          isNull(subcategoryStates.cardId),
+          ne(subcategoryStates.status, 'pending'),
+        ),
+      )
+      .run();
+  },
+
   /** Every month's bill state, for the running account balance. */
   all(): SubcategoryState[] {
     return db.select().from(subcategoryStates).where(liveOnly(subcategoryStates)).all().map(readSubState);
@@ -721,7 +758,14 @@ export const stateRepo = {
       })
       .onConflictDoUpdate({
         target: [subcategoryStates.subcategoryId, subcategoryStates.period],
-        set: { status, ...timestamps, paidAmountMinor: paidAmount, updatedAt: now() },
+        set: {
+          status,
+          ...timestamps,
+          paidAmountMinor: paidAmount,
+          // Unticked: the pinned account went with the payment it described.
+          ...(status === 'pending' ? { cardId: null } : {}),
+          updatedAt: now(),
+        },
       })
       .run();
   },
@@ -771,6 +815,8 @@ export const stateRepo = {
     if (input.note !== undefined) patch.note = input.note;
     if (input.imageUri !== undefined) patch.imageUri = input.imageUri;
     if (input.houseId !== undefined) patch.houseId = input.houseId;
+    // Unticked: the pinned account went with the payment it described.
+    if (input.status === 'pending') patch.cardId = null;
 
     db.insert(subcategoryStates)
       .values({

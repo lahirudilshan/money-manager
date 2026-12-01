@@ -8,21 +8,28 @@
  * the APP target (not a pod) for Xcode to extract the metadata Shortcuts reads.
  *
  * The intent itself is described in plugins/ios/SendMessageToDaylyIntent.swift.
+ * The Smart Detect lock-screen card's types and button intents are shared with
+ * the widget extension, so they live in plugins/ios/ReminderWidgets and are
+ * compiled into the app too (a LiveActivityIntent runs in the app's process).
  */
 const fs = require('fs');
 const path = require('path');
 const { withDangerousMod, withXcodeProject, IOSConfig } = require('expo/config-plugins');
 
-const SWIFT_FILE = 'SendMessageToDaylyIntent.swift';
-const SOURCE = path.join(__dirname, 'ios', SWIFT_FILE);
+const SOURCES = [
+  path.join(__dirname, 'ios', 'SendMessageToDaylyIntent.swift'),
+  path.join(__dirname, 'ios', 'ReminderWidgets', 'DaylyDetectShared.swift'),
+  path.join(__dirname, 'ios', 'ReminderWidgets', 'DaylyDetectIntents.swift'),
+];
 
 function withSmsAppIntent(config) {
   config = withDangerousMod(config, [
     'ios',
     (cfg) => {
       const projectName = IOSConfig.XcodeUtils.getProjectName(cfg.modRequest.projectRoot);
-      const target = path.join(cfg.modRequest.platformProjectRoot, projectName, SWIFT_FILE);
-      fs.copyFileSync(SOURCE, target);
+      for (const source of SOURCES) {
+        fs.copyFileSync(source, path.join(cfg.modRequest.platformProjectRoot, projectName, path.basename(source)));
+      }
       return cfg;
     },
   ]);
@@ -30,13 +37,15 @@ function withSmsAppIntent(config) {
   return withXcodeProject(config, (cfg) => {
     const project = cfg.modResults;
     const projectName = IOSConfig.XcodeUtils.getProjectName(cfg.modRequest.projectRoot);
-    const filepath = `${projectName}/${SWIFT_FILE}`;
-    if (!project.hasFile(filepath)) {
-      IOSConfig.XcodeUtils.addBuildSourceFileToGroup({
-        filepath,
-        groupName: projectName,
-        project,
-      });
+    for (const source of SOURCES) {
+      const filepath = `${projectName}/${path.basename(source)}`;
+      if (!project.hasFile(filepath)) {
+        IOSConfig.XcodeUtils.addBuildSourceFileToGroup({
+          filepath,
+          groupName: projectName,
+          project,
+        });
+      }
     }
     return cfg;
   });

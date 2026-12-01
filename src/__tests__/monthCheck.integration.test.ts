@@ -60,8 +60,8 @@ beforeAll(async () => {
   S().setAccountBalance(card('Online').id, rs(10_000));
 });
 
-describe('a late salary is asked about', () => {
-  it('1 Jul: auto-ticked for July AND asked — June’s salary, a little late', () => {
+describe('a late salary that is clearly last month’s is NOT asked about', () => {
+  it('1 Jul: filed for July silently — August’s is not due for weeks', () => {
     vi.setSystemTime(new Date('2026-07-01T10:00:00'));
     S().setPeriod('2026-07');
     const files = (globalThis as Record<string, unknown>).__mockFiles as Map<string, string>;
@@ -69,23 +69,10 @@ describe('a late salary is asked about', () => {
     S().syncSmsNow();
     expect(S().smsDrafts).toHaveLength(0);
     expect(counted(ids.salary, '2026-07')).toBe(rs(300_000));
-    const q = questions();
-    expect(q).toHaveLength(1);
-    expect(q[0].timing).toBe('late');
-    expect(q[0].period).toBe('2026-07');
-    expect(q[0].choices.map((c) => c.period)).toEqual(['2026-06', '2026-07', '2026-08']);
-    expect(q[0].explanation).toMatch(/June's salary, a little late\. July 2026 is spent from it/);
-  });
-
-  it('"Yes, count it for July" clears the question and changes nothing else', () => {
-    const before = balance('Online');
-    S().settleMonthCheck(questions()[0].transactionId, '2026-07');
     expect(questions()).toHaveLength(0);
-    expect(counted(ids.salary, '2026-07')).toBe(rs(300_000));
-    expect(balance('Online')).toBe(before);
   });
 
-  it('31 Jul (July’s salary, on time) is not asked about', () => {
+  it('31 Jul (July’s salary, on time) is not asked about either', () => {
     vi.setSystemTime(new Date('2026-07-31T10:00:00'));
     const files = (globalThis as Record<string, unknown>).__mockFiles as Map<string, string>;
     files.set(INBOX, 'LKR 300,000.00 credited to AC XXXXXXXX6796 on 31 Jul 2026 09:12 as Inward SWIFT Payment. Avl Bal 610,000.00 Call 94112448888 for info\n');
@@ -96,7 +83,9 @@ describe('a late salary is asked about', () => {
 });
 
 describe('rent paid early, moved back by the user', () => {
-  it('29 Jul: filed for August and asked', () => {
+  it('29 Jul with JULY still unpaid: filed for August, and asked — it may be July’s, late', () => {
+    // June's rent was paid, so the line is being tracked and July is open.
+    S().logTransaction(ids.rent, { status: 'paid', actualMinor: rs(35_000), date: new Date('2026-06-02T09:00:00') });
     vi.setSystemTime(new Date('2026-07-29T18:00:00'));
     deliver('LKR 35,000.00 debited from AC XXXXXXXX6796 on 29 Jul 2026 18:45 as CEFTS Outward Transfer. Avl Bal 575,000.00 Call 94112448888 for info');
     S().confirmDraft(draft('35,000.00').id, { subcategoryId: ids.rent });

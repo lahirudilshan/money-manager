@@ -56,6 +56,8 @@ import {
 import { withForeignAmount } from '~/features/accounts/logic/balanceCheckpoints';
 import { SpendHistoryChart } from '~/features/budget/components/SpendHistoryChart';
 import { CategoryHistory } from '~/features/budget/components/CategoryHistory';
+import { InterestTaxCard } from '~/features/budget/components/InterestTaxCard';
+import { isInterestLine } from '~/features/budget/logic/interestTax';
 import {
   billAccumulatesPerHouse,
   budgetedSpendMinor,
@@ -1094,6 +1096,8 @@ export default function SubcategoryScreen() {
           Delete. The chart renders nothing below two months — the list still
           works then.
         */}
+        {subcategory && isInterestLine(subcategory) ? <InterestTaxCard lineId={subcategory.id} /> : null}
+
         {subcategory ? (
           <View style={{ gap: space.sm }}>
             <Label>HISTORY</Label>

@@ -1,0 +1,10 @@
+{
+  "name": "dayly-widgets",
+  "version": "1.0.0",
+  "description": "Money widgets' data and the Smart Detect lock-screen card (Live Activity).",
+  "license": "MIT",
+  "author": "Dayly",
+  "homepage": "https://github.com/expo/expo",
+  "private": true,
+  "main": "index.ts"
+}

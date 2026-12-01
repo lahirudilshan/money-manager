@@ -11,6 +11,7 @@ import { useAppSelector, useAppStore } from '~/store/useAppStore';
 import { merchantToShow, smsFromNote } from '~/features/accounts/logic/transactionSms';
 import type { BankCheck, StatementLine, StatementMonth } from '~/features/accounts/logic/ledgerStatement';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+import { waitingFor } from '~/features/accounts/logic/waitingDrafts';
 
 /** What each kind of movement is, in plain words. */
 export const MOVEMENT_LABEL: Record<MovementKind, string> = {
@@ -369,15 +370,66 @@ export function BalanceCheck({
   estimated,
   onUseBank,
   onSetBalance,
+  cardId,
+  leg = null,
 }: {
   check: BankCheck | null;
   currency: string;
   estimated: boolean;
   onUseBank: (check: BankCheck) => void;
   onSetBalance: () => void;
+  /** The account (and leg) checked — to count what is waiting in Smart Detect for it. */
+  cardId?: string;
+  leg?: 'foreign' | null;
 }) {
   const { colors, space, radius } = useTheme();
+  const router = useRouter();
+  /*
+   * Back to the REAL Home tab, scrolled to Smart Detect. Navigating from inside
+   * the account sheet pushed a second Home into the sheet itself; closing the
+   * sheets first lands on the tab bar's own Home.
+   */
+  const reviewInSmartDetect = () => {
+    if (router.canDismiss()) router.dismissAll();
+    router.navigate(`/(tabs)?focus=detect&req=${Date.now()}`);
+  };
   const money = (minor: Minor) => formatMoney(minor, { currency, showDecimals: true });
+  const drafts = useAppSelector((s) => s.smsDrafts);
+  const cards = useAppSelector((s) => s.cards);
+  const checkpoints = useAppSelector((s) => s.history?.checkpoints);
+  const waiting = useMemo(() => {
+    if (!cardId || !check) return null;
+    // Only what happened since the bank's previous balance is in this gap.
+    const before = (checkpoints ?? [])
+      .filter((cp) => cp.cardId === cardId && (cp.leg ?? null) === leg && new Date(cp.at).getTime() < new Date(check.at).getTime())
+      .map((cp) => new Date(cp.at).getTime());
+    const after = before.length ? new Date(Math.max(...before)) : null;
+    return waitingFor(drafts, cards, cardId, leg, currency, check.at, after);
+  }, [drafts, cards, cardId, leg, currency, check, checkpoints]);
+
+  /*
+   * The gap is a payment WAITING in Smart Detect, not a missing one: its SMS
+   * already told the app the bank's new balance. Confirming it closes the gap
+   * properly, so that is the one action offered — "Use bank's balance" here
+   * invited a correction for money the draft would then record as well.
+   */
+  if (check && check.gapMinor !== 0 && waiting && waiting.count > 0 && waiting.minor === check.gapMinor) {
+    const what = waiting.names.length ? ` — ${[...new Set(waiting.names)].slice(0, 2).join(', ')}` : '';
+    return (
+      <View style={{ gap: space.md, padding: space.md, borderRadius: radius.md, backgroundColor: colors.accentSoft }}>
+        <Row gap={space.sm} align="flex-start">
+          <Ionicons name="flash-outline" size={18} color={colors.accentInk} />
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text variant="bodyStrong">{`${waiting.count === 1 ? 'A payment is' : `${waiting.count} payments are`} waiting in Smart Detect`}</Text>
+            <Text variant="small" tone="secondary">
+              {`${money(Math.abs(waiting.minor))}${what}. Your bank's balance (${shortDate(check.at)}) already includes it — confirm it and this account matches.`}
+            </Text>
+          </View>
+        </Row>
+        <Button label="Review in Smart Detect" icon="flash-outline" variant="secondary" size="sm" onPress={reviewInSmartDetect} />
+      </View>
+    );
+  }
 
   if (check && check.gapMinor === 0) {
     return (
@@ -412,7 +464,9 @@ export function BalanceCheck({
               <Text variant="caption" tone="secondary">
                 {estimated
                   ? 'No starting balance is set, so Dayly counts from zero.'
-                  : 'Something was missed or counted twice since the balance was last set.'}
+                  : waiting && waiting.count > 0
+                    ? `${money(Math.abs(waiting.minor))} of it is waiting in Smart Detect — review that first; only the rest is missing.`
+                    : 'Something was missed or counted twice since the balance was last set.'}
               </Text>
             </>
           ) : (
@@ -426,6 +480,9 @@ export function BalanceCheck({
           )}
         </View>
       </Row>
+      {check && waiting && waiting.count > 0 ? (
+        <Button label="Review in Smart Detect" icon="flash-outline" variant="secondary" size="sm" onPress={reviewInSmartDetect} />
+      ) : null}
       {check ? (
         <Button
           label="Use bank's balance"

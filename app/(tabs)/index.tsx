@@ -3,8 +3,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { alertMoment } from '~/features/accounts/logic/balanceCheckpoints';
 import { MoveMoneySheet } from '~/features/accounts/components/MoveMoneySheet';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
@@ -92,6 +92,18 @@ export default function DashboardScreen() {
   const tabClearance = useTabBarClearance();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  /*
+   * `?focus=detect` — "Review in Smart Detect" on an account: open on the
+   * Smart Detect section. `req` makes a second tap scroll again.
+   */
+  const { focus, req } = useLocalSearchParams<{ focus?: string; req?: string }>();
+  const scrollRef = useRef<ScrollView>(null);
+  const [detectY, setDetectY] = useState<number | null>(null);
+  useEffect(() => {
+    if (focus !== 'detect' || detectY == null) return;
+    const timer = setTimeout(() => scrollRef.current?.scrollTo({ y: Math.max(0, detectY - 12), animated: true }), 250);
+    return () => clearTimeout(timer);
+  }, [focus, req, detectY]);
 
   const state = useAppStore();
   const views = useMemo(() => selectCategoryViews(state), [state]);
@@ -395,6 +407,7 @@ export default function DashboardScreen() {
       </View>
 
       <ScrollView
+        ref={scrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingTop: space.md,
@@ -645,6 +658,7 @@ export default function DashboardScreen() {
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
           style={{ borderRadius: 20, padding: DETECT_BORDER }}
+          onLayout={(e) => setDetectY(e.nativeEvent.layout.y)}
         >
         {/* A wash of the same two brand stops, shaded almost to the background
             so the group reads as tinted rather than as a coloured panel — the

@@ -97,6 +97,12 @@ export function BankCardTile({
               {card.nickname.trim()}
             </Text>
           ) : null}
+          {/* The name it is held in, printed the way a real card carries it. */}
+          {card.holderName?.trim() && !compact ? (
+            <Text variant="caption" color={muted} numberOfLines={1} style={{ textTransform: 'uppercase', letterSpacing: 1 }}>
+              {card.holderName.trim()}
+            </Text>
+          ) : null}
         </View>
       </LinearGradient>
     </View>

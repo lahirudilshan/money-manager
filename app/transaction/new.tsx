@@ -15,6 +15,7 @@ import { useModalClose } from '~/shared/hooks/useModalClose';
 import { formatAmountInput, formatMoney, parseAmount, toMajor } from '~/shared/lib/money';
 import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
 import { MonthPaymentChoice, useMonthPayments } from '~/features/fuel/components/MonthPaymentChoice';
+import { confirmAgainstBalanceSet } from '~/features/accounts/components/confirmAgainstBalanceSet';
 import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
 import { parseEnabled } from '~/shared/lib/miniApps';
 import { defaultHouseId } from '~/features/budget/logic/houses';
@@ -283,38 +284,41 @@ export default function NewTransactionScreen() {
     // A refund, or a bill paid from another account, is an entry too: the
     // month's single status row can carry neither a sign nor an account.
     const target = state.subcategories.find((s) => s.id === targetId);
-    if ((target && isOngoing(target.frequency)) || reversed || paymentCardId || useForeign || (fuelPayment && parsed > 0)) {
-      state.addTransaction({
-        subcategoryId: targetId,
-        name: `${(selected?.line.name ?? newName.trim()) || 'Transaction'}${
-          reversed && !isIncomeLine ? ' refund' : ''
-        }`,
-        amountMinor: reversed ? -parsed : parsed,
-        date,
-        note: note.trim() || null,
-        imageUri,
-        // Only recorded on a house-scoped line; elsewhere the question was
-        // never asked and an attribution would be invented.
-        houseId: houseScoped ? effectiveHouseId : null,
-        cardId: paymentCardId,
-        fuel: fuelPayment ? fuelForm.choice : undefined,
-        keepOthers: fuelPayment && month.keepOthers,
-        ...(useForeign
-          ? { foreignAmountMinor: typed, foreignCurrency: foreignCode, cardLeg: 'foreign' as const }
-          : null),
-      });
-    } else {
-      state.logTransaction(targetId, {
-        status,
-        actualMinor: parsed > 0 ? parsed : null,
-        note: note.trim() || null,
-        imageUri,
-        date,
-        houseId: houseScoped ? effectiveHouseId : null,
-      });
-    }
-
-    closeModal();
+    const accountId =
+      paymentCardId ?? target?.cardId ?? state.categories.find((c) => c.id === target?.categoryId)?.cardId ?? null;
+    confirmAgainstBalanceSet(state, accountId, date, (when) => {
+      if ((target && isOngoing(target.frequency)) || reversed || paymentCardId || useForeign || (fuelPayment && parsed > 0)) {
+        state.addTransaction({
+          subcategoryId: targetId,
+          name: `${(selected?.line.name ?? newName.trim()) || 'Transaction'}${
+            reversed && !isIncomeLine ? ' refund' : ''
+          }`,
+          amountMinor: reversed ? -parsed : parsed,
+          date: when,
+          note: note.trim() || null,
+          imageUri,
+          // Only recorded on a house-scoped line; elsewhere the question was
+          // never asked and an attribution would be invented.
+          houseId: houseScoped ? effectiveHouseId : null,
+          cardId: paymentCardId,
+          fuel: fuelPayment ? fuelForm.choice : undefined,
+          keepOthers: fuelPayment && month.keepOthers,
+          ...(useForeign
+            ? { foreignAmountMinor: typed, foreignCurrency: foreignCode, cardLeg: 'foreign' as const }
+            : null),
+        });
+      } else {
+        state.logTransaction(targetId, {
+          status,
+          actualMinor: parsed > 0 ? parsed : null,
+          note: note.trim() || null,
+          imageUri,
+          date: when,
+          houseId: houseScoped ? effectiveHouseId : null,
+        });
+      }
+      closeModal();
+    });
   }
 
   if (views.length === 0) {

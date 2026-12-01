@@ -461,8 +461,9 @@ export default function AccountDetailScreen() {
                   {formatMoney(view.balanceMinor, { currency: heldIn, showDecimals: true })}
                 </Text>
               </View>
-              <AccountNumberLine bank={card.bankName ?? brand.name} number={card.accountNumber} />
+              <AccountNumberLine bank={card.bankName ?? brand.name} number={card.accountNumber} holder={card.holderName} />
               <BalanceCheck
+                cardId={card.id}
                 check={homeCheck}
                 currency={heldIn}
                 estimated={view.estimated}
@@ -633,6 +634,8 @@ export default function AccountDetailScreen() {
                 number={card.foreignAccountNumber}
               />
               <BalanceCheck
+                cardId={card.id}
+                leg="foreign"
                 check={foreignCheck}
                 currency={view.foreignLeg.currency}
                 estimated={view.foreignLeg.estimated}
@@ -770,7 +773,7 @@ export default function AccountDetailScreen() {
 }
 
 /** The account's bank and full number, with a copy button. */
-function AccountNumberLine({ bank, number }: { bank: string; number: string | null | undefined }) {
+function AccountNumberLine({ bank, number, holder }: { bank: string; number: string | null | undefined; holder?: string | null }) {
   const { space } = useTheme();
   const grouped = formatAccountNumber(number);
   return (
@@ -787,6 +790,11 @@ function AccountNumberLine({ bank, number }: { bank: string; number: string | nu
         >
           {grouped ?? 'Account number not set'}
         </Text>
+        {holder ? (
+          <Text variant="caption" tone="secondary" numberOfLines={1} selectable>
+            {holder}
+          </Text>
+        ) : null}
       </View>
       {grouped ? (
         <CopyIconButton text={number!.replace(/\s+/g, '')} label="Copy account number" />

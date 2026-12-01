@@ -10,6 +10,7 @@
  * testable and the store can call it after any refresh.
  */
 
+import { INTEREST_TAX_NAME, INTEREST_TAX_WORDING, findInterestLine } from '~/features/budget/logic/interestTax';
 import {
   MAX_PLAUSIBLE_CHARGE_MINOR,
   isMatchableAccount,
@@ -184,6 +185,13 @@ export interface SmsDraft {
    * means the user must choose (and that choice is what teaches the system).
    */
   confidence: MatchConfidence;
+  /**
+   * Sure enough (95%+) to log WITHOUT asking: the user has confirmed this exact
+   * merchant to this line at least twice, or the payment went to an account
+   * number they linked to the bill. Never a move, never income (salary has its
+   * own rule), and a dated bill only near its usual amount. See `isAutoConfirmable`.
+   */
+  autoConfirm?: boolean;
   /**
    * Ranked category suggestions from the shared catalog, best first, at most
    * three. Empty when the catalog is off, unreachable, or knows this merchant.
@@ -739,7 +747,6 @@ export const CONFIDENT_MATCH_SCORE = 0.4;
  * income line. Returns matches ranked best-first; the top one is pre-selected
  * only if it clears CONFIDENT_MATCH_SCORE.
  */
-/** Tax a bank withholds from interest — "Debit Arrangement" (NDB), "AIT", "WHT". */
 /**
  * Which loan a "Loan Repayment" alert with a NEGATIVE balance belongs to.
  *
@@ -775,8 +782,6 @@ export function installmentFromOverdraft(
   if (fits.length !== 1) return null;
   return { subcategoryId: fits[0].id, amountMinor: installment };
 }
-
-const INTEREST_TAX = /\bdebit\s+arrangement\b|\badvance\s+income\s+tax\b|\bwithholding\s+tax\b|\bWHT\b|\bAIT\b/i;
 
 export function reconcileSms(
   parsed: ParsedSms,
@@ -826,13 +831,13 @@ export function reconcileSms(
    * line is stored negative (see confirmDraft), so the line reads net. With no
    * interest line yet it falls through to Bank charges, as before.
    */
-  if (parsed.direction === 'debit' && parsed.kind === 'bank_charge' && INTEREST_TAX.test(parsed.raw)) {
-    const interestLine = board.subcategories.find(
-      (line) => line.type === 'income' && /\binterest\b/i.test(line.name),
-    );
+  if (parsed.direction === 'debit' && parsed.kind === 'bank_charge' && INTEREST_TAX_WORDING.test(parsed.raw)) {
+    const interestLine = findInterestLine(board.subcategories);
     if (interestLine) {
       const base = reconcileSms({ ...parsed, kind: 'other' }, board, id, [], money, history);
-      return { ...base, parsed, subcategoryId: interestLine.id, confidence: 'likely' };
+      // Named for what it is — "Debit Arrangement" is the bank's word for nothing.
+      const named = { ...parsed, merchant: INTEREST_TAX_NAME };
+      return { ...base, parsed: named, subcategoryId: interestLine.id, confidence: 'likely' };
     }
   }
 
@@ -1191,6 +1196,20 @@ export function reconcileSms(
       ? 'likely'
       : 'unknown';
 
+  const target = subcategoryId ? board.subcategories.find((sub) => sub.id === subcategoryId) : undefined;
+  const autoConfirm = isAutoConfirmable({
+    target,
+    viaBillAccount: Boolean(billTarget),
+    viaLearnedRule:
+      Boolean(learnedTarget) &&
+      learnedTarget === subcategoryId &&
+      learned.rule?.source === 'learned' &&
+      (learned.rule?.hitCount ?? 0) >= AUTO_CONFIRM_MIN_HITS,
+    interestOverride,
+    amountMinor: homeMinor,
+    direction: parsed.direction,
+  });
+
   return {
     id,
     parsed,
@@ -1200,6 +1219,7 @@ export function reconcileSms(
     foreign,
     matches,
     confidence,
+    autoConfirm,
     guesses,
     // Filled in asynchronously by the store once the catalog answers; the draft
     // is built synchronously so it can appear immediately, and reconciliation
@@ -1207,6 +1227,34 @@ export function reconcileSms(
     suggestions: [],
     createdAt: Date.now(),
   };
+}
+
+/** Times the user must have confirmed a merchant to a line before it is logged unasked. */
+export const AUTO_CONFIRM_MIN_HITS = 2;
+
+/**
+ * 95%+ sure: log it without asking (see `SmsDraft.autoConfirm`). Spending
+ * only — income has its own gate (`autoReceiveIncome`) and a move between the
+ * user's accounts is never a line. A dated bill must be near its plan (half to
+ * one-and-a-half times), so an unusual charge on a known merchant still asks.
+ */
+export function isAutoConfirmable(input: {
+  target: { type: 'income' | 'expense'; frequency?: string | null; plannedMinor: number; name: string } | undefined;
+  viaBillAccount: boolean;
+  viaLearnedRule: boolean;
+  interestOverride: boolean;
+  amountMinor: number;
+  direction: string;
+}): boolean {
+  const { target } = input;
+  if (!target || input.interestOverride) return false;
+  if (!input.viaBillAccount && !input.viaLearnedRule) return false;
+  if (target.type !== 'expense' || input.direction !== 'debit') return false;
+  if (/\btransfers?\b/i.test(target.name)) return false;
+  if (target.frequency !== 'ongoing' && target.plannedMinor > 0) {
+    if (input.amountMinor < target.plannedMinor * 0.5 || input.amountMinor > target.plannedMinor * 1.5) return false;
+  }
+  return true;
 }
 
 /**

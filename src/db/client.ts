@@ -157,6 +157,7 @@ const DDL = [
     expiry TEXT,
     account_number TEXT,
     branch TEXT,
+    holder_name TEXT,
     bank_code TEXT,
     -- What the account holds, as an ISO code. Null means the home currency;
     -- see the cards table in schema.ts and accountCurrency().
@@ -259,6 +260,8 @@ const DDL = [
     completed_at INTEGER,
     note TEXT,
     image_uri TEXT,
+    -- The account a past payment came from, once the line's account changed.
+    card_id TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
@@ -1450,6 +1453,8 @@ function ensureAdditiveColumns(): void {
   );
   if (hasCards) {
     ensureColumn('cards', 'bank_name', 'bank_name TEXT');
+    // Who the account is held in — see `cards.holderName`.
+    ensureColumn('cards', 'holder_name', 'holder_name TEXT');
     ensureColumn('cards', 'last4', 'last4 TEXT');
     ensureColumn('cards', 'bank_id', 'bank_id TEXT');
     ensureColumn('cards', 'is_card', 'is_card INTEGER NOT NULL DEFAULT 0');
@@ -1687,6 +1692,8 @@ function ensureAdditiveColumns(): void {
     ensureColumn('subcategory_states', 'paid_amount_minor', 'paid_amount_minor INTEGER');
     // Which house this month's payment was for — see `houses` in schema.ts.
     ensureColumn('subcategory_states', 'house_id', 'house_id TEXT REFERENCES houses(id)');
+    // The account a past payment came from — see `subcategoryStates.cardId`.
+    ensureColumn('subcategory_states', 'card_id', 'card_id TEXT');
     expoDb.execSync(
       `CREATE INDEX IF NOT EXISTS subcategory_states_house_idx ON subcategory_states(house_id, period)`,
     );

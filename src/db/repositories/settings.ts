@@ -211,6 +211,8 @@ export const SETTINGS_KEYS = {
    * yet, with nothing on screen to explain the gap.
    */
   hideForeignAccounts: 'hide_foreign_accounts',
+  /** 'false' turns the Smart Detect lock-screen card off; anything else = on. */
+  lockScreenDetect: 'lock_screen_detect',
   /**
    * Account tails (JSON string[]) the user said are not theirs and not a bill —
    * hidden from the board's "messages from ••1234" rows. Settings travel in

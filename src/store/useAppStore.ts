@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { autoPairHandEntries, autoReceiveIncome, createSmsSlice, recordBalanceCheckpoints } from '~/store/smsSlice';
+import { autoConfirmSure, autoPairHandEntries, settleClearMonths, autoReceiveIncome, createSmsSlice, recordBalanceCheckpoints } from '~/store/smsSlice';
 import { fileForMonth } from '~/store/paymentFiling';
 import { attributeSmsPayments, repairSmsPaymentTimes, sameEventDuplicatePayments } from '~/features/accounts/logic/attributeSmsPayments';
 import { alertMoment, checkpointFromSms } from '~/features/accounts/logic/balanceCheckpoints';
@@ -1510,6 +1510,29 @@ async function locateSyncFile(): Promise<{ fileId: string; contents: string } | 
   return { fileId, contents: downloaded.contents };
 }
 
+/**
+ * Pin the payments of the chosen lines to the account they were paid from
+ * (their CURRENT resolved account), just before something changes which
+ * account the line uses. Entries and ticks with no account of their own read
+ * the line's — so without this, giving Rent a new bank moved every past rent
+ * payment to that bank and rewrote both balances back to the first month.
+ * Same as a bank: changing where a standing order pays from never edits the
+ * statements already printed.
+ */
+function pinLinesToTheirAccount(
+  pick: (line: Subcategory, account: string | null) => boolean,
+): void {
+  const categoryCard = new Map(
+    categoryRepo.allIncludingArchived().map((category) => [category.id, category.cardId ?? null]),
+  );
+  for (const line of subcategoryRepo.allIncludingArchived()) {
+    const account = resolveCardId(line.cardId, categoryCard.get(line.categoryId) ?? null);
+    if (!account || !pick(line, account)) continue;
+    transactionRepo.pinAccount(line.id, account);
+    stateRepo.pinAccount(line.id, account);
+  }
+}
+
 export const useAppStore = create<AppState>((set, get, api) => ({
   ready: false,
   needsOnboarding: false,
@@ -1669,6 +1692,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     // A salary credit already waiting is ticked now, not on the next import.
     if (autoPairHandEntries(get) > 0) get().refreshBoard();
     if (autoReceiveIncome(get) > 0) get().refreshBoard();
+    if (autoConfirmSure(get) > 0) get().refreshBoard();
+    settleClearMonths(get);
 
     /*
      * React to messages that arrive while the app is open. Never unsubscribed:
@@ -3066,6 +3091,11 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     return created;
   },
   updateCategory(id, patch) {
+    // A new account for the category: past payments stay on the old one.
+    const before = categoryRepo.allIncludingArchived().find((c) => c.id === id);
+    if ('cardId' in patch && before && (patch.cardId ?? null) !== (before.cardId ?? null)) {
+      pinLinesToTheirAccount((line) => line.categoryId === id && line.cardId == null);
+    }
     categoryRepo.update(id, patch);
     get().refreshBoard();
   },
@@ -3092,6 +3122,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     if (fromCardId === toCardId) return;
 
     const { categories, subcategories } = get();
+
+    // Moved for the FUTURE: what was paid from the old account stays there.
+    pinLinesToTheirAccount((line, account) => account === fromCardId && line.type !== 'income');
 
     for (const category of categories) {
       if (category.cardId === fromCardId) categoryRepo.update(category.id, { cardId: toCardId });
@@ -3290,6 +3323,11 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       }
     }
 
+    // A new account for the line: past payments stay on the account that paid them.
+    if ('cardId' in patch && current && (patch.cardId ?? null) !== (current.cardId ?? null)) {
+      pinLinesToTheirAccount((line) => line.id === id);
+    }
+
     subcategoryRepo.update(id, { ...patch, ...clearPlan });
     get().refreshBoard();
   },
@@ -3304,6 +3342,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
    * end of the target's list so ordering stays sensible. */
   changeSubcategoryParent(id, newCategoryId) {
     const siblings = get().subcategories.filter((s) => s.categoryId === newCategoryId);
+    // An inheriting line takes the new category's account from now on — but
+    // what it already paid was paid from the old one.
+    pinLinesToTheirAccount((line) => line.id === id && line.cardId == null);
     // Past the target's highest position, not its count — see `addSubcategory`.
     subcategoryRepo.update(id, {
       categoryId: newCategoryId,
@@ -3569,7 +3610,41 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
   },
   deleteCard(id) {
-    cardRepo.remove(id);
+    /*
+     * An account that ever moved money is ARCHIVED, not deleted.
+     *
+     * A hard delete set every `card_id` naming it to NULL, and a null account
+     * on an entry means "the line's account" — so its past payments silently
+     * re-booked onto whatever account the line uses next, and the cascades
+     * took the moves and ticks INTO it out of the salary account's history.
+     * Archived, its own movements leave the books with it, while the other
+     * side of every transfer (money that really left or arrived elsewhere)
+     * stays. Same rule as a line or a category with history.
+     */
+    pinLinesToTheirAccount((_line, account) => account === id);
+    const history = get().history;
+    const used =
+      transactionRepo.namesAccount(id) ||
+      history.states.some((st) => st.cardId === id) ||
+      history.transfers.some((t) => t.cardId === id || t.fromCardId === id) ||
+      (history.moves ?? []).some((m) => m.toCardId === id || m.fromCardId === id) ||
+      (history.checkpoints ?? []).some((cp) => cp.cardId === id);
+    if (used) {
+      // What the deletion's SET NULL did for the plan: lines need a new account.
+      for (const category of categoryRepo.allIncludingArchived()) {
+        if (category.cardId === id) categoryRepo.update(category.id, { cardId: null });
+      }
+      for (const line of subcategoryRepo.allIncludingArchived()) {
+        if (line.cardId === id) subcategoryRepo.update(line.id, { cardId: null });
+        if (line.paysCardId === id) subcategoryRepo.update(line.id, { paysCardId: null });
+      }
+      for (const income of get().incomes) {
+        if (income.cardId === id) incomeRepo.update(income.id, { cardId: null });
+      }
+      cardRepo.update(id, { archivedAt: new Date() });
+    } else {
+      cardRepo.remove(id);
+    }
     get().refreshBoard();
   },
 

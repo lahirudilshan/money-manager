@@ -7,6 +7,7 @@ import { formatMoney } from '~/shared/lib/money';
 import { formatPeriod, periodKey } from '~/features/budget/logic/planning';
 import { computeCategoryInsights, tidyName } from '~/features/budget/logic/categoryInsights';
 import { smsFromNote } from '~/features/accounts/logic/transactionSms';
+import { isInterestTax } from '~/features/budget/logic/interestTax';
 import { useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
@@ -165,7 +166,12 @@ export function CategoryHistory({
         months.slice(0, monthsShown).map(([period, list]) => {
           const monthOut = list.reduce((s, t) => s + (isIncoming(t.amountMinor) ? 0 : Math.abs(t.amountMinor)), 0);
           const monthIn = list.reduce((s, t) => s + (isIncoming(t.amountMinor) ? Math.abs(t.amountMinor) : 0), 0);
-          const headline = income ? monthIn : monthOut;
+          // Income reads NET: tax withheld on interest comes back off what arrived.
+          const headline = income ? monthIn - monthOut : monthOut;
+          const monthTax = list.reduce(
+            (sum, t) => sum + (isInterestTax(t, lineById.get(t.subcategoryId)) ? -t.amountMinor : 0),
+            0,
+          );
           return (
             <View key={period} style={{ gap: space.xs }}>
               {/*
@@ -185,6 +191,7 @@ export function CategoryHistory({
                   <Text variant="caption" tone="muted">
                     {list.length} {list.length === 1 ? 'payment' : 'payments'}
                     {!income && monthIn > 0 ? ` · +${formatMoney(monthIn, { compact: true })} back` : ''}
+                    {monthTax > 0 ? ` · −${formatMoney(monthTax, { showDecimals: true })} tax` : ''}
                   </Text>
                   <PlanNote totalMinor={monthTotal.get(period) ?? 0} planMinor={filterPlan} income={income} />
                 </Row>
