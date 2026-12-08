@@ -15,7 +15,7 @@ SRC="$ROOT/.dev-db/dayly.db"
 [ -n "${NO_PULL:-}" ] || "$ROOT/scripts/dev-db.sh"
 [ -f "$SRC" ] || { echo "No $SRC — run without NO_PULL." >&2; exit 1; }
 
-SIM=${SIM:-$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1)}
+SIM=${SIM:-$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1 || true)}
 SIM=${SIM:-55270E7F-8FA3-4B87-9DA9-F8E4A4B4637A}
 xcrun simctl boot "$SIM" 2>/dev/null || true
 open -a Simulator

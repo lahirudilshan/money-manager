@@ -1,16 +1,27 @@
 import { NeedsYou } from '~/features/accounts/components/NeedsYou';
+import { requestNotificationPermission } from '~/shared/lib/notifications';
+import { OfferRow } from '~/features/offers/components/OfferParts';
+import { isLive, sortOffers } from '~/features/offers/logic/offers';
 import { Ionicons } from '@expo/vector-icons';
 import { alertMoment } from '~/features/accounts/logic/balanceCheckpoints';
 import { MoveMoneySheet } from '~/features/accounts/components/MoveMoneySheet';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter, useScrollToTop } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { SmartDetectBadge } from '~/features/sms/components/SmartDetectBadge';
 import { SmsDraftCard } from '~/features/sms/components/SmsDraftCard';
+import { LearningSmsCard } from '~/features/sms/components/LearningSmsCard';
+import { BillNoticeSheet, BillReminderRow, billIcon } from '~/features/bills/components/BillReminders';
+import { dueLabel, type OpenNotice } from '~/features/bills/logic/billNotices';
+import { amountChoices } from '~/features/sms/logic/userTeach';
+import { draftCanCreateLine } from '~/features/sms/logic/hintCatalog';
+import { moneyInAccount } from '~/features/sms/logic/moneyIn';
+import { subcategoryRepo } from '~/db/repositories/board';
 import { UnknownAccountSheet } from '~/features/sms/components/UnknownAccountSheet';
+import { AccountFormSheet } from '~/features/accounts/components/AccountFormSheet';
 import { suggestedRepayment } from '~/features/buddyloans/logic/fromDraft';
 import { UpgradeSheet } from '~/features/onboarding/components/UpgradeSheet';
 import { ArrangeList, ArrangeToggle } from '~/shared/components/ArrangeList';
@@ -27,24 +38,28 @@ import {
   Surface,
   Text,
 } from '~/shared/components/ui';
-import { formatMoney, toMajor } from '~/shared/lib/money';
-import { formatPeriod, planHealth, shiftPeriod } from '~/features/budget/logic/planning';
+import { formatMoney, sumAsShown, toMajor } from '~/shared/lib/money';
+import { formatPeriod, periodKey, periodToDate, planHealth, shiftPeriod } from '~/features/budget/logic/planning';
+import { MonthPickerSheet } from '~/shared/components/period/PeriodPicker';
 import { canUse } from '~/features/budget/logic/plans';
 import { AddOnsSheet } from '~/features/addons/components/AddOnsSheet';
 import { AddOnGrid } from '~/features/addons/components/AddOnGrid';
+import { MonthGlanceCard } from '~/features/budget/components/MonthGlanceCard';
 import { enabledMiniApps, parseEnabled } from '~/shared/lib/miniApps';
 import { HEALTH_VISUALS, shadeHex } from '~/shared/theme';
 import type { Refill as RefillLike, TrackerReminder } from '~/features/refills/logic/refills';
 import { refillRepo } from '~/db/repositories/trackers';
 import { SearchBar } from '~/features/search/components/SearchBar';
 import { accountLabel, guessBankId, resolveBrand } from '~/shared/data/banks';
+import { defaultWallet } from '~/features/accounts/logic/wallets';
 
 import {
   selectAccountTransfers,
+  selectMonthlyConversion,
+  selectMonthInsights,
   selectCardViews,
   selectBoardTotals,
   selectCategoryViews,
-  selectLoanViews,
   selectRatios,
   selectReminders,
   selectSourceCardId,
@@ -55,11 +70,15 @@ import {
   selectUnknownAccounts,
   type UnknownAccount,
   useAppStore,
+  useAppSelector,
+  selectOpenBillNotices,
+  selectBudgetFit,
   type ReminderView,
 } from '../../src/store/useAppStore';
+import { offerUndo } from '~/shared/lib/undo';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { useSalaryRate } from '~/features/rates/logic/useSalaryRate';
-import { describeRateAge, usdNeededFor } from '~/features/rates/logic/bankRates';
+import { usdNeededFor } from '~/features/rates/logic/bankRates';
 
 /** How many detected messages show before "Show N more". */
 const DRAFT_PREVIEW = 3;
@@ -88,6 +107,19 @@ const DETECT_WASH_DARK = -0.86;
 const GRID_FROM = 3;
 
 export default function DashboardScreen() {
+  /*
+   * Open bill reminders live INSIDE "Coming up" — there is no separate
+   * section. A reminder for a bill already in the list takes over that row
+   * (the biller's amount and due date beat the plan's); one with no bill, or
+   * for a bill not otherwise due, gets a row of its own.
+   */
+  const openBillNotices = useAppSelector(selectOpenBillNotices);
+  const noticeByLine = useMemo(
+    () => new Map(openBillNotices.filter((o) => o.lineId).map((o) => [o.lineId!, o])),
+    [openBillNotices],
+  );
+  const [openNoticeId, setOpenNoticeId] = useState<string | null>(null);
+  const openNotice = openBillNotices.find((o) => o.notice.id === openNoticeId) ?? null;
   const { colors, mode, radius, space } = useTheme();
   const tabClearance = useTabBarClearance();
   const insets = useSafeAreaInsets();
@@ -98,6 +130,9 @@ export default function DashboardScreen() {
    */
   const { focus, req } = useLocalSearchParams<{ focus?: string; req?: string }>();
   const scrollRef = useRef<ScrollView>(null);
+  const [monthPicker, setMonthPicker] = useState(false);
+  // Tapping Home again while on Home scrolls back to the top.
+  useScrollToTop(scrollRef);
   const [detectY, setDetectY] = useState<number | null>(null);
   useEffect(() => {
     if (focus !== 'detect' || detectY == null) return;
@@ -111,6 +146,10 @@ export default function DashboardScreen() {
   const ratios = useMemo(() => selectRatios(state), [state]);
   const income = useMemo(() => selectTotalIncome(state), [state]);
   const accounts = useMemo(() => selectAccountTransfers(state), [state]);
+  const month = useMemo(() => selectMonthInsights(state), [state]);
+  // Reads the DB per running budget, so only when the lines or their entries change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fits = useMemo(() => selectBudgetFit(state), [state.period, state.subcategories, state.history]);
   /*
    * Nothing to move when every planned account IS the one the pay lands in —
    * a one-account user was told "LKR 49,500 · click to move" with nowhere to
@@ -130,8 +169,10 @@ export default function DashboardScreen() {
     [state],
   );
   const reminders = useMemo(() => selectReminders(state), [state]);
-  const loanViews = useMemo(() => selectLoanViews(state), [state]);
   const unknownAccounts = useMemo(() => selectUnknownAccounts(state), [state]);
+  const liveOffers = useMemo(() => sortOffers(state.offers.filter((o) => isLive(o))), [state.offers]);
+  const offersForYou = liveOffers.filter((o) => o.forYou);
+  const liveOfferCount = liveOffers.length;
   const miniApps = useMemo(
     () => enabledMiniApps(state.miniApps, state.miniAppsOrder),
     [state.miniApps, state.miniAppsOrder],
@@ -155,9 +196,24 @@ export default function DashboardScreen() {
   });
   const healthVisual = HEALTH_VISUALS[health];
   const smsDrafts = state.smsDrafts;
+  /** Messages that arrived but are still being learned — shown so they are never just missing. */
+  const smsLearning = state.smsLearning;
+  // Archived lines included: a retired line must not be offered back.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const allLines = useMemo(() => subcategoryRepo.allIncludingArchived(), [state.subcategories]);
+  // ATM cash goes to the cash wallet — every user has one (see ensureCashWallet).
+  const homeWallet = defaultWallet(state.cards);
+  const atmWallet = (draft: (typeof smsDrafts)[number]) =>
+    homeWallet && draft.parsed.kind === 'atm' && draft.parsed.direction !== 'credit' ? homeWallet : null;
   const [showAllDrafts, setShowAllDrafts] = useState(false);
   /** The unknown account whose messages are open in a sheet. */
   const [unknownSheet, setUnknownSheet] = useState<UnknownAccount | null>(null);
+  /*
+   * "Add it" from the unknown-account sheet: the add form opens right here,
+   * pre-filled, once that sheet has gone — not on the Accounts tab.
+   */
+  const pendingAdd = React.useRef<{ accountNumber?: string; bankId?: string } | null>(null);
+  const [addForm, setAddForm] = useState<{ accountNumber?: string; bankId?: string } | null>(null);
   /** The account whose "money moved" is being recorded — see MoveMoneySheet. */
   const [moving, setMoving] = useState<{ cardId: string; plannedMinor: number; currency: string } | null>(null);
 
@@ -257,11 +313,26 @@ export default function DashboardScreen() {
    * different (a person's initial, not a category glyph), so which is which
    * stays obvious without needing them separated.
    */
+  const billEntries = [...overdue, ...dueSoon, ...upcoming].map((r) => {
+    const notice = noticeByLine.get(r.subcategory.id) ?? null;
+    return {
+      kind: 'bill' as const,
+      r,
+      notice,
+      days: notice?.daysLeft ?? r.daysUntil,
+      amount: notice ? notice.notice.amountMinor : r.amountMinor,
+    };
+  });
+  const billLineIds = new Set(billEntries.map((e) => e.r.subcategory.id));
   const allActionable = [
-    ...[...overdue, ...dueSoon, ...upcoming].map((r) => ({ kind: 'bill' as const, r })),
-    ...buddyReminders.map((r) => ({ kind: 'buddy' as const, r })),
-    ...trackerRemindersList.map((r) => ({ kind: 'tracker' as const, r })),
-  ].sort((a, b) => a.r.daysUntil - b.r.daysUntil);
+    ...billEntries,
+    // A reminder with no due date is news now, so it sorts as "today".
+    ...openBillNotices
+      .filter((o) => !o.lineId || !billLineIds.has(o.lineId))
+      .map((r) => ({ kind: 'notice' as const, r, days: r.daysLeft ?? 0, amount: r.notice.amountMinor })),
+    ...buddyReminders.map((r) => ({ kind: 'buddy' as const, r, days: r.daysUntil, amount: 0 })),
+    ...trackerRemindersList.map((r) => ({ kind: 'tracker' as const, r, days: r.daysUntil, amount: 0 })),
+  ].sort((a, b) => a.days - b.days);
 
   const actionable = allActionable.slice(0, 5);
 
@@ -277,10 +348,11 @@ export default function DashboardScreen() {
   const hiddenCount = allActionable.length - actionable.length;
   const hiddenMinor = allActionable
     .slice(actionable.length)
-    .reduce((sum, entry) => sum + ('amountMinor' in entry.r ? (entry.r.amountMinor ?? 0) : 0), 0);
+    .reduce((sum, entry) => sum + entry.amount, 0);
 
   const lateCount =
     overdue.length +
+    allActionable.filter((e) => e.kind === 'notice' && e.days < 0).length +
     buddyReminders.filter((r) => r.urgency === 'overdue').length +
     trackerRemindersList.filter((r) => r.status === 'overdue').length;
 
@@ -293,22 +365,8 @@ export default function DashboardScreen() {
    * money in any unit. `toTransferHomeMinor` is the same amount before
    * conversion, which is what a cross-account total needs.
    */
-  /*
-   * The month's WHOLE commitment, not what is left of it.
-   *
-   * This used to sum `toTransferHomeMinor`, which falls to zero as each account
-   * is ticked — so the header counted down and read "All moved" while the rows
-   * beneath it still listed the amounts. It is a total, and a total does not
-   * change because part of it has been paid: the per-account rows already say
-   * what is outstanding, and that is the right place for that.
-   *
-   * Summed in the HOME currency (`plannedHomeMinor`), since adding a USD
-   * account's dollars to the others' rupees produces a number that is not money
-   * in any unit.
-   */
-  const totalToTransfer = accounts.reduce((sum, a) => sum + a.plannedHomeMinor, 0);
-  /** How much of it is still outstanding — for the caption, not the figure. */
-  const stillToTransfer = accounts.reduce((sum, a) => sum + a.toTransferHomeMinor, 0);
+  /** What is still unmoved across accounts — for the caption, not the figure. */
+  const stillToTransfer = sumAsShown(accounts.map((a) => a.toTransferHomeMinor));
 
   /*
    * The same total in DOLLARS, for anyone paid in them.
@@ -328,13 +386,17 @@ export default function DashboardScreen() {
     homeCurrency: state.currency,
     rates: state.bankRates,
   });
-  const usdToConvert = salaryRate.rate?.ttBuying
-    ? usdNeededFor(totalToTransfer, salaryRate.rate.ttBuying)
+  /*
+   * The header is the month's FIXED conversion figure: every expense line's
+   * plan, on any account or card. It is what to convert from the salary each
+   * month, so it never counts down as accounts are ticked — the caption
+   * carries progress, the rows carry what is left per account.
+   */
+  const headerToMove = useMemo(() => selectMonthlyConversion(state), [state]);
+  const usdToConvert = salaryRate.rate?.ttBuying && headerToMove > 0
+    ? usdNeededFor(headerToMove, salaryRate.rate.ttBuying)
     : null;
   const paidCount = totals.categoryCount > 0 ? totals.settledCategoryCount : 0;
-
-  const loanMonthly = loanViews.reduce((sum, l) => sum + l.installmentMinor, 0);
-  const loanOutstanding = loanViews.reduce((sum, l) => sum + l.remainingMinor, 0);
 
   /**
    * Segment widths for the "where the income goes" bar, as percentages of the
@@ -392,11 +454,22 @@ export default function DashboardScreen() {
               label="Previous month"
               onPress={() => state.setPeriod(shiftPeriod(state.period, -1))}
             />
-            <View style={{ minWidth: 108, alignItems: 'center', justifyContent: 'center' }}>
+            {/* Tap the month to jump to any month and year — the same Month & year picker as Activity. */}
+            <Pressable
+              onPress={() => setMonthPicker(true)}
+              accessibilityRole="button"
+              accessibilityLabel={`${formatPeriod(state.period)}. Choose month`}
+              style={({ pressed }) => ({
+                minWidth: 108,
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
               <Text variant="bodyStrong" numberOfLines={1}>
                 {formatPeriod(state.period)}
               </Text>
-            </View>
+            </Pressable>
             <PeriodStep
               icon="chevron-forward"
               label="Next month"
@@ -405,6 +478,17 @@ export default function DashboardScreen() {
           </Row>
         </Row>
       </View>
+      {monthPicker ? (
+        <MonthPickerSheet
+          year={periodToDate(state.period).getFullYear()}
+          month={periodToDate(state.period).getMonth()}
+          onClose={() => setMonthPicker(false)}
+          onPick={(y, m) => {
+            setMonthPicker(false);
+            state.setPeriod(periodKey(new Date(y, m, 1)));
+          }}
+        />
+      ) : null}
 
       <ScrollView
         ref={scrollRef}
@@ -420,6 +504,12 @@ export default function DashboardScreen() {
       {/* Headline: the month's whole shape — income in, money out, what's left.
           The gradient itself grades the month, so the card reads as a verdict at
           a glance rather than always looking celebratory. */}
+      <Pressable
+        onPress={() => router.push('/month')}
+        accessibilityRole="button"
+        accessibilityHint="Opens the month in detail"
+        style={({ pressed }) => ({ opacity: pressed ? 0.92 : 1 })}
+      >
       <GradientCard gradient={healthVisual.gradient}>
         <View style={{ gap: space.lg }}>
           <View style={{ gap: 2 }}>
@@ -449,11 +539,14 @@ export default function DashboardScreen() {
               compact values fit without truncating. */}
           <Row gap={6} justify="space-between">
             <HeroStat label="INCOME" value={formatMoney(income, { compact: true, showCurrency: false })} />
-            <HeroStat label="PLANNED" value={formatMoney(totals.plannedMinor, { compact: true, showCurrency: false })} />
-            <HeroStat label="SPENT" value={formatMoney(totals.paidMinor, { compact: true, showCurrency: false })} />
+            {/* Planned OUT — card payments included, as LEFT and DEBT count them —
+                so INCOME − PLANNED is the LEFT AFTER PLAN figure above. */}
+            <HeroStat label="PLANNED" value={formatMoney(totals.plannedOutMinor, { compact: true, showCurrency: false })} />
+            {/* Paid OUT, card payments included — the pair of PLANNED beside it,
+                and the same "paid" figure the List tab shows. */}
+            <HeroStat label="SPENT" value={formatMoney(totals.paidOutMinor, { compact: true, showCurrency: false })} />
             {/* This month's loan cost, not the lifetime balance: all four
-                figures are monthly, so they are actually comparable. Total
-                outstanding still leads the Debt card further down.
+                figures are monthly, so they are actually comparable.
 
                 This figure is INSIDE the one beside it — loan installments are
                 ordinary plan lines carrying a `loanId`, so 281.2K of the real
@@ -512,6 +605,7 @@ export default function DashboardScreen() {
           </View>
         </View>
       </GradientCard>
+      </Pressable>
 
       {/* Quick actions — unique shortcuts NOT reachable from the bottom tabs. */}
       <Row gap={space.sm}>
@@ -610,7 +704,7 @@ export default function DashboardScreen() {
                   >
                     <Glyph icon={app.icon} color={app.color} />
                     <View style={{ flex: 1 }}>
-                      <Text variant="bodyStrong">{app.name}</Text>
+                      <Text variant="bodyStrong" tone="secondary">{app.name}</Text>
                       <Text variant="caption" tone="muted" numberOfLines={3}>
                         {app.description}
                       </Text>
@@ -642,7 +736,7 @@ export default function DashboardScreen() {
       {/* Drafts parsed from incoming SMS, awaiting Yes/Edit/No. Surfaced high
           because they are the one thing the user must act on before the board
           reflects reality. */}
-      {smsDrafts.length > 0 ? (
+      {smsDrafts.length > 0 || smsLearning.length > 0 || unknownAccounts.length > 0 ? (
         /*
          * A gradient edge around the whole section — label and rows together —
          * so everything Smart Detect produced reads as one group rather than
@@ -692,7 +786,11 @@ export default function DashboardScreen() {
             <Row gap={4}>
               <Ionicons name="chatbox-ellipses" size={12} color={colors.accent} />
               <Text variant="caption" color={colors.accent}>
-                {smsDrafts.length} to review
+                {smsDrafts.length > 0
+                  ? `${smsDrafts.length} to review`
+                  : smsLearning.length > 0
+                    ? `${smsLearning.length} reading`
+                    : `${unknownAccounts.length} to link`}
               </Text>
             </Row>
           </Row>
@@ -772,6 +870,35 @@ export default function DashboardScreen() {
             );
           })}
 
+          {smsLearning.map((item) => (
+            <LearningSmsCard
+              key={item.fingerprint}
+              item={item}
+              onRetry={() => state.retryLearningSms(item.fingerprint)}
+              onTeach={(answer) => {
+                const amount = amountChoices(item.raw).find((a) => a.index === answer.amountIndex);
+                const result = state.teachLearningSms(item.fingerprint, answer);
+                if (result === 'manual' && answer.what === 'moved') {
+                  // Could not learn the layout: add it by hand, already filled in.
+                  router.push({
+                    pathname: '/transaction/new',
+                    params: {
+                      ...(amount ? { amount: String(amount.amountMinor) } : {}),
+                      ...(answer.date ? { date: String(new Date(`${answer.date.iso}T12:00:00`).getTime()) } : {}),
+                      direction: answer.direction === 'debit' ? 'out' : 'in',
+                    },
+                  });
+                }
+              }}
+              onDismiss={() =>
+                Alert.alert('Not a transaction?', 'Smart Detect stops trying to read this message.', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Dismiss', style: 'destructive', onPress: () => state.dismissLearningSms(item.fingerprint) },
+                ])
+              }
+            />
+          ))}
+
           {/*
             Collapsed past a few rows. A backlog of twenty detected messages
             pushed the whole board below the fold; the newest few are what the
@@ -818,10 +945,17 @@ export default function DashboardScreen() {
                   router.push(`/sms/${draft.id}`);
                 }
               }}
+              cashWalletName={atmWallet(draft) ? accountLabel(atmWallet(draft)!).primary : undefined}
+              canCreateLine={draftCanCreateLine(draft, allLines)}
+              moneyIntoName={(() => {
+                if (draft.subcategoryId || draftCanCreateLine(draft, allLines)) return undefined;
+                const into = moneyInAccount(draft, state.cards);
+                return into ? accountLabel(into.account).primary : undefined;
+              })()}
               matchedBillName={
                 draft.subcategoryId
-                  ? state.subcategories.find((s) => s.id === draft.subcategoryId)?.name
-                  : undefined
+                    ? state.subcategories.find((s) => s.id === draft.subcategoryId)?.name
+                    : undefined
               }
               // Both actions are gated: "Log it" and "Wrong category" are the
               // two ways a draft becomes a real entry, so a free plan can see
@@ -844,10 +978,19 @@ export default function DashboardScreen() {
                   setUpgradeOpen(true);
                   return;
                 }
+                // ATM cash with a wallet set up: a move into the wallet, not spending.
+                const wallet = atmWallet(draft);
+                if (wallet) {
+                  state.moveDraftToWallet(draft.id, wallet.id);
+                  return;
+                }
                 if (draft.subcategoryId) {
                   state.confirmDraft(draft.id);
                   return;
                 }
+                // A transfer in with no line to go on (the user retired
+                // "Bank transfers in"): it is still money in to their account.
+                if (!draftCanCreateLine(draft, allLines) && state.logDraftAsMoneyIn(draft.id)) return;
                 // Null means the hint has no catalog home, so nothing was
                 // created or logged. Send the user to the picker rather than
                 // letting the tap appear to do nothing.
@@ -911,6 +1054,35 @@ export default function DashboardScreen() {
         </LinearGradient>
       ) : null}
 
+      {/* Offers for you — promos from a bank the user banks with or a shop
+          they pay, read from their messages. Only the ones that apply; the
+          rest wait on the Offers screen. */}
+      {offersForYou.length > 0 ? (
+        <View style={{ gap: space.sm }}>
+          <Row justify="space-between" align="center">
+            <Label>OFFERS FOR YOU</Label>
+            <Pressable onPress={() => router.push('/offers')} hitSlop={8} accessibilityRole="button">
+              <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+                {`See all ${liveOfferCount}`}
+              </Text>
+            </Pressable>
+          </Row>
+          {offersForYou.slice(0, 2).map((offer) => (
+            <OfferRow
+              key={offer.id}
+              offer={offer}
+              onPress={() => router.push('/offers')}
+              onToggleRemind={() => {
+                const on = !offer.savedAt;
+                void (on ? requestNotificationPermission() : Promise.resolve(true)).then(() =>
+                  state.saveOffer(offer.id, on),
+                );
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
+
       {views.length === 0 ? (
         <Empty
           icon="albums-outline"
@@ -955,7 +1127,9 @@ export default function DashboardScreen() {
                 key={
                   entry.kind === 'bill'
                     ? entry.r.subcategory.id
-                    : entry.kind === 'buddy'
+                    : entry.kind === 'notice'
+                      ? `notice:${entry.r.notice.id}`
+                      : entry.kind === 'buddy'
                       ? entry.r.loan.id
                       : entry.r.itemId
                 }
@@ -964,8 +1138,11 @@ export default function DashboardScreen() {
                 {entry.kind === 'bill' ? (
                   <ReminderRow
                     reminder={entry.r}
+                    notice={entry.notice}
                     onPress={() => router.push(`/subcategory/${entry.r.subcategory.id}`)}
                   />
+                ) : entry.kind === 'notice' ? (
+                  <BillReminderRow item={entry.r} onPress={() => setOpenNoticeId(entry.r.notice.id)} />
                 ) : entry.kind === 'buddy' ? (
                   <BuddyReminderRow
                     reminder={entry.r}
@@ -1067,7 +1244,7 @@ export default function DashboardScreen() {
                 variant="figure"
                 color={stillToTransfer > 0 ? colors.pending : colors.completed}
               >
-                {formatMoney(totalToTransfer)}
+                {formatMoney(headerToMove)}
               </Text>
               {usdToConvert !== null ? (
                 /*
@@ -1101,19 +1278,11 @@ export default function DashboardScreen() {
             </Row>
           </Row>
 
-          {/*
-            WHERE the dollar figure came from.
-
-            This is the number the user retypes into a bank transfer, and the
-            screen stated it with nothing to say which rate produced it or how
-            old that rate was — so "is this today's rate?" had no answer short
-            of opening the rates screen and comparing by hand. The bank, the
-            figure and its age are the three things that make it checkable.
-          */}
-          {usdToConvert !== null && salaryRate.rate?.ttBuying ? (
+          {/* The figure is fixed; progress lives here. Nothing once all is
+              moved — the green figure already says the month is done. */}
+          {stillToTransfer > 0 ? (
             <Text variant="caption" tone="muted">
-              {salaryRate.rate.bankName} {salaryRate.rate.ttBuying.toFixed(2)} ·{' '}
-              {describeRateAge(salaryRate.rate.at)}
+              {`Every month · ${formatMoney(stillToTransfer, { compact: true })} still to move`}
             </Text>
           ) : null}
 
@@ -1166,17 +1335,19 @@ export default function DashboardScreen() {
                       })}
                     >
                       <BankLogo brand={brand} size={34} />
-                      {/* `minWidth: 0` so the NAME truncates when the figure is
-                          long, rather than the row overflowing. The amount is
-                          the thing being acted on, so it keeps its space. */}
+                      {/* `minWidth: 0` lets the column shrink beside the
+                          figure. The name WRAPS rather than truncates, so
+                          "Household (wife)" stays readable; the categories
+                          keep to ONE line and end in an ellipsis, so a long
+                          list never makes this row taller than the others. */}
                       <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text variant="bodyStrong" numberOfLines={1} tone={done ? 'muted' : 'ink'}>
+                        <Text variant="bodyStrong" tone={done ? 'muted' : 'ink'}>
                           {label.primary}
                         </Text>
                         <Text variant="caption" tone="muted" numberOfLines={1}>
                           {/* What the account is FOR — the categories it funds
                               are the reason a given sum goes there. */}
-                          {account.categoryNames.slice(0, 3).join(' · ') || 'No categories'}
+                          {account.categoryNames.join(' · ') || 'No categories'}
                         </Text>
                       </View>
                       <View style={{ alignItems: 'flex-end' }}>
@@ -1201,15 +1372,26 @@ export default function DashboardScreen() {
                           {account.empty
                             ? formatMoney(0, { currency: account.currency })
                             : done
-                              ? formatMoney(account.plannedMinor, { currency: account.currency })
+                              ? formatMoney(account.recordedMinor ?? account.plannedMinor, {
+                                  currency: account.currency,
+                                })
                               : formatMoney(account.toTransferMinor, {
                                   currency: account.currency,
                                 })}
                         </Text>
+                        {/* Two lines on each side — figure + caption, name +
+                            categories — so every row is the same compact
+                            height. A shortfall takes the caption's place
+                            ("short" already implies it was moved). */}
+                        {short > 0 && !account.needsRate ? (
+                          <Text variant="caption" color={colors.danger} numberOfLines={1}>
+                            short {formatMoney(short, { currency: account.currency, compact: true })}
+                          </Text>
+                        ) : (
                         <Text
                           variant="caption"
                           tone={account.needsRate ? 'secondary' : 'muted'}
-                          color={account.needsRate ? colors.pending : short > 0 ? colors.danger : undefined}
+                          color={account.needsRate ? colors.pending : undefined}
                         >
                           {/*
                             `needsRate` wins over every other caption: the
@@ -1223,11 +1405,10 @@ export default function DashboardScreen() {
                             : account.empty
                               ? 'nothing planned'
                               : done
-                                ? short > 0
-                                  ? `moved · short ${formatMoney(short, { currency: account.currency, compact: true })}`
-                                  : 'moved'
+                                ? 'moved'
                                 : 'click to move'}
                         </Text>
+                        )}
                       </View>
                     </Pressable>
 
@@ -1285,62 +1466,27 @@ export default function DashboardScreen() {
         </View>
       ) : null}
 
-      {/* Debt snapshot — a quick read on loans without leaving home. */}
-      {loanViews.length > 0 ? (
-        <Surface
-          onPress={() => router.push('/(tabs)/loans')}
-          style={{ gap: space.md, backgroundColor: colors.pendingSoft, borderColor: colors.pending }}
-        >
-          <Row justify="space-between" align="center">
-            <Row gap={space.sm}>
-              <Ionicons name="trending-down" size={18} color={colors.pending} />
-              <Label color={colors.pending}>DEBT</Label>
-            </Row>
-            <Ionicons name="chevron-forward" size={16} color={colors.pending} />
-          </Row>
-          <Row justify="space-between">
-            <View style={{ gap: 2 }}>
-              <Text variant="caption" tone="muted">
-                Outstanding
-              </Text>
-              <Text variant="figureLarge">{formatMoney(loanOutstanding, { compact: true })}</Text>
-            </View>
-            <View style={{ alignItems: 'flex-end', gap: 2 }}>
-              <Text variant="caption" tone="muted">
-                Per month
-              </Text>
-              <Text variant="figureLarge" color={colors.pending}>
-                {formatMoney(loanMonthly, { compact: true })}
-              </Text>
-            </View>
-          </Row>
-        </Surface>
-      ) : null}
-
-      {/* This month at a glance. */}
+      {/* This month at a glance: each block answers one question in words. */}
       {views.length > 0 ? (
-        <Surface style={{ gap: space.md }}>
-          <Label>THIS MONTH</Label>
-          <Divider />
-          <StatRow label="Planned" value={formatMoney(totals.plannedMinor)} />
-          <StatRow
-            label="Paid so far"
-            value={formatMoney(totals.paidMinor)}
-            color={colors.completed}
-          />
-          <StatRow
-            label="Still to pay"
-            value={formatMoney(totals.outstandingMinor)}
-            color={totals.outstandingMinor > 0 ? colors.pending : colors.completed}
-          />
-          <Divider />
-          <StatRow
-            label="Categories settled"
-            value={`${totals.settledCategoryCount} of ${totals.categoryCount}`}
-          />
-        </Surface>
+        <MonthGlanceCard
+          month={month}
+          period={state.period}
+          fits={fits}
+          onApplyFit={(fit) => {
+            const store = useAppStore.getState();
+            store.updateSubcategory(fit.id, { plannedMinor: fit.suggestedMinor });
+            offerUndo(
+              `${fit.name} budget set to ${formatMoney(fit.suggestedMinor, { compact: true, showCurrency: false })}`,
+              () => useAppStore.getState().updateSubcategory(fit.id, { plannedMinor: fit.plannedMinor }),
+            );
+          }}
+          onPress={() => router.push('/month')}
+        />
       ) : null}
       </ScrollView>
+
+      {/* A bill reminder with no bill of its own in "Coming up": pay it, hide it, or pick its bill. */}
+      <BillNoticeSheet item={openNotice} onClose={() => setOpenNoticeId(null)} />
 
       {/* "Money moved": how much, when and from where. Mounted only while open,
           so it never holds a second native sheet behind another one. */}
@@ -1361,13 +1507,19 @@ export default function DashboardScreen() {
       <UnknownAccountSheet
         account={unknownSheet}
         onClose={() => setUnknownSheet(null)}
+        onDismiss={() => {
+          const next = pendingAdd.current;
+          pendingAdd.current = null;
+          if (next) setAddForm(next);
+        }}
         onAddAccount={(account) => {
-          setUnknownSheet(null);
           const digits = account.tail.replace(/\D/g, '');
           const bank = guessBankId(account.messages.map((m) => m.raw).join(' '));
-          router.push(`/(tabs)/cards?add=1&account=${digits}${bank ? `&bank=${bank}` : ''}&req=${Date.now()}`);
+          pendingAdd.current = { accountNumber: digits, bankId: bank ?? undefined };
+          setUnknownSheet(null);
         }}
       />
+      {addForm ? <AccountFormSheet editId={null} prefill={addForm} onClose={() => setAddForm(null)} /> : null}
 
       <UpgradeSheet
         visible={upgradeOpen}
@@ -1521,15 +1673,26 @@ function StatRow({ label, value, color }: { label: string; value: string; color?
 /** One overdue/soon line, with how late or close it is stated in words. */
 function ReminderRow({
   reminder,
+  notice,
   onPress,
 }: {
   reminder: ReminderView;
+  /** The biller's own reminder for this line, when one is open — its amount and due date win. */
+  notice?: OpenNotice | null;
   onPress: () => void;
 }) {
   const { colors, space } = useTheme();
 
-  const overdue = reminder.urgency === 'overdue';
-  const accent = overdue ? colors.danger : colors.pending;
+  const overdue = notice?.daysLeft != null ? notice.daysLeft < 0 : reminder.urgency === 'overdue';
+  /*
+   * A CONFIRMED bill — the biller's own message gave the exact amount — reads
+   * differently from a planned one: blue tile with the bill's glyph and a
+   * check, the figure in blue, and "Exact bill" in words — one line, no cut. A planned
+   * row is the app's estimate; this one is what is actually owed.
+   */
+  const confirmed = notice != null;
+  const accent = overdue ? colors.danger : confirmed ? colors.accent : colors.pending;
+  const amountMinor = notice?.notice.amountMinor ?? reminder.amountMinor;
   /*
    * Plain words, the way a person would say it out loud.
    *
@@ -1538,7 +1701,9 @@ function ReminderRow({
    * soon, or how late — so it leads, and the rest gets out of its way.
    */
   const days = Math.abs(reminder.daysUntil);
-  const when = overdue
+  const when = notice
+    ? dueLabel(notice)
+    : overdue
     ? days === 1
       ? 'Late by a day'
       : `Late by ${days} days`
@@ -1552,7 +1717,7 @@ function ReminderRow({
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${reminder.subcategory.name}, ${when}, ${formatMoney(reminder.amountMinor)}`}
+      accessibilityLabel={`${reminder.subcategory.name}, ${when}, ${confirmed ? 'exact bill ' : ''}${formatMoney(amountMinor)}`}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
@@ -1567,16 +1732,29 @@ function ReminderRow({
           width: 36,
           height: 36,
           borderRadius: 12,
-          backgroundColor: overdue ? colors.dangerSoft : colors.pendingSoft,
+          backgroundColor: overdue ? colors.dangerSoft : confirmed ? colors.accentSoft : colors.pendingSoft,
           alignItems: 'center',
           justifyContent: 'center',
         }}
       >
         <Ionicons
-          name={overdue ? 'alert-circle' : 'time-outline'}
+          name={confirmed ? billIcon(notice.notice.biller) : overdue ? 'alert-circle' : 'time-outline'}
           size={19}
           color={accent}
         />
+        {confirmed ? (
+          <View
+            style={{
+              position: 'absolute',
+              right: -3,
+              bottom: -3,
+              borderRadius: 8,
+              backgroundColor: colors.surface,
+            }}
+          >
+            <Ionicons name="checkmark-circle" size={15} color={colors.accent} />
+          </View>
+        ) : null}
       </View>
 
       <View style={{ flex: 1 }}>
@@ -1591,13 +1769,15 @@ function ReminderRow({
               had been funded, but whether the cash is sitting there is a
               different question from whether this bill is due — and on an
               overdue row it read as reassurance next to an alarm. */}
-          <Text variant="caption" tone="muted" numberOfLines={1}>
-            · {reminder.categoryName}
+          <Text variant="caption" tone="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {confirmed ? '· Exact bill' : `· ${reminder.categoryName}`}
           </Text>
         </Row>
       </View>
 
-      <Text variant="figure">{formatMoney(reminder.amountMinor, { compact: true })}</Text>
+      <Text variant="figure" color={confirmed && !overdue ? colors.accent : undefined}>
+        {formatMoney(amountMinor, { compact: true })}
+      </Text>
       <Ionicons name="chevron-forward" size={15} color={colors.inkMuted} />
     </Pressable>
   );

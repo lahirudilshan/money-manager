@@ -91,6 +91,8 @@ export const SNAPSHOT_TABLES = [
   'incomes',
   // Reference categories.
   'subcategories',
+  // References houses.
+  'bill_accounts',
   // Reference subcategories.
   'merchant_rules',
   'sms_templates',
@@ -117,6 +119,8 @@ export const SNAPSHOT_TABLES = [
   // Bank-reported balances the ledger is anchored to (references cards).
   'balance_checkpoints',
   'meter_readings',
+  // Bills owed, from reminders and statements (references subcategories).
+  'bill_notices',
   'vehicle_services',
   // References vehicle_services.
   'service_items',
@@ -181,6 +185,8 @@ export const SNAPSHOT_TABLES = [
    */
   'reminders',
   'reminder_events',
+  // Shop and card offers from promotion SMS (no dependencies).
+  'offers',
   /*
    * The Smart Detect queue — messages waiting for review.
    *
@@ -282,6 +288,8 @@ export const HISTORY_TABLES: readonly SnapshotTable[] = [
    */
   'buddy_loans',
   'buddy_repayments',
+  // Dated, and stale within weeks — nothing to carry onto a fresh board.
+  'offers',
 ];
 
 /** Whether a table survives a `setup`-only restore. */
@@ -674,6 +682,7 @@ export type BackupPartKey =
   | 'trips'
   | 'cycle'
   | 'reminders'
+  | 'offers'
   | 'sms';
 
 export const BACKUP_PARTS: readonly BackupPart[] = [
@@ -702,7 +711,7 @@ export const BACKUP_PARTS: readonly BackupPart[] = [
     key: 'rules',
     label: 'Learned merchants',
     hint: 'What the app has learned about your shops and bank messages',
-    tables: ['merchant_rules', 'sms_templates'],
+    tables: ['merchant_rules', 'sms_templates', 'bill_accounts'],
   },
   {
     key: 'history',
@@ -721,6 +730,7 @@ export const BACKUP_PARTS: readonly BackupPart[] = [
       'account_moves',
       'balance_checkpoints',
       'meter_readings',
+      'bill_notices',
     ],
   },
   /*
@@ -827,6 +837,7 @@ export const BACKUP_PARTS: readonly BackupPart[] = [
     hint: 'Your reminders, repeats and alarms',
     tables: ['reminders', 'reminder_events'],
   },
+  { key: 'offers', label: 'Offers', hint: 'Shop and card offers from your messages', tables: ['offers'] },
   {
     key: 'sms',
     label: 'Messages awaiting review',
@@ -866,7 +877,7 @@ export const DEFAULT_BACKUP_PARTS: BackupPartKey[] = BACKUP_PARTS.map((part) => 
 export const SETUP_PARTS: BackupPartKey[] = BACKUP_PARTS.filter(
   // Buddy loans are history too: a specific sum lent on a specific day, not
   // structure to carry onto a fresh board (see the history scope above).
-  (part) => part.key !== 'history' && part.key !== 'sms' && part.key !== 'buddyloans',
+  (part) => part.key !== 'history' && part.key !== 'sms' && part.key !== 'buddyloans' && part.key !== 'offers',
 ).map((part) => part.key);
 
 /**
@@ -927,6 +938,8 @@ const TABLE_LABELS: Record<string, string> = {
   maintenance_marks: 'Maintenance done',
   maintenance_overrides: 'Maintenance schedule',
   merchant_rules: 'Learned merchants',
+  bill_accounts: 'Bill accounts',
+  offers: 'Offers',
   sms_templates: 'Learned message formats',
   transactions: 'Transactions',
   subcategory_states: 'Monthly bill states',
@@ -956,6 +969,7 @@ const TABLE_LABELS: Record<string, string> = {
   cycle_logs: 'Cycle day notes',
   reminders: 'Reminders',
   reminder_events: 'Reminder history',
+  bill_notices: 'Bills due (from reminders)',
 };
 
 function tableLabel(table: string): string {

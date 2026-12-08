@@ -40,6 +40,7 @@ export const HINTS = [
   'household',
   'insurance',
   'pet',
+  'vehicle',
 ] as const;
 
 export type Hint = (typeof HINTS)[number];
@@ -259,5 +260,27 @@ export const contributeTemplatesSchema = z
   .object({
     deviceId: z.uuid(),
     templates: z.array(templateSchema).min(1).max(MAX_TEMPLATES),
+  })
+  .strict();
+
+/* ------------------------------------------------------------------------- */
+/* Budget styles — which kinds of spending people track without a budget      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * One device's answer for one KIND of spending. Only the fixed hint bucket
+ * travels — never the category's name, its amounts or its lines.
+ */
+export const budgetStyleVoteSchema = z
+  .object({
+    hint: hintSchema,
+    trackOnly: z.boolean(),
+  })
+  .strict();
+
+export const contributeBudgetStylesSchema = z
+  .object({
+    deviceId: z.uuid(),
+    votes: z.array(budgetStyleVoteSchema).min(1).max(HINTS.length),
   })
   .strict();

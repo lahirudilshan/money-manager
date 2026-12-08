@@ -39,7 +39,8 @@ export type ResetAreaKey =
   | 'cycle'
   | 'reminders'
   | 'rules'
-  | 'messages';
+  | 'messages'
+  | 'offers';
 
 export interface ResetArea {
   key: ResetAreaKey;
@@ -80,6 +81,7 @@ const MONEY_RECORDS = [
   'account_moves',
   'balance_checkpoints',
   'meter_readings',
+  'bill_notices',
 ] as const;
 
 export const RESET_AREAS: readonly ResetArea[] = [
@@ -199,7 +201,7 @@ export const RESET_AREAS: readonly ResetArea[] = [
     label: 'Learned merchants',
     hint: 'Shops and message formats the app has learned',
     icon: 'sparkles-outline',
-    tables: ['merchant_rules', 'sms_templates'],
+    tables: ['merchant_rules', 'sms_templates', 'bill_accounts'],
   },
   {
     key: 'messages',
@@ -207,6 +209,13 @@ export const RESET_AREAS: readonly ResetArea[] = [
     hint: 'Smart Detect queue and message log',
     icon: 'chatbubbles-outline',
     tables: ['sms_inbox', 'sms_log'],
+  },
+  {
+    key: 'offers',
+    label: 'Offers',
+    hint: 'Shop and card offers from your messages',
+    icon: 'pricetag-outline',
+    tables: ['offers'],
   },
 ];
 
@@ -233,13 +242,14 @@ export const RECORD_TABLES: readonly string[] = [
   'reminder_events',
   'sms_inbox',
   'sms_log',
+  'offers',
 ];
 
 /** What the `records` mode keeps, in words, for the sheet. */
 export const RECORDS_KEEP =
   'Accounts, categories & bills, income, houses, loans, buddy loans, vehicles, family members & medicines, tracked items, documents, collections, trips, cycle history, reminders and settings';
 export const RECORDS_ERASE =
-  'Transactions, transfers, balances, paid ticks, fuel & service records, health visits, reports & readings, refills, reminder history and bank messages';
+  'Transactions, transfers, balances, paid ticks, fuel & service records, health visits, reports & readings, refills, reminder history, bank messages and offers';
 
 /**
  * The tables a clear deletes, ordered children first.

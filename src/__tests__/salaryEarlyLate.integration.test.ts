@@ -57,15 +57,19 @@ describe('USD salary landing late, then early', () => {
   it('1 Jul is JUNE’s salary, late — it funds July', () => {
     vi.setSystemTime(new Date('2026-07-01T10:00:00'));
     deliverAndSync('Your A/C No: ********7427 is credited with USD2,500.00 on 01 JUL 2026 ref: Inward SWIFT Payment. Your bal is USD2,500.00. If unauthorized call 0112350035');
-    // Exact $2,500 into the user's own USD account, 6 days out: auto-ticked.
-    expect(draft('01 JUL 2026')).toBeUndefined();
+    // The suggested month is kept, but the salary still needs confirmation.
+    const lateSalary = draft('01 JUL 2026');
+    expect(lateSalary).toBeDefined();
+    S().confirmDraft(lateSalary!.id, { subcategoryId: salary, period: '2026-07' });
     expect(periodsOf(salary)).toEqual(['2026-07']);
   });
 
   it('31 Jul is JULY’s salary — it funds August, not a second July', () => {
     vi.setSystemTime(new Date('2026-07-31T10:00:00'));
     deliverAndSync('Your A/C No: ********7427 is credited with USD2,500.00 on 31 JUL 2026 ref: Inward SWIFT Payment. Your bal is USD5,002.26. If unauthorized call 0112350035');
-    expect(draft('31 JUL 2026')).toBeUndefined();
+    const onTimeSalary = draft('31 JUL 2026');
+    expect(onTimeSalary).toBeDefined();
+    S().confirmDraft(onTimeSalary!.id, { subcategoryId: salary, period: '2026-08' });
     expect(periodsOf(salary)).toEqual(['2026-07', '2026-08']);
   });
 });

@@ -26,6 +26,8 @@ export const settingsRepo = {
 };
 
 export const SETTINGS_KEYS = {
+  /** "YYYY-MM-DD|n" — offer notifications sent today. */
+  offersNotified: 'offers_notified',
   currency: 'currency',
   /** Set once `repairIncomeCategory` has run — see incomeCategory.planIncomeRepair. */
   incomeRepairDone: 'income_repair_v1',

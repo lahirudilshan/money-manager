@@ -16,6 +16,7 @@ import { formatAmountInput, formatMoney, parseAmount, toMajor } from '~/shared/l
 import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
 import { MonthPaymentChoice, useMonthPayments } from '~/features/fuel/components/MonthPaymentChoice';
 import { confirmAgainstBalanceSet } from '~/features/accounts/components/confirmAgainstBalanceSet';
+import { TransferSheet } from '~/features/accounts/components/TransferSheet';
 import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
 import { parseEnabled } from '~/shared/lib/miniApps';
 import { defaultHouseId } from '~/features/budget/logic/houses';
@@ -60,7 +61,18 @@ export default function NewTransactionScreen() {
     cardId?: string;
     direction?: 'out' | 'in';
     note?: string;
+    /** The line it is for — a bill reminder's "Pay it" opens on its bill. */
+    subcategoryId?: string;
+    /** 'transfer' opens straight on the move-between-accounts form (the + menu's Transfer). */
+    type?: 'transfer';
   }>();
+  /**
+   * Expense / Income / Transfer — the three kinds every money app starts with.
+   * Expense and income are this form's out/in; a transfer between the user's
+   * own accounts is a different record (a move, never spending), so it opens
+   * the one TransferSheet the account pages use.
+   */
+  const [transferOpen, setTransferOpen] = useState(prefill.type === 'transfer');
 
   const [amount, setAmount] = useState(() =>
     prefill.amount ? formatAmountInput(String(toMajor(Number(prefill.amount)))) : '',
@@ -70,7 +82,7 @@ export default function NewTransactionScreen() {
     const at = prefill.date ? new Date(Number(prefill.date)) : null;
     return at && !Number.isNaN(at.getTime()) ? at : new Date();
   });
-  const [subcategoryId, setSubcategoryId] = useState<string | null>(null);
+  const [subcategoryId, setSubcategoryId] = useState<string | null>(prefill.subcategoryId ?? null);
   const [newName, setNewName] = useState('');
   /** Which category a newly-created line goes into. Only used by "New line". */
   const [newLineCategoryId, setNewLineCategoryId] = useState<string | null>(
@@ -425,8 +437,8 @@ export default function NewTransactionScreen() {
       >
         {(
           [
-            { key: 'out', sign: '−', label: isIncomeLine ? 'Money out (reversal)' : 'Money out', fg: colors.danger, bg: colors.dangerSoft },
-            { key: 'in', sign: '+', label: isIncomeLine ? 'Money in' : 'Money in (refund)', fg: colors.completed, bg: colors.completedSoft },
+            { key: 'out', sign: '−', label: isIncomeLine ? 'Reversal' : 'Expense', fg: colors.danger, bg: colors.dangerSoft },
+            { key: 'in', sign: '+', label: isIncomeLine ? 'Income' : 'Refund', fg: colors.completed, bg: colors.completedSoft },
           ] as const
         ).map((option) => {
           const selected = direction === option.key;
@@ -468,6 +480,28 @@ export default function NewTransactionScreen() {
             </Pressable>
           );
         })}
+        <Pressable
+          onPress={() => setTransferOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Transfer between your accounts"
+          hitSlop={6}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingVertical: 7,
+            paddingHorizontal: space.md,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: colors.hairlineStrong,
+            opacity: pressed ? 0.8 : 1,
+          })}
+        >
+          <Ionicons name="swap-horizontal" size={15} color={colors.inkSecondary} />
+          <Text variant="small" color={colors.inkSecondary}>
+            Transfer
+          </Text>
+        </Pressable>
       </View>
 
       {/* When it happened. Sits with the amount rather than under "More
@@ -628,6 +662,24 @@ export default function NewTransactionScreen() {
       </LabeledField>
 
       <ImageUploader label="Photo (optional)" value={imageUri} onChange={setImageUri} />
+
+      {transferOpen ? (
+        <TransferSheet
+          visible
+          onClose={() => {
+            setTransferOpen(false);
+            // Opened straight as a transfer: closing it leaves nothing to do here.
+            if (prefill.type === 'transfer') closeModal();
+          }}
+          amountMinor={parseAmount(amount) ?? null}
+          at={date}
+          note={note || null}
+          onSaved={() => {
+            setTransferOpen(false);
+            closeModal();
+          }}
+        />
+      ) : null}
     </BottomSheet>
   );
 }

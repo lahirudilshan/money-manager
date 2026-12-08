@@ -76,6 +76,8 @@ export interface DetectCardContext {
   homeCurrency: string;
   /** The plan includes Smart Detect (logging is the paid capability). */
   smartDetect: boolean;
+  /** Whether a hint alone can file the draft — `draftCanCreateLine`. */
+  canCreateLine?: (draft: SmsDraft) => boolean;
   today?: Date;
 }
 
@@ -109,7 +111,10 @@ export function toDetectCard(draft: SmsDraft, ctx: DetectCardContext): DetectCar
     symbol: symbolFor(hint?.icon, credit),
     // The same rule as the dashboard's "Yes, log this": a bill, or a hint
     // that names a category to file it under.
-    canLog: ctx.smartDetect && (Boolean(draft.subcategoryId) || Boolean(draft.hint)),
+    canLog:
+      ctx.smartDetect &&
+      (Boolean(draft.subcategoryId) ||
+        (Boolean(draft.hint) && (ctx.canCreateLine?.(draft) ?? true))),
     createdAt: draft.createdAt,
   };
 }
@@ -117,16 +122,14 @@ export function toDetectCard(draft: SmsDraft, ctx: DetectCardContext): DetectCar
 /**
  * The feed: drafts still waiting, newest first.
  *
- * Left out: drafts the user sent away with "Later" (they stay in the app),
- * and drafts sure enough to log themselves (`autoConfirm`) — asking about
- * those would be asking a question the app has already answered.
+ * Left out: drafts the user sent away with "Later" (they stay in the app).
  */
 export function buildDetectFeed(
   drafts: readonly SmsDraft[],
   ctx: DetectCardContext & { later: ReadonlySet<string>; lockScreen: boolean; now: number },
 ): DetectFeed {
   const waiting = drafts
-    .filter((d) => !d.autoConfirm && !ctx.later.has(d.id))
+    .filter((d) => !ctx.later.has(d.id))
     .slice()
     .sort((a, b) => b.createdAt - a.createdAt);
   return {

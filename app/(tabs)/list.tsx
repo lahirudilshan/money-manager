@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter, useScrollToTop } from 'expo-router';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   LayoutAnimation,
@@ -8,13 +8,25 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   UIManager,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
-import { BillFields, useBillDraft } from '~/features/budget/components/BillFields';
+import {
+  BudgetBar,
+  BudgetSummaryCard,
+  EditBudgetSheet,
+  NeedsYouCard,
+  budgetRowFor,
+  monthClock,
+  useOverInk,
+  type BudgetRow,
+} from '~/features/budget/components/BudgetSummary';
+import { crowdTrackOnlyHints } from '~/features/budget/services/budgetStyles';
+import { SearchBar } from '~/features/search/components/SearchBar';
+import { FilterChip, FilterRow } from '~/shared/components/FilterChip';
+import { AddBillSheet } from '~/features/budget/components/AddBillSheet';
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { BottomSheet, Divider, Empty, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { formatDateLabel } from '~/shared/lib/dates';
@@ -24,9 +36,9 @@ import {
   formatPeriod,
   isFlexibleDueDay,
   isObligationMet,
+  isSpend,
   planHealth,
   resolveCardId,
-  type BoardTotals,
   type PlanHealth,
 } from '~/features/budget/logic/planning';
 import * as Haptics from 'expo-haptics';
@@ -36,6 +48,7 @@ import { expectedDateFor, fundsNextMonth } from '~/features/budget/logic/payment
 import { computePlanInsights, type DueLine, type PlanInsights } from '~/features/budget/logic/planInsights';
 import {
   selectBoardTotals,
+  type BoardTotalsView,
   selectCategoryViews,
   selectRatios,
   selectTotalIncome,
@@ -49,53 +62,90 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
-type Filter = 'all' | 'unpaid' | 'paid';
+/**
+ * The bill filters answer "what needs me?", most urgent first. They count
+ * from the same insights as the plan card, so "To pay 18" here is the card's
+ * "18 still to pay", never a second, different number.
+ */
+type Filter = 'all' | 'overdue' | 'dueSoon' | 'unpaid' | 'overBudget' | 'paid';
 
-const FILTERS: { key: Filter; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'unpaid', label: 'To pay' },
-  { key: 'paid', label: 'Paid' },
+const BILL_FILTERS: {
+  key: Exclude<Filter, 'all'>;
+  label: string;
+  icon: string;
+  tone: 'danger' | 'pending' | 'inkSecondary' | 'completed';
+  summary: (n: number, total: string) => string;
+}[] = [
+  {
+    key: 'overdue',
+    label: 'Overdue',
+    icon: 'alert-circle',
+    tone: 'danger',
+    summary: (n, t) => `${t} is late across ${n} ${n === 1 ? 'bill' : 'bills'}. Pay these first.`,
+  },
+  {
+    key: 'dueSoon',
+    label: 'Due this week',
+    icon: 'time',
+    tone: 'pending',
+    summary: (n, t) => `${t} due in the next 7 days across ${n} ${n === 1 ? 'bill' : 'bills'}.`,
+  },
+  {
+    key: 'unpaid',
+    label: 'To pay',
+    icon: 'ellipse-outline',
+    tone: 'inkSecondary',
+    summary: (n, t) => `${t} still to pay across ${n} ${n === 1 ? 'bill' : 'bills'}.`,
+  },
+  {
+    key: 'overBudget',
+    label: 'Over budget',
+    icon: 'trending-up',
+    tone: 'pending',
+    summary: (n, t) => `${t} spent over plan on ${n} ${n === 1 ? 'bill' : 'bills'}.`,
+  },
+  {
+    key: 'paid',
+    label: 'Paid',
+    icon: 'checkmark-circle',
+    tone: 'completed',
+    summary: (n, t) => `${t} paid on ${n} ${n === 1 ? 'bill' : 'bills'}.`,
+  },
 ];
 
 const animate = () =>
   LayoutAnimation.configureNext(LayoutAnimation.create(160, 'easeInEaseOut', 'opacity'));
 
 /**
- * The plan, as a feed of category cards you can act on in place.
+ * The month's budget, in one screen.
  *
- * Each card carries the category's identity, its bulk-transfer state (one tap
- * to mark the salary money moved to its account), a paid-progress bar, and —
- * when expanded — its bills and an "Add bill" action.
+ * Top to bottom it answers the questions in the order they are asked:
+ *   1. How am I doing? — what is left to spend, and how far through the bills.
+ *   2. What needs me? — overdue bills and categories running over, in words.
+ *   3. Where is it going? — each category once, its budget bar on the outside
+ *      and its bills inside, with Add bill and Edit budget right there.
+ *
+ * This replaced a Budgets / Bills toggle that showed every category twice with
+ * different figures on each side; the user had to learn which view answered
+ * which question. Categories start folded so the list reads as a budget at a
+ * glance; a filter unfolds whatever it matches.
  *
  * The bills READ here and are acted on one level down: a row opens its detail
- * page, where a dated bill is settled and an ongoing line's entries are logged. The
- * row used to carry a tap-to-pay checkbox; paying is now a deliberate act
- * rather than a stray tap on a screen whose every other gesture navigates.
+ * page, where a dated bill is settled and an ongoing line's entries are logged.
  */
 export default function ListScreen() {
-  const { colors, radius, space } = useTheme();
+  const tabScrollRef = useRef<ScrollView>(null);
+  // Tapping this tab again while on it scrolls back to the top.
+  useScrollToTop(tabScrollRef);
+  const { colors, space } = useTheme();
   const tabClearance = useTabBarClearance();
-  /*
-   * NO scroll-to-top on this tab, deliberately.
-   *
-   * Every other tab is a summary read from the top, so returning to it should
-   * start there. The plan is the one screen the user WORKS DOWN — opening a
-   * bill, coming back, opening the next — and resetting to the top each time
-   * threw away their place in a list of two dozen lines.
-   */
   const insets = useSafeAreaInsets();
   const router = useRouter();
 
   const state = useAppStore();
   const views = useMemo(() => selectCategoryViews(state), [state]);
   const totals = useMemo(() => selectBoardTotals(state), [state]);
-
-  // Plan insights for the top card — the "what stands out" the dashboard
-  // doesn't already show. Derived here from the same views the list renders.
-  const insights = useMemo(
-    () => computePlanInsights(views, state.period),
-    [views, state.period],
-  );
+  const insights = useMemo(() => computePlanInsights(views, state.period), [views, state.period]);
 
   // Graded from the same numbers the dashboard uses, so both headline cards
   // reach the same verdict about the month.
@@ -107,12 +157,29 @@ export default function ListScreen() {
     disposableMinor: ratios.disposableMinor,
   });
 
-  // Everything starts expanded — the plan is meant to be worked through, not
-  // hunted for. Collapsing is opt-in per card, or all at once.
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  /** Spending categories' budget figures, keyed by category. */
+  const budgetRows = useMemo(() => {
+    const map = new Map<string, BudgetRow>();
+    for (const v of views) if (!v.isIncomeOnly) map.set(v.category.id, budgetRowFor(v, colors.accent));
+    return map;
+  }, [views, colors.accent]);
+  const summaryRows = useMemo(
+    () => [...budgetRows.values()].filter((r) => r.budgetMinor > 0 || r.spentMinor > 0),
+    [budgetRows],
+  );
+  /** Spent in track-only categories: shown under the summary, not budgeted. */
+  const trackedMinor = useMemo(
+    () => summaryRows.reduce((n, r) => (r.trackOnly === true ? n + r.spentMinor : n), 0),
+    [summaryRows],
+  );
+  // Re-read after each catalog sync, which is when the crowd's list changes.
+  const crowdHints = useMemo(() => crowdTrackOnlyHints(), [state.catalogSyncedAt]);
+
+  // Folded by default: the list reads as a budget first, a checklist second.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<Filter>('all');
-  const [search, setSearch] = useState('');
   const [addingToCategoryId, setAddingToCategoryId] = useState<string | null>(null);
+  const [editingBudget, setEditingBudget] = useState<BudgetRow | null>(null);
   const [showingPlanDetail, setShowingPlanDetail] = useState(false);
   /**
    * A bill tapped in Plan details, waiting for the sheet to finish closing.
@@ -170,11 +237,11 @@ export default function ListScreen() {
 
   const addingToView = views.find((v) => v.category.id === addingToCategoryId);
   const addingToCategory = addingToView?.category;
-  const allCollapsed = views.length > 0 && collapsed.size === views.length;
+  const allExpanded = views.length > 0 && expanded.size >= views.length;
 
   function toggle(categoryId: string) {
     animate();
-    setCollapsed((current) => {
+    setExpanded((current) => {
       const next = new Set(current);
       if (next.has(categoryId)) next.delete(categoryId);
       else next.add(categoryId);
@@ -184,53 +251,76 @@ export default function ListScreen() {
 
   function toggleAll() {
     animate();
-    setCollapsed(allCollapsed ? new Set() : new Set(views.map((v) => v.category.id)));
+    setExpanded(allExpanded ? new Set() : new Set(views.map((v) => v.category.id)));
   }
 
-  // Search + status filter both hide bills; a category left with none drops
-  // out entirely. A category whose *own* name matches keeps all its bills, so
-  // searching "Housing" shows the whole group rather than nothing.
-  const query = search.trim().toLowerCase();
-  const filtered = useMemo(() => {
-    if (filter === 'all' && !query) return views;
+  /** Each filter's bills (id → amount it is about) and their total. */
+  const filterSets = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const weekAhead = today.getTime() + 7 * 86_400_000;
+    const sets: Record<Exclude<Filter, 'all'>, Map<string, number>> = {
+      overdue: new Map(),
+      dueSoon: new Map(),
+      unpaid: new Map(),
+      overBudget: new Map(),
+      paid: new Map(),
+    };
+    for (const line of insights.dueLines) {
+      sets.unpaid.set(line.id, line.amountMinor);
+      if (line.overdue) sets.overdue.set(line.id, line.amountMinor);
+      else if (line.dueDate && line.dueDate.getTime() <= weekAhead) sets.dueSoon.set(line.id, line.amountMinor);
+    }
+    for (const view of views) {
+      for (const sub of view.subcategories) {
+        if (!isSpend(sub)) continue;
+        if (sub.actualMinor != null && sub.actualMinor > sub.plannedMinor) {
+          sets.overBudget.set(sub.id, sub.actualMinor - sub.plannedMinor);
+        }
+        if (!sets.unpaid.has(sub.id) && (sub.status === 'paid' || isObligationMet(sub))) {
+          sets.paid.set(sub.id, sub.actualMinor ?? sub.plannedMinor);
+        }
+      }
+    }
+    return sets;
+  }, [insights, views]);
 
-    return views
-      .map((view) => {
-        const categoryMatches = view.category.name.toLowerCase().includes(query);
-        return {
-          ...view,
-          subcategories: view.subcategories.filter((sub) => {
-            const passesStatus =
-              filter === 'all'
-                ? true
-                : filter === 'paid'
-                  ? sub.status === 'paid'
-                  : sub.status !== 'paid';
-            const passesSearch =
-              !query || categoryMatches || sub.name.toLowerCase().includes(query);
-            return passesStatus && passesSearch;
-          }),
-        };
-      })
+  const allCount = useMemo(() => views.reduce((n, v) => n + v.subcategories.length, 0), [views]);
+  const activeSet = filter === 'all' ? null : filterSets[filter];
+  const activeTotal = activeSet ? [...activeSet.values()].reduce((a, b) => a + b, 0) : 0;
+
+  /*
+   * Income first, then spending: the month starts with what comes in, and the
+   * budgets below are spent out of it. A filter hides bills; a category left
+   * with none drops out.
+   */
+  const filtered = useMemo(() => {
+    const ordered = [...views.filter((v) => v.isIncomeOnly), ...views.filter((v) => !v.isIncomeOnly)];
+    if (!activeSet) return ordered;
+    return ordered
+      .map((view) => ({
+        ...view,
+        subcategories: view.subcategories.filter((sub) => activeSet.has(sub.id)),
+      }))
       .filter((view) => view.subcategories.length > 0);
-  }, [views, filter, query]);
-  /** Where the INCOME and EXPENSES section labels go — the first card of each kind. */
+  }, [views, activeSet]);
   const firstIncomeId = filtered.find((v) => v.isIncomeOnly)?.category.id;
-  const firstExpenseId = filtered.find((v) => !v.isIncomeOnly)?.category.id;
+  // "SPENDING" heads the budgets only when an income section sits above them.
+  const firstSpendingId = firstIncomeId ? filtered.find((v) => !v.isIncomeOnly)?.category.id : undefined;
 
   /**
    * Whether the list on screen is the WHOLE board, in its real order.
    *
-   * Only then can a drag be trusted: with a filter or a search active the
-   * visible rows are a subset, and an order derived from them would be written
-   * over lines the user never saw. The store also reconciles hidden siblings
-   * defensively (see `reorderSubcategories`), but not offering the gesture at
-   * all is the clearer contract.
+   * Only then can a drag be trusted: with a filter active the visible rows are
+   * a subset, and an order derived from them would be written over lines the
+   * user never saw.
    */
-  const reorderLocked = filter !== 'all' || query.length > 0;
+  const reorderLocked = filter !== 'all';
 
   const paidPct =
-    totals.plannedMinor > 0 ? Math.round((totals.paidMinor / totals.plannedMinor) * 100) : 0;
+    totals.plannedOutMinor > 0 ? Math.round((totals.paidOutMinor / totals.plannedOutMinor) * 100) : 0;
+
+  const openCategory = (id: string) => router.push(`/category/${id}`);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
@@ -248,7 +338,7 @@ export default function ListScreen() {
         <Row justify="space-between" align="center">
           <View style={{ gap: 1 }}>
             <Label>{formatPeriod(state.period)}</Label>
-            <Text variant="title">Your plan</Text>
+            <Text variant="title">Budget</Text>
           </View>
           <Pressable
             onPress={() => router.push('/category/new')}
@@ -274,401 +364,221 @@ export default function ListScreen() {
       </View>
 
       <ScrollView
+        ref={tabScrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingTop: space.md,
           paddingBottom: tabClearance,
           paddingHorizontal: space.lg,
-          gap: space.md,
+          gap: space.lg,
         }}
         showsVerticalScrollIndicator={false}
       >
         {views.length > 0 ? (
-          <PlanInsightsCard
-            insights={insights}
-            paidPct={paidPct}
-            health={health}
-            onPress={() => setShowingPlanDetail(true)}
-          />
+          <>
+            <BudgetSummaryCard
+              period={state.period}
+              rows={summaryRows}
+              bills={{
+                paidPct,
+                toPayCount: insights.unpaid.count,
+                toPayMinor: insights.unpaid.amountMinor,
+                overdueCount: insights.overdue.count,
+                total: allCount,
+              }}
+              trackedMinor={trackedMinor}
+              onOpenBills={() => setShowingPlanDetail(true)}
+            />
+
+            <NeedsYouCard
+              period={state.period}
+              rows={summaryRows}
+              dueLines={insights.dueLines}
+              crowdHints={crowdHints}
+              onOpenBill={(id) => router.push(`/subcategory/${id}`)}
+              onOpenCategory={openCategory}
+            />
+          </>
         ) : null}
 
-      {/* Search — find a bill without scrolling the whole plan. */}
-      {views.length > 0 ? (
-        <Row
-          gap={space.sm}
-          style={{
-            backgroundColor: colors.surface,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: colors.hairline,
-            paddingHorizontal: space.md,
-            paddingVertical: 2,
-          }}
-        >
-          <Ionicons name="search" size={16} color={colors.inkMuted} />
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Search bills or categories"
-            placeholderTextColor={colors.inkMuted}
-            accessibilityLabel="Search bills"
-            returnKeyType="search"
-            style={{
-              flex: 1,
-              paddingVertical: 10,
-              fontSize: 15,
-              color: colors.ink,
-            }}
-          />
-          {search.length > 0 ? (
-            <Pressable
-              onPress={() => setSearch('')}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-              style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}
-            >
-              <Ionicons name="close-circle" size={17} color={colors.inkMuted} />
-            </Pressable>
-          ) : null}
-        </Row>
-      ) : null}
-
-      {/* Filters + collapse control. */}
-      {views.length > 0 ? (
-        <Row justify="space-between" align="center">
-          <Row
-            gap={0}
-            style={{
-              backgroundColor: colors.surfaceSunken,
-              borderRadius: 999,
-              padding: 3,
-            }}
-          >
-            {FILTERS.map((option) => {
-              const selected = filter === option.key;
-              return (
+        {/* Categories: the label row, the one global search, the filters. */}
+        {views.length > 0 ? (
+          <View style={{ gap: space.sm }}>
+            <Row justify="space-between" align="center">
+              <Label>CATEGORIES</Label>
+              {arranging === 'categories' ? (
+                <ArrangeToggle arranging count={views.length} onDone={() => setArranging(null)} />
+              ) : (
                 <Pressable
-                  key={option.key}
-                  onPress={() => setFilter(option.key)}
+                  onPress={toggleAll}
+                  hitSlop={8}
                   accessibilityRole="button"
-                  accessibilityState={{ selected }}
                   style={({ pressed }) => ({
-                    paddingVertical: 6,
-                    paddingHorizontal: space.md,
-                    borderRadius: 999,
-                    backgroundColor: selected ? colors.surface : 'transparent',
-                    opacity: pressed ? 0.8 : 1,
-                    ...(selected
-                      ? { borderWidth: 1, borderColor: colors.hairline }
-                      : {}),
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 3,
+                    opacity: pressed ? 0.6 : 1,
                   })}
                 >
-                  <Text
-                    variant="caption"
-                    color={selected ? colors.ink : colors.inkSecondary}
-                    style={{ fontWeight: selected ? '700' : '500' }}
-                  >
-                    {option.label}
+                  <Ionicons name={allExpanded ? 'chevron-up' : 'chevron-down'} size={14} color={colors.accent} />
+                  <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+                    {allExpanded ? 'Fold all' : 'Show all bills'}
                   </Text>
                 </Pressable>
-              );
-            })}
-          </Row>
+              )}
+            </Row>
 
-          {/* No Arrange button: holding a card's header starts arranging, and
-              only then does the header offer Done. Expand stays. */}
-          {arranging === 'categories' ? (
-            <ArrangeToggle arranging count={views.length} onDone={() => setArranging(null)} />
-          ) : (
-            <Pressable
-              onPress={toggleAll}
-              hitSlop={8}
-              accessibilityRole="button"
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 3,
-                opacity: pressed ? 0.6 : 1,
+            <SearchBar scopes={['bills', 'categories']} placeholder="Search bills or categories" />
+
+            <FilterRow>
+              <FilterChip label="All" count={allCount} selected={filter === 'all'} onPress={() => setFilter('all')} />
+              {BILL_FILTERS.map((f) => {
+                const count = filterSets[f.key].size;
+                // An empty filter is noise — except the one you are on.
+                if (count === 0 && filter !== f.key && f.key !== 'unpaid') return null;
+                return (
+                  <FilterChip
+                    key={f.key}
+                    label={f.label}
+                    icon={f.icon}
+                    tone={colors[f.tone]}
+                    count={count}
+                    selected={filter === f.key}
+                    onPress={() => {
+                      animate();
+                      setFilter(filter === f.key ? 'all' : f.key);
+                    }}
+                  />
+                );
               })}
-            >
-              <Ionicons
-                name={allCollapsed ? 'chevron-down' : 'chevron-up'}
-                size={14}
-                color={colors.accent}
-              />
-              <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-                {allCollapsed ? 'Expand' : 'Collapse'}
-              </Text>
-            </Pressable>
-          )}
-        </Row>
-      ) : null}
+            </FilterRow>
 
-      {filtered.length === 0 ? (
-        <Empty
-          icon={query ? 'search-outline' : 'albums-outline'}
-          title={
-            views.length === 0 ? 'Nothing planned' : query ? 'No matches' : 'Nothing here'
-          }
-          message={
-            views.length === 0
-              ? 'Create a category, then add the bills you pay each month.'
-              : query
-                ? `Nothing matches "${search.trim()}".`
+            {activeSet && activeSet.size > 0 ? (
+              <Text variant="small" tone="secondary">
+                {BILL_FILTERS.find((f) => f.key === filter)!.summary(activeSet.size, formatMoney(activeTotal))}
+              </Text>
+            ) : null}
+
+            {!activeSet && arranging == null ? (
+              <Text variant="caption" tone="muted">
+                Tap a category for its bills. Hold one to reorder.
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        {filtered.length === 0 ? (
+          <Empty
+            icon="albums-outline"
+            title={views.length === 0 ? 'Start your budget' : 'Nothing here'}
+            message={
+              views.length === 0
+                ? 'Make a category like Home or Food, then add the bills you pay each month. Their amounts become your budget.'
                 : filter === 'paid'
                   ? 'No bills paid yet this month.'
-                  : 'Everything is paid. Nice.'
-          }
-          actionLabel={views.length === 0 ? 'Create a category' : undefined}
-          onAction={views.length === 0 ? () => router.push('/category/new') : undefined}
-        />
-      ) : (
-        /*
-         * Hold a card's header to arrange the categories:
-         * the board turns into one short row per category, the same arrange
-         * list "Your tools" and Accounts use. Not offered while a filter or a
-         * search narrows the list — an order made against a subset would be
-         * written as though it were the whole board.
-         */
-        arranging === 'categories' ? (
+                  : filter === 'unpaid'
+                    ? 'Everything is paid.'
+                    : 'No bills here right now.'
+            }
+            actionLabel={views.length === 0 ? 'Create a category' : undefined}
+            onAction={views.length === 0 ? () => router.push('/category/new') : undefined}
+          />
+        ) : arranging === 'categories' ? (
+          /*
+           * Hold a card's header to arrange the categories: the board turns
+           * into one short row per category, the same arrange list "Your
+           * tools" and Accounts use. Not offered while a filter narrows the
+           * list — an order made against a subset would be written as though
+           * it were the whole board.
+           */
           <ArrangeList
             items={views.map((view) => ({ ...view, id: view.category.id }))}
             onReorder={(orderedIds) => state.reorderCategories(orderedIds)}
             row={(view) => ({
-              leading: (
-                <View
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: radius.md,
-                    backgroundColor: view.category.color,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Ionicons name={view.category.icon as never} size={17} color="#FFFFFF" />
-                </View>
-              ),
+              leading: <CategoryTile color={view.category.color} icon={view.category.icon} size={34} />,
               title: view.category.name,
               subtitle: `${view.subcategories.length} ${view.isIncomeOnly ? 'income' : view.subcategories.length === 1 ? 'bill' : 'bills'}`,
             })}
           />
         ) : (
-        <View style={{ gap: space.md }}>
-          {filtered.map((view) => (
-            <View key={view.category.id} style={{ gap: space.sm }}>
-            {/*
-              Money in, then money out: the Income card heads its own section
-              and the first expense card opens "Expenses", so the board reads
-              as two kinds of category rather than one long list.
-            */}
-            {(view.isIncomeOnly ? view.category.id === firstIncomeId : view.category.id === firstExpenseId) ? (
-              <Row justify="space-between" align="center">
-                <Label>{view.isIncomeOnly ? 'INCOME' : 'EXPENSES'}</Label>
-              </Row>
-            ) : null}
-            <CategoryCard
-              view={view}
-              arrangingBills={arranging === view.category.id}
-              onArrangeCategories={reorderLocked ? undefined : () => startArranging('categories')}
-              onArrangeBills={reorderLocked ? undefined : () => startArranging(view.category.id)}
-              onDoneArranging={() => setArranging(null)}
-              collapsed={collapsed.has(view.category.id) && arranging !== view.category.id}
-              onToggleCollapsed={() => toggle(view.category.id)}
-              onOpenSettings={() => router.push(`/category/${view.category.id}`)}
-              onOpenBill={(id) => router.push(`/subcategory/${id}`)}
-              onAddBill={() => setAddingToCategoryId(view.category.id)}
-              onReorderBills={(orderedIds) =>
-                state.reorderSubcategories(view.category.id, orderedIds)
-              }
-            />
-            </View>
-          ))}
-        </View>
-        )
-      )}
+          <View style={{ gap: space.md }}>
+            {filtered.map((view) => (
+              <View key={view.category.id} style={{ gap: space.sm }}>
+                {view.category.id === firstIncomeId ? <Label>INCOME</Label> : null}
+                {view.category.id === firstSpendingId ? (
+                  <Label style={{ marginTop: space.sm }}>SPENDING</Label>
+                ) : null}
+                <CategoryCard
+                  view={view}
+                  budget={budgetRows.get(view.category.id)}
+                  arrangingBills={arranging === view.category.id}
+                  onArrangeCategories={reorderLocked ? undefined : () => startArranging('categories')}
+                  onArrangeBills={reorderLocked ? undefined : () => startArranging(view.category.id)}
+                  onDoneArranging={() => setArranging(null)}
+                  collapsed={!activeSet && !expanded.has(view.category.id) && arranging !== view.category.id}
+                  onToggleCollapsed={() => toggle(view.category.id)}
+                  onOpenSettings={() => router.push(`/category/${view.category.id}`)}
+                  onOpenBill={(id) => router.push(`/subcategory/${id}`)}
+                  onAddBill={() => setAddingToCategoryId(view.category.id)}
+                  onEditBudget={(row) => setEditingBudget(row)}
+                  onReorderBills={(orderedIds) => state.reorderSubcategories(view.category.id, orderedIds)}
+                />
+              </View>
+            ))}
+          </View>
+        )}
 
         {/*
           Only ONE of these is mounted at a time.
 
-          Both render a native `pageSheet` Modal, and iOS silently refuses to
+          Each renders a native `pageSheet` Modal, and iOS silently refuses to
           present a second while one is up — so a sheet left mounted (even
-          invisible) could block the next one from ever appearing. Rendering
-          them exclusively means there is never a second presentation to
-          refuse, which is the whole of the bug.
+          invisible) could block the next one from ever appearing.
         */}
         {addingToCategory ? (
-          <AddSubcategorySheet
+          <AddBillSheet
             category={addingToCategory}
             income={addingToView?.isIncomeOnly ?? false}
             onClose={() => setAddingToCategoryId(null)}
           />
+        ) : editingBudget ? (
+          <EditBudgetSheet row={editingBudget} onClose={() => setEditingBudget(null)} />
         ) : (
-        <PlanDetailSheet
-          visible={showingPlanDetail}
-          onClose={() => {
-            reopenPlanDetailRef.current = false;
-            setShowingPlanDetail(false);
-          }}
-          onDismiss={pushPendingLine}
-          onOpenLine={openLineFromPlanDetail}
-          insights={insights}
-          paidPct={paidPct}
-          totals={totals}
-          health={health}
-        />
+          <PlanDetailSheet
+            visible={showingPlanDetail}
+            onClose={() => {
+              reopenPlanDetailRef.current = false;
+              setShowingPlanDetail(false);
+            }}
+            onDismiss={pushPendingLine}
+            onOpenLine={openLineFromPlanDetail}
+            insights={insights}
+            paidPct={paidPct}
+            totals={totals}
+            health={health}
+          />
         )}
       </ScrollView>
     </View>
   );
 }
 
-/**
- * The plan's headline card — plan *insights*, not the income/planned totals the
- * dashboard already shows. Leads with how much of the plan is paid off, then
- * surfaces what stands out: the biggest category, anything over budget, and
- * what's still to pay. Each is a scannable row so you know where to look.
- */
-function PlanInsightsCard({
-  insights,
-  paidPct,
-  health,
-  onPress,
-}: {
-  insights: PlanInsights;
-  paidPct: number;
-  health: PlanHealth;
-  onPress: () => void;
-}) {
-  const { colors, radius, space } = useTheme();
-  const { biggest, overBudget, unpaid, overdue, nextDue } = insights;
-  const visual = HEALTH_VISUALS[health];
-
+/** The category's icon on a soft wash of its own colour. */
+function CategoryTile({ color, icon, size = 40 }: { color: string; icon: string; size?: number }) {
+  const { radius, mode } = useTheme();
   return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`Plan ${paidPct}% paid off, ${visual.label}. ${unpaid.count} bills still to pay. Tap for details.`}
-      style={({ pressed }) => ({
-        borderRadius: radius.xl,
-        overflow: 'hidden',
-        opacity: pressed ? 0.92 : 1,
-      })}
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: radius.md,
+        backgroundColor: washFor(color, mode),
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
     >
-      {/* Same health gradient as the dashboard hero, so the two headline cards
-          agree about the month rather than one always reading celebratory. */}
-      <LinearGradient
-        colors={visual.gradient}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={{ padding: space.lg, gap: space.md }}
-      >
-        {/* Paid-off progress headline. */}
-        <View style={{ gap: 6 }}>
-          <Row justify="space-between" align="center">
-            <Row gap={4}>
-              <Ionicons name={visual.icon as never} size={13} color="rgba(255,255,255,0.9)" />
-              <Text variant="caption" color="rgba(255,255,255,0.9)" style={{ fontWeight: '800' }}>
-                {visual.label}
-              </Text>
-            </Row>
-            <Row gap={4}>
-              <Label color="rgba(255,255,255,0.75)">PAID OFF</Label>
-              <Text variant="figureLarge" color="#FFFFFF">
-                {paidPct}%
-              </Text>
-              {/* Marks the whole card as openable — the rows below are a summary
-                  of a longer list, and nothing else here suggests that. */}
-              <Ionicons name="chevron-forward" size={13} color="rgba(255,255,255,0.75)" />
-            </Row>
-          </Row>
-          <View
-            style={{
-              height: 8,
-              borderRadius: radius.pill,
-              backgroundColor: 'rgba(255,255,255,0.25)',
-              overflow: 'hidden',
-            }}
-          >
-            <View
-              style={{
-                width: `${Math.max(0, Math.min(100, paidPct))}%`,
-                height: '100%',
-                borderRadius: radius.pill,
-                backgroundColor: '#FFFFFF',
-              }}
-            />
-          </View>
-        </View>
-
-        {/* Insight rows on a translucent gradient panel — washed lighter at the
-            top-left and fading out, matching the dashboard's stat tiles. Built
-            from white alpha rather than fixed hues so it sits correctly over
-            every health gradient without a variant per state. */}
-        <LinearGradient
-          colors={['rgba(255,255,255,0.22)', 'rgba(255,255,255,0.08)']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{
-            borderRadius: radius.lg,
-            paddingHorizontal: space.md,
-          }}
-        >
-          {/* Overdue leads when it exists — it is the only thing here that is
-              already costing the user something. */}
-          {overdue.count > 0 ? (
-            <InsightRow
-              icon="alert-circle"
-              label={overdue.count === 1 ? '1 overdue' : `${overdue.count} overdue`}
-              detail="Past its due date"
-              value={formatMoney(overdue.amountMinor, { compact: true })}
-              valueColor="#FFD9DE"
-              first
-            />
-          ) : null}
-
-          {biggest && biggest.totalMinor > 0 ? (
-            <InsightRow
-              icon={(biggest.icon as keyof typeof Ionicons.glyphMap) ?? 'albums-outline'}
-              label="Biggest category"
-              detail={biggest.name}
-              value={formatMoney(biggest.totalMinor, { compact: true })}
-              first={overdue.count === 0}
-            />
-          ) : null}
-
-          {overBudget.count > 0 ? (
-            <InsightRow
-              icon="trending-up"
-              label={overBudget.count === 1 ? 'Over budget' : `${overBudget.count} over budget`}
-              detail={overBudget.topName ? `${overBudget.topName} the most` : undefined}
-              value={`+${formatMoney(overBudget.overspendMinor, { compact: true })}`}
-              valueColor="#FFD9DE"
-            />
-          ) : null}
-
-          {/* What is coming next — the plan's most actionable line, and the one
-              thing the card could not answer before. */}
-          {nextDue?.dueDate ? (
-            <InsightRow
-              icon="calendar-outline"
-              label={`Next: ${nextDue.name}`}
-              detail={`${nextDue.categoryName} · ${formatDateLabel(nextDue.dueDate)}`}
-              value={formatMoney(nextDue.amountMinor, { compact: true })}
-            />
-          ) : null}
-
-          <InsightRow
-            icon={unpaid.count === 0 ? 'checkmark-circle' : 'time-outline'}
-            label={unpaid.count === 0 ? 'All paid' : `${unpaid.count} still to pay`}
-            detail={unpaid.count === 0 ? 'Nothing left this month' : undefined}
-            value={unpaid.count === 0 ? undefined : formatMoney(unpaid.amountMinor, { compact: true })}
-            last
-          />
-        </LinearGradient>
-      </LinearGradient>
-    </Pressable>
+      <Ionicons name={icon as never} size={Math.round(size / 2)} color={color} />
+    </View>
   );
 }
 
@@ -699,7 +609,7 @@ function PlanDetailSheet({
   onOpenLine: (id: string) => void;
   insights: PlanInsights;
   paidPct: number;
-  totals: BoardTotals;
+  totals: BoardTotalsView;
   health: PlanHealth;
 }) {
   const { colors, radius, space } = useTheme();
@@ -777,10 +687,10 @@ function PlanDetailSheet({
             </View>
             <Row justify="space-between">
               <Text variant="caption" color="rgba(255,255,255,0.8)">
-                {formatMoney(totals.paidMinor, { compact: true })} paid
+                {formatMoney(totals.paidOutMinor, { compact: true })} paid
               </Text>
               <Text variant="caption" color="rgba(255,255,255,0.8)">
-                {paidPct}% of {formatMoney(totals.plannedMinor, { compact: true })}
+                {paidPct}% of {formatMoney(totals.plannedOutMinor, { compact: true })}
               </Text>
             </Row>
           </View>
@@ -948,99 +858,14 @@ function DueGroup({
   );
 }
 
-/** One insight line inside the top card: icon + label/detail + trailing value. */
-function InsightRow({
-  icon,
-  label,
-  detail,
-  value,
-  valueColor,
-  first,
-  last,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-  detail?: string;
-  value?: string;
-  valueColor?: string;
-  first?: boolean;
-  last?: boolean;
-}) {
-  const { space } = useTheme();
-  return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: space.sm,
-        paddingVertical: 11,
-        borderTopWidth: first ? 0 : StyleSheet.hairlineWidth,
-        borderTopColor: 'rgba(255,255,255,0.18)',
-      }}
-    >
-      <LinearGradient
-        colors={['rgba(255,255,255,0.34)', 'rgba(255,255,255,0.12)']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={{
-          width: 30,
-          height: 30,
-          borderRadius: 15,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <Ionicons name={icon} size={16} color="#FFFFFF" />
-      </LinearGradient>
-      <View style={{ flex: 1 }}>
-        <Text variant="small" color="#FFFFFF" style={{ fontWeight: '700' }} numberOfLines={1}>
-          {label}
-        </Text>
-        {detail ? (
-          <Text variant="caption" color="rgba(255,255,255,0.75)" numberOfLines={1}>
-            {detail}
-          </Text>
-        ) : null}
-      </View>
-      {value ? (
-        <Text variant="figure" color={valueColor ?? '#FFFFFF'}>
-          {value}
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-function ProgressBar({ pct, color, height = 8 }: { pct: number; color: string; height?: number }) {
-  const { colors, radius } = useTheme();
-  return (
-    <View
-      style={{
-        height,
-        borderRadius: radius.pill,
-        backgroundColor: colors.surfaceSunken,
-        overflow: 'hidden',
-      }}
-    >
-      <View
-        style={{
-          width: `${Math.max(0, Math.min(100, pct))}%`,
-          height: '100%',
-          borderRadius: radius.pill,
-          backgroundColor: color,
-        }}
-      />
-    </View>
-  );
-}
-
 /**
- * A category as a card: tinted header (identity + transfer chip + amount),
- * a paid-progress bar, then its bills as a tap-to-pay checklist ending in an
- * "Add bill" row. The header's chevron collapses just the bills.
+ * A category as one card: its budget on the outside (spent of budget, left or
+ * over, a bar with today's marker) and its bills inside, ending in Add bill,
+ * Edit budget and the category's settings. Tap the header to unfold it.
  */
 function CategoryCard({
   view,
+  budget,
   collapsed,
   arrangingBills = false,
   onArrangeCategories,
@@ -1050,169 +875,173 @@ function CategoryCard({
   onOpenSettings,
   onOpenBill,
   onAddBill,
+  onEditBudget,
   onReorderBills,
 }: {
   view: CategoryView;
+  /** The category's budget figures; absent for the Income category. */
+  budget: BudgetRow | undefined;
   collapsed: boolean;
   /** True while this card's bills are in arrange mode. */
   arrangingBills?: boolean;
-  /** Hold the header to arrange categories. Absent while a filter/search is on. */
+  /** Hold the header to arrange categories. Absent while a filter is on. */
   onArrangeCategories?: () => void;
-  /** Hold a bill to arrange this card's bills. Absent while a filter/search is on. */
+  /** Hold a bill to arrange this card's bills. Absent while a filter is on. */
   onArrangeBills?: () => void;
   onDoneArranging: () => void;
   onToggleCollapsed: () => void;
   onOpenSettings: () => void;
   onOpenBill: (subcategoryId: string) => void;
   onAddBill: () => void;
+  onEditBudget: (row: BudgetRow) => void;
   onReorderBills: (orderedIds: string[]) => void;
 }) {
-  const { colors, radius, shadow, space, mode } = useTheme();
+  const { colors, radius, space, mode } = useTheme();
+  const overInk = useOverInk();
   const state = useAppStore();
   const { category, summary, subcategories } = view;
   /**
    * The Income card speaks money-IN: "received", a "+" total in green, more
-   * than planned is good news rather than an overrun. Every other card is an
-   * expense category and keeps the bill words.
+   * than planned is good news rather than an overrun. Every other card is a
+   * spending category and reads as a budget: spent of budget, left or over.
    */
   const income = view.isIncomeOnly;
+  const { running, elapsedPct } = monthClock(state.period);
 
-  const paidPct = income
-    ? summary.income.lineCount > 0
-      ? Math.round((summary.income.received / summary.income.lineCount) * 100)
-      : 0
-    : summary.subcategoryCount > 0
-      ? Math.round((summary.counts.paid / summary.subcategoryCount) * 100)
-      : 0;
+  const budgetMinor = budget?.budgetMinor ?? 0;
+  const spentMinor = budget?.spentMinor ?? 0;
+  const leftMinor = budgetMinor - spentMinor;
+  // Track-only: what was spent, for reference — no budget, never "over".
+  const tracked = !income && budget?.trackOnly === true;
+  const over = !tracked && leftMinor < 0;
+  const hasBudget = !tracked && budgetMinor > 0;
 
-
-  // A faint wash of the category colour ties the card to its identity without
-  // shouting; the header icon carries the full-strength colour.
-  const headerBg = mode === 'dark' ? colors.surfaceRaised : `${category.color}0D`;
+  const progress = income
+    ? `${summary.income.received}/${summary.income.lineCount} received`
+    : `${summary.counts.paid}/${summary.subcategoryCount} paid`;
 
   return (
-    // A full-strength border (not the default hairline) plus the category's
-    // own tint on the edge makes each group read as a distinct card rather
-    // than one continuous list.
     <Surface
       padded={false}
       style={{
-        /*
-         * ALWAYS clipped.
-         *
-         * This briefly switched to `visible` while dragging, on the theory that
-         * hidden would clip the lifted card's shadow. It does not — the shadow
-         * is drawn outside the view's bounds and `overflow` governs its
-         * CHILDREN — and dropping it let the header's tinted background and the
-         * bill rows square off the rounded corners, so the card visibly changed
-         * shape the moment it was picked up.
-         *
-         * The lift is carried by the shadow and the border below, which need no
-         * help from overflow.
-         */
+        // Always clipped: the header's pressed ground and the bill rows would
+        // otherwise square off the rounded corners.
         overflow: 'hidden',
-        borderWidth: 1.5,
-        borderColor: collapsed ? colors.hairlineStrong : `${category.color}55`,
+        borderColor: collapsed ? colors.hairline : `${category.color}55`,
       }}
     >
-      {/* Header. */}
-      <View style={{ backgroundColor: headerBg, padding: space.lg, gap: space.md }}>
-        <Row gap={space.md}>
-          <View
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: radius.md,
-              backgroundColor: category.color,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Ionicons name={category.icon as never} size={22} color="#FFFFFF" />
-          </View>
+      {/*
+        Header: the whole of it folds the card; holding it arranges the
+        categories. One budget figure on the right — LEFT, or OVER in the
+        overspent colour with the word — since "how much can I still spend
+        here" is what a budget row is for. Spent-of-budget sits under the name.
+      */}
+      <Pressable
+        onPress={onToggleCollapsed}
+        onLongPress={onArrangeCategories}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !collapsed }}
+        accessibilityLabel={
+          income
+            ? `${category.name}, ${formatMoney(summary.income.expectedMinor)} expected, ${progress}`
+            : `${category.name}, spent ${formatMoney(spentMinor)} of ${formatMoney(budgetMinor)}, ${
+                over ? `over by ${formatMoney(-leftMinor)}` : `${formatMoney(leftMinor)} left`
+              }, ${progress}`
+        }
+        accessibilityHint={onArrangeCategories ? 'Hold to arrange categories' : undefined}
+        style={({ pressed }) => ({
+          padding: space.md,
+          gap: space.sm,
+          backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+        })}
+      >
+        <Row gap={space.md} align="center">
+          <CategoryTile color={category.color} icon={category.icon} />
 
-          {/* Tap folds the card; hold arranges the categories. */}
-          <Pressable
-            onPress={onToggleCollapsed}
-            onLongPress={onArrangeCategories}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: !collapsed }}
-            accessibilityHint={onArrangeCategories ? 'Hold to arrange categories' : undefined}
-            style={{ flex: 1 }}
-          >
-            {/* The name gets the whole column and wraps rather than truncating. */}
+          <View style={{ flex: 1, gap: 2 }}>
             <Text variant="bodyStrong" numberOfLines={2}>
               {category.name}
             </Text>
-            <Text variant="caption" tone="muted">
+            <Text variant="caption" tone="secondary" numberOfLines={1} style={{ fontVariant: ['tabular-nums'] }}>
               {income
-                ? `${summary.income.received}/${summary.income.lineCount} received`
-                : `${summary.counts.paid}/${summary.subcategoryCount} paid`}
+                ? `${formatMoney(summary.income.receivedMinor, { compact: true })} of ${formatMoney(summary.income.expectedMinor, { compact: true })} · ${progress}`
+                : tracked
+                  ? 'Tracked · no budget'
+                  : hasBudget
+                  ? `${formatMoney(spentMinor, { compact: true })} of ${formatMoney(budgetMinor, { compact: true })} · ${progress}`
+                  : spentMinor > 0
+                    ? `${formatMoney(spentMinor, { compact: true })} spent · no budget`
+                    : subcategories.length === 0
+                      ? 'No bills yet'
+                      : progress}
             </Text>
-          </Pressable>
+          </View>
 
-          <View style={{ alignItems: 'flex-end', gap: 2, flexShrink: 0 }}>
-            {/*
-              PLAN on top, SPENT underneath.
-
-              The row carried one blended figure — each line's actual where it
-              had one, its plan where it did not — which answers "what does
-              this cost" and cannot answer "am I over". A category planned at
-              50,000 that has spent 62,000 showed 62,000, with nothing saying
-              which of the two it was.
-
-              The plan leads because it is the fixed thing the month is judged
-              against; the spend sits under it in the smaller caption style,
-              coloured only once it exceeds the plan, so a category behaving
-              itself stays visually quiet.
-            */}
-            {/* Income reads its own lines: expected on top, received under. */}
-            <Text variant="figureLarge" color={income ? colors.completed : undefined}>
-              {income ? '+' : ''}
-              {formatMoney(income ? summary.income.expectedMinor : summary.plannedTotalMinor, { compact: true })}
-            </Text>
+          <View style={{ alignItems: 'flex-end', gap: 1, flexShrink: 0 }}>
             {income ? (
-              summary.income.receivedMinor > 0 ? (
+              <>
+                <Text variant="figure" color={colors.completed} style={{ fontVariant: ['tabular-nums'] }}>
+                  +{formatMoney(summary.income.expectedMinor, { compact: true })}
+                </Text>
+                <Text variant="caption" tone="secondary">
+                  expected
+                </Text>
+              </>
+            ) : tracked ? (
+              <>
+                <Text variant="figure" style={{ fontVariant: ['tabular-nums'] }}>
+                  {formatMoney(spentMinor, { compact: true })}
+                </Text>
+                <Text variant="caption" tone="secondary">
+                  spent
+                </Text>
+              </>
+            ) : hasBudget ? (
+              <>
+                <Text variant="figure" color={over ? overInk : colors.ink} style={{ fontVariant: ['tabular-nums'] }}>
+                  {formatMoney(Math.abs(leftMinor), { compact: true })}
+                </Text>
                 <Text
                   variant="caption"
-                  color={
-                    summary.income.receivedMinor >= summary.income.expectedMinor
-                      ? colors.completed
-                      : colors.inkMuted
-                  }
+                  color={over ? overInk : colors.inkSecondary}
+                  style={{ fontWeight: over ? '700' : '500' }}
                 >
-                  {formatMoney(summary.income.receivedMinor, { compact: true })} received
+                  {over ? 'over' : 'left'}
                 </Text>
-              ) : null
-            ) : summary.actualTotalMinor > 0 ? (
-              <Text
-                variant="caption"
-                color={summary.actualTotalMinor > summary.plannedTotalMinor ? colors.danger : colors.inkMuted}
-              >
-                {formatMoney(summary.actualTotalMinor, { compact: true })} spent
+              </>
+            ) : (
+              <Text variant="caption" tone="muted">
+                Not set
               </Text>
-            ) : null}
-            <Pressable
-              onPress={onToggleCollapsed}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={collapsed ? 'Expand' : 'Collapse'}
-            >
-              <Ionicons
-                name={collapsed ? 'chevron-down' : 'chevron-up'}
-                size={18}
-                color={colors.inkMuted}
-              />
-            </Pressable>
+            )}
           </View>
+          <Ionicons name={collapsed ? 'chevron-down' : 'chevron-up'} size={16} color={colors.inkMuted} />
         </Row>
 
-        <ProgressBar pct={paidPct} color={category.color} height={6} />
-      </View>
+        {income ? (
+          <BudgetBar
+            spent={summary.income.receivedMinor}
+            budget={summary.income.expectedMinor}
+            marker={null}
+            overInk={colors.completed}
+            color={colors.completed}
+            height={6}
+          />
+        ) : !tracked && (hasBudget || spentMinor > 0) ? (
+          <BudgetBar
+            spent={spentMinor}
+            budget={budgetMinor}
+            marker={running ? elapsedPct : null}
+            overInk={overInk}
+            color={category.color}
+            height={6}
+          />
+        ) : null}
+      </Pressable>
 
       {/* Bills. */}
       {!collapsed ? (
-        <View>
+        <View style={{ borderTopWidth: 1, borderTopColor: colors.hairline }}>
           {/*
             Hold a bill to arrange this card's bills — they reorder only among
             their SIBLINGS (`sortOrder` on a subcategory is compared against the
@@ -1591,8 +1420,8 @@ function CategoryCard({
 
           {subcategories.length > 0 ? <Divider style={{ marginLeft: space.lg }} /> : null}
 
-          {/* Action bar: a prominent "Add bill" button next to a distinct
-              "edit category" icon, on a subtle footer so it reads as actions. */}
+          {/* Actions, on a sunken footer so they read as actions: add a bill,
+              change the budget, and the category's own page. */}
           <Row
             gap={space.sm}
             style={{
@@ -1616,15 +1445,40 @@ function CategoryCard({
               })}
             >
               <Ionicons name="add" size={18} color={category.color} />
-              <Text variant="small" color={category.color} style={{ fontWeight: '800' }}>
+              <Text variant="small" color={shadeHex(category.color, mode === 'dark' ? 0.25 : -0.2)} style={{ fontWeight: '800' }}>
                 {income ? 'Add income' : 'Add bill'}
               </Text>
             </Pressable>
 
+            {budget && budget.lines.length > 0 ? (
+              <Pressable
+                onPress={() => onEditBudget(budget)}
+                accessibilityRole="button"
+                accessibilityLabel={`Edit the ${category.name} budget`}
+                style={({ pressed }) => ({
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  paddingVertical: 11,
+                  borderRadius: radius.md,
+                  backgroundColor: pressed ? colors.surfaceSunken : colors.surface,
+                  borderWidth: 1,
+                  borderColor: colors.hairline,
+                })}
+              >
+                <Ionicons name="options-outline" size={17} color={colors.inkSecondary} />
+                <Text variant="small" tone="secondary" style={{ fontWeight: '700' }}>
+                  {budget.trackOnly === true ? 'Tracked only' : 'Edit budget'}
+                </Text>
+              </Pressable>
+            ) : null}
+
             <Pressable
               onPress={onOpenSettings}
               accessibilityRole="button"
-              accessibilityLabel={`Edit ${category.name}`}
+              accessibilityLabel={`${category.name} settings`}
               style={({ pressed }) => ({
                 width: 44,
                 paddingVertical: 11,
@@ -1636,11 +1490,7 @@ function CategoryCard({
                 borderColor: colors.hairline,
               })}
             >
-              {/* A plain pen, not a pencil-in-a-box: `create-outline` draws a
-                  square that echoed this button's own rounded rect, so the
-                  glyph fought its container. Matches the Loans tab's edit
-                  action, which made the same switch for the same reason. */}
-              <Ionicons name="pencil-outline" size={18} color={colors.inkSecondary} />
+              <Ionicons name="settings-outline" size={18} color={colors.inkSecondary} />
             </Pressable>
           </Row>
         </View>
@@ -1650,65 +1500,4 @@ function CategoryCard({
 }
 
 
-/**
- * Bottom-sheet for adding a bill to a known parent category.
- *
- * Organised the way you'd fill it: the amount is the hero at the top, then
- * what the bill is, which account pays it, and when. The parent category is
- * fixed in the header so it's never re-picked, and the Add button is pinned to
- * the bottom so it stays reachable above the keyboard on a long form.
- */
-function AddSubcategorySheet({
-  category,
-  income,
-  onClose,
-}: {
-  category: CategoryView['category'] | undefined;
-  /** The Income category: the new line is an income, asked in income words. */
-  income: boolean;
-  onClose: () => void;
-}) {
-  const { colors, radius, space } = useTheme();
-  const insets = useSafeAreaInsets();
-  const state = useAppStore();
-
-  // Re-seeded each time the sheet opens for a different category, so a draft
-  // abandoned in one never appears in the next.
-  const draft = useBillDraft({
-    categoryDueDay: category?.dueDay,
-    categoryCardId: category?.cardId,
-    resetKey: category?.id ?? null,
-    income,
-  });
-
-  function handleAdd() {
-    if (!category || !draft.canSave) return;
-    state.addSubcategory({ ...draft.toPatch(), categoryId: category.id });
-    onClose();
-  }
-
-  return (
-    <BottomSheet
-      visible={Boolean(category)}
-      onClose={onClose}
-      title={category?.name ?? ''}
-      eyebrow={income ? 'New income in' : 'New bill in'}
-      icon={(category?.icon ?? 'albums-outline') as keyof typeof Ionicons.glyphMap}
-      iconColor={category?.color ?? colors.accent}
-      scroll
-      footer={
-        <GradientButton
-          label={income ? 'Add income' : 'Add bill'}
-          icon="add"
-          onPress={handleAdd}
-          disabled={!draft.canSave}
-        />
-      }
-    >
-      {/* Shared with the grid picker's manage sheet, so a bill describes the
-          same things wherever it is created. */}
-      <BillFields draft={draft} cards={state.cards} category={category} nameAutoFocus income={income} />
-    </BottomSheet>
-  );
-}
 

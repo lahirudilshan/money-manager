@@ -1,4 +1,5 @@
 import { Stack, usePathname, useRouter } from 'expo-router';
+import { clearOtpVault } from '~/features/sms/services/otpVault';
 import { sweepStaleDevExport } from '~/db/devExport';
 import { startDevDbMirror } from '~/db/devMirror';
 import { hasAcceptedTerms } from '~/features/terms/components/termsStore';
@@ -24,11 +25,13 @@ import { syncAllMaintenanceReminders } from '~/features/fuel/services/maintenanc
 import { resyncCycleReminders } from '~/features/cycle/services/cycleReminders';
 import { refreshBankRates } from '~/features/rates/logic/bankRatesApi';
 import { refreshFxRates } from '~/features/rates/logic/fxApi';
-import { resolveUsdRate } from '~/features/rates/logic/bankRates';
+import { BANK_RATE_CURRENCIES, resolveUsdRate } from '~/features/rates/logic/bankRates';
+import { currenciesInUse } from '~/features/rates/logic/currenciesInUse';
 import { salaryRateCurrency } from '~/features/rates/logic/useSalaryRate';
 import { salaryBankRate } from '~/features/rates/logic/useSalaryRate';
 import { settingsRepo, SETTINGS_KEYS } from '../src/db/repositories';
 import { Text } from '~/shared/components/ui';
+import { UndoBar } from '~/shared/components/UndoBar';
 import {
   DRIVE_PROMPT_SNOOZE_MS,
   isSnoozed,
@@ -137,6 +140,8 @@ AppState.addEventListener('change', (state) => {
   if (state === 'active') {
     void runDriveHousekeeping();
   }
+  // One-time codes never outlive the user leaving the app — see otpVault.
+  if (state === 'background') clearOtpVault();
 });
 registerAttachmentGate({
   async shouldOfferDrive() {
@@ -538,6 +543,28 @@ function RootNavigator() {
 
         const primary = salaryRateCurrency(useAppStore.getState());
 
+        /*
+         * Every other currency the board deals in — an AED line, a EUR income,
+         * a GBP account leg — gets its own bank rates too, each on its own
+         * once-a-day guard, so each converts at what a bank really pays.
+         */
+        const others = currenciesInUse({ ...useAppStore.getState(), primary }).filter(
+          (code) => code !== primary && (BANK_RATE_CURRENCIES as readonly string[]).includes(code),
+        );
+        void Promise.all(
+          others.map((code) =>
+            refreshBankRates({
+              get: (key) => settingsRepo.get(key),
+              set: (key, value) => settingsRepo.set(key, value),
+              keyRates: SETTINGS_KEYS.bankRatesFor(code),
+              keyFetchedAt: SETTINGS_KEYS.bankRatesFetchedAtFor(code),
+              currency: code,
+            }),
+          ),
+        ).then((fetched) => {
+          if (fetched.some(Boolean)) useAppStore.getState().refreshSettings();
+        });
+
         void refreshBankRates({
           get: (key) => settingsRepo.get(key),
           set: (key, value) => settingsRepo.set(key, value),
@@ -798,7 +825,10 @@ function RootNavigator() {
           <Stack.Screen name="transaction/view/[id]" options={SHEET_ROUTE} />
           <Stack.Screen name="account/[id]" options={SHEET_ROUTE} />
           <Stack.Screen name="account/ledger/[id]" options={SHEET_ROUTE} />
+          <Stack.Screen name="month" options={SHEET_ROUTE} />
           <Stack.Screen name="search" options={{ animation: 'fade', animationDuration: 160 }} />
+          <Stack.Screen name="conversions" />
+          <Stack.Screen name="offers/index" />
           {/* Ask AI: a full-screen modal sliding up over wherever it was opened. */}
           <Stack.Screen
             name="ask"
@@ -954,6 +984,7 @@ export default function RootLayout() {
         <ThemeProvider>
           <ThemedStatusBar />
           <RootNavigator />
+          <UndoBar />
         </ThemeProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

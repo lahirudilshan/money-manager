@@ -51,7 +51,7 @@ export function AddOnGrid({
       renderCell={(app) => (
         <View style={{ alignItems: 'center', paddingTop: space.sm, gap: space.xs + 2, paddingHorizontal: space.xs }}>
           <Glyph icon={app.icon} color={app.color} size={ICON} />
-          <Text variant="caption" numberOfLines={2} style={{ textAlign: 'center', fontWeight: '600', lineHeight: 14, fontSize: 11 }}>
+          <Text variant="caption" tone="secondary" numberOfLines={2} style={{ textAlign: 'center', fontWeight: '600', lineHeight: 14, fontSize: 11 }}>
             {app.name}
           </Text>
         </View>

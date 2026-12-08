@@ -19,6 +19,8 @@ export const NATURAL_KEYS: Readonly<Record<string, readonly string[]>> = {
   sms_inbox: ['fingerprint'],
   // Two phones can learn the same bank format; one row survives the merge.
   sms_templates: ['skeleton'],
+  // One name per bill account, whichever phone named it last.
+  bill_accounts: ['account_key'],
 };
 
 function beats(table: string, a: Row, b: Row): boolean {

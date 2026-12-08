@@ -336,6 +336,24 @@ export function accountShortName(card: {
 }
 
 /**
+ * Bank short name + the FULL account number ("HNB · 0123 4567 8901"), for the
+ * "Paid from" rows where the user checks a line against their banking app.
+ * Falls back to ••last4 when only the tail is known, and to the short name
+ * alone when neither is.
+ */
+export function accountBankAndNumber(card: {
+  bankId?: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  last4?: string | null;
+}): string {
+  const short = resolveBrand({ bankId: card.bankId, bankName: card.bankName }).shortName;
+  const bank = short && short !== resolveBrand({}).shortName ? short : card.bankName?.trim() || short;
+  const number = card.accountNumber?.trim() || (card.last4 ? `••${card.last4}` : '');
+  return number ? `${bank} · ${number}` : bank;
+}
+
+/**
  * The bank a message is from, by its name in the text ("HNB", "Sampath") —
  * so adding an account from Smart Detect starts with the bank picked. Null
  * when no bank's name or short name appears.

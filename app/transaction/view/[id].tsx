@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React from 'react';
-import { View } from 'react-native';
+import React, { useState } from 'react';
+import { Alert, Image, Pressable, View } from 'react-native';
+import { EditTransactionSheet } from '~/features/transactions/components/EditTransactionSheet';
+import { useAppStore } from '~/store/useAppStore';
 import { BottomSheet, Button, DetailRow, Divider, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { CopyPillButton } from '~/shared/components/CopyButton';
 import { useModalClose } from '~/shared/hooks/useModalClose';
@@ -14,6 +16,10 @@ import { useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
+ * One payment, in full — and everything you can do with it: Edit (amount,
+ * date, category, account, split), Add again, Delete, or see every payment
+ * like it in Activity.
+ *
  * One payment, in full: how much and which way, what it was filed under,
  * which account it moved through, when — and the bank's own SMS it came from,
  * word for word, when there was one. Opened from any statement row.
@@ -35,6 +41,7 @@ export default function TransactionDetailScreen() {
     return cardId ? s.cards.find((c) => c.id === cardId) : undefined;
   });
   const homeCurrency = useAppSelector((s) => s.currency);
+  const [editing, setEditing] = useState(false);
 
   if (!txn) {
     return (
@@ -70,12 +77,50 @@ export default function TransactionDetailScreen() {
       asRoute
       scroll
       onClose={closeModal}
-      eyebrow={incoming ? 'Money in' : 'Money out'}
+      eyebrow={income ? (incoming ? 'Income' : 'Income taken back') : incoming ? 'Refund' : line?.paysCardId ? 'Card payment' : 'Expense'}
       title={txn.name}
       wrapTitle
       icon={(line?.icon as never) ?? 'receipt-outline'}
       iconColor={lineColor}
     >
+      {/* What you can do with it — first, so it never hides below the SMS. */}
+      <Row gap={space.sm}>
+        <Action icon="create-outline" label="Edit" onPress={() => setEditing(true)} />
+        <Action
+          icon="copy-outline"
+          label="Add again"
+          onPress={() =>
+            router.push({
+              pathname: '/transaction/new',
+              params: {
+                amount: String(Math.abs(txn.amountMinor)),
+                subcategoryId: txn.subcategoryId,
+                direction: incoming ? 'in' : 'out',
+                ...(txn.cardId ? { cardId: txn.cardId } : {}),
+              },
+            })
+          }
+        />
+        <Action
+          icon="trash-outline"
+          label="Delete"
+          danger
+          onPress={() =>
+            Alert.alert(`Delete “${txn.name}”?`, 'It comes off its bill and its account. You can undo right after.', [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Delete',
+                style: 'destructive',
+                onPress: () => {
+                  useAppStore.getState().deleteTransaction(txn.id);
+                  closeModal();
+                },
+              },
+            ])
+          }
+        />
+      </Row>
+
       {/* How much, which way, when. */}
       <Surface style={{ alignItems: 'center', gap: space.xs, paddingVertical: space.xl }}>
         <Text
@@ -140,6 +185,13 @@ export default function TransactionDetailScreen() {
         </Surface>
       </View>
 
+      {txn.imageUri ? (
+        <View style={{ gap: space.sm }}>
+          <Label>RECEIPT</Label>
+          <Image source={{ uri: txn.imageUri }} style={{ width: '100%', height: 220, borderRadius: 12 }} resizeMode="cover" />
+        </View>
+      ) : null}
+
       {/* The bank's own words — the source of this entry. */}
       {sms ? (
         <View style={{ gap: space.sm }}>
@@ -163,13 +215,83 @@ export default function TransactionDetailScreen() {
       )}
 
       {line ? (
-        <Button
-          label={`Open ${line.name}`}
-          icon="open-outline"
-          variant="secondary"
-          onPress={() => router.push(`/subcategory/${line.id}`)}
+        <View style={{ gap: space.sm }}>
+          <Button
+            label={`Every payment on ${line.name}`}
+            icon="list-outline"
+            variant="secondary"
+            onPress={() => {
+              closeModal();
+              router.navigate({ pathname: '/transactions', params: { lines: line.id, range: 'last3Months' } });
+            }}
+          />
+          <Button label={`Open ${line.name}`} icon="open-outline" variant="ghost" onPress={() => router.push(`/subcategory/${line.id}`)} />
+        </View>
+      ) : null}
+
+      {editing ? (
+        <EditTransactionSheet
+          txn={txn}
+          onClose={() => setEditing(false)}
+          onSave={({ splits, fuel, ...patch }) => {
+            const store = useAppStore.getState();
+            store.updateTransaction(txn.id, patch);
+            if (splits) store.setTransactionSplits(txn.id, splits);
+            if (fuel) store.setTransactionFuel(txn.id, fuel);
+            setEditing(false);
+          }}
+          onDelete={() => {
+            setEditing(false);
+            Alert.alert(`Delete “${txn.name}”?`, 'It comes off its bill and its account. You can undo right after.', [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Delete',
+                style: 'destructive',
+                onPress: () => {
+                  useAppStore.getState().deleteTransaction(txn.id);
+                  closeModal();
+                },
+              },
+            ]);
+          }}
         />
       ) : null}
     </BottomSheet>
+  );
+}
+
+function Action({
+  icon,
+  label,
+  onPress,
+  danger = false,
+}: {
+  icon: 'create-outline' | 'copy-outline' | 'trash-outline';
+  label: string;
+  onPress: () => void;
+  danger?: boolean;
+}) {
+  const { colors, radius, space } = useTheme();
+  const ink = danger ? colors.danger : colors.accentInk;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => ({
+        flex: 1,
+        alignItems: 'center',
+        gap: 4,
+        paddingVertical: space.md,
+        borderRadius: radius.md,
+        backgroundColor: danger ? colors.dangerSoft : colors.accentSoft,
+        opacity: pressed ? 0.7 : 1,
+      })}
+    >
+      <Ionicons name={icon} size={20} color={ink} />
+      <Text variant="small" color={ink} style={{ fontWeight: '700' }}>
+        {label}
+      </Text>
+    </Pressable>
   );
 }

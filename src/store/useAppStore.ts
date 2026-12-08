@@ -1,13 +1,28 @@
 import { create } from 'zustand';
-import { autoConfirmSure, autoPairHandEntries, settleClearMonths, autoReceiveIncome, createSmsSlice, recordBalanceCheckpoints } from '~/store/smsSlice';
+import type { UserAnswer } from '~/features/sms/logic/userTeach';
+import { settleClearMonths, createSmsSlice, recordBalanceCheckpoints, type LearningSms } from '~/store/smsSlice';
 import { fileForMonth } from '~/store/paymentFiling';
 import { attributeSmsPayments, repairSmsPaymentTimes, sameEventDuplicatePayments } from '~/features/accounts/logic/attributeSmsPayments';
 import { alertMoment, checkpointFromSms } from '~/features/accounts/logic/balanceCheckpoints';
+import { moneyInAccount } from '~/features/sms/logic/moneyIn';
+import { defaultWallet, isWallet, newCashWallet } from '~/features/accounts/logic/wallets';
+import { atmSourceAccount } from '~/features/sms/logic/atmSource';
 import { sequenceCheckpoints } from '~/features/accounts/logic/balanceChain';
 import { createActionsSelector, type ActionsOf } from '~/store/selectActions';
 import { buildSchedule, paymentsElapsed, remainingBalance } from '~/features/loans/logic/amortization';
-import { setDisplayCurrency, sumMinor, type Minor } from '~/shared/lib/money';
-import type { AccountMove, AccountTransfer, BalanceCheckpoint } from '~/db/schema';
+import { formatMoney, setDisplayCurrency, sumMinor, type Minor } from '~/shared/lib/money';
+import type { AccountMove, AccountTransfer, BalanceCheckpoint, BillAccount, BillNotice, Offer } from '~/db/schema';
+
+/** At most this many "offer for you" notifications a day. */
+const OFFER_NOTIFY_PER_DAY = 2;
+
+/** YYYY-MM-DD in local time. */
+function isoDay(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+import { billAccountKey } from '~/features/bills/logic/billAccounts';
+import { endsLabel, readOffer } from '~/features/offers/logic/offerParser';
+import { isForYou, isLive, offerReminders } from '~/features/offers/logic/offers';
 import { faceValue, plannedForAccount, toLedgerLines } from '~/features/accounts/logic/accountLedger';
 import { fromHomeMinor } from '~/features/accounts/logic/accountCurrency';
 import type { PlanId } from '~/features/budget/logic/plans';
@@ -25,7 +40,12 @@ import {
   nextSiblingSortOrder,
 } from '~/features/budget/logic/sortOrder';
 import { isFullyRepaid } from '~/features/buddyloans/logic/buddyLoans';
-import { FOREIGN_SKIP_REASON, isForeignAccountMessage } from '~/features/sms/logic/accountMasks';
+import {
+  accountFragmentOf,
+  FOREIGN_SKIP_REASON,
+  isForeignAccountMessage,
+  matchAccountLeg,
+} from '~/features/sms/logic/accountMasks';
 import { allocateRepayment, repayableLoans } from '~/features/buddyloans/logic/fromDraft';
 import { buddyLoanRepo, buddyRepaymentRepo } from '~/db/repositories/buddyLoans';
 import { refillRepo, startUnstartedItems, trackedItemRepo } from '~/db/repositories/trackers';
@@ -84,6 +104,19 @@ import { deletePersistedImage } from '~/shared/lib/imageStorage';
 function toRepaymentLike(row: BuddyRepayment) {
   return { id: row.id, amountMinor: row.amountMinor, paidOn: row.paidOn };
 }
+
+function matchedAccountMovement(
+  cards: readonly Card[],
+  parsed: ParsedSms,
+  accountAmountMinor: number,
+) {
+  const match = matchAccountLeg(cards, accountFragmentOf(parsed));
+  return {
+    cardId: match?.account.id ?? null,
+    cardLeg: match?.leg === 'foreign' ? ('foreign' as const) : null,
+    accountAmountMinor: match ? Math.abs(accountAmountMinor) : null,
+  };
+}
 import {
   calculateRatios,
   daysUntil,
@@ -108,8 +141,9 @@ import {
   type Ratios,
   type SubcategoryStatus,
 } from '~/features/budget/logic/planning';
-import { resolveBrand } from '~/shared/data/banks';
-import { isForeignLine, staleForeignEstimates } from '~/features/budget/logic/foreignPlan';
+import { accountLabel, resolveBrand } from '~/shared/data/banks';
+import { foreignLineRate, isForeignLine, staleForeignEstimates } from '~/features/budget/logic/foreignPlan';
+import { valueForeignIncome, type ForeignIncomeValue } from '~/features/budget/logic/foreignIncomeValue';
 import { suggestCategoryIcon } from '~/shared/data/categoryIcons';
 import { groupColors } from '~/shared/theme';
 import {
@@ -136,6 +170,7 @@ import {
   type MerchantRule,
 } from '~/features/sms/logic/merchantRules';
 import { observationsFrom, planCatalogMerge } from '~/features/sms/logic/catalogSync';
+import { shareableSender } from '~/features/sms/logic/smsSender';
 import {
   findGroupForProposal,
   findLineForHint,
@@ -147,7 +182,9 @@ import type { CategoryHint } from '~/features/sms/logic/smsCategoryHints';
 import { logSmsIntake } from '~/features/sms/logic/smsIntakeLog';
 import { isCatalogConfigured, pullRules, pushObservations } from '~/shared/lib/catalogApi';
 import { getDeviceId } from '~/shared/lib/deviceId';
-import { reloadTemplates, seedAndReloadTemplates, syncTemplates, teachSmartDetect } from '~/features/sms/services/smartLearn';
+import { syncBudgetStyles } from '~/features/budget/services/budgetStyles';
+import { categoryKinds } from '~/features/budget/logic/trackOnly';
+import { recoverSkippedBills, recoverUnreadable, reloadTemplates, seedAndReloadTemplates, syncTemplates, teachSmartDetect } from '~/features/sms/services/smartLearn';
 import { onForeground, onNetworkRestored } from '~/shared/lib/network';
 import {
   cancelInternalTransfers,
@@ -165,7 +202,8 @@ import {
   migrateLegacyInbox,
   watchInbox,
 } from '~/features/sms/logic/smsInboxFile';
-import { clearTables, DEBT_CATEGORY_ID, initialiseDatabase } from '../db/client';
+import { clearTables, DEBT_CATEGORY_ID, expoDb, initialiseDatabase } from '../db/client';
+import { journal, journalChanged, offerUndo, rollBack, type Journal } from '~/shared/lib/undo';
 import {
   tablesToClear,
   type ResetAreaKey,
@@ -183,6 +221,9 @@ import {
   incomeRepo,
   loanRepo,
   merchantRuleRepo,
+  billAccountRepo,
+  offerRepo,
+  billNoticeRepo,
   meterReadingRepo,
   settingsRepo,
   smsInboxRepo,
@@ -206,6 +247,8 @@ import {
   cancelAllReminders,
   syncCycleReminders,
   notifyDraftsImported,
+  notifyNewOffer,
+  syncOfferReminders,
 } from '~/shared/lib/notifications';
 import {
   isOngoing,
@@ -238,7 +281,8 @@ import {
 import { defaultCurrencyForRegion } from '~/features/rates/logic/currencies';
 import { deviceRegion } from '~/features/rates/logic/deviceRegion';
 import { salaryRateCurrency } from '~/features/rates/logic/useSalaryRate';
-import type { BankRate } from '~/features/rates/logic/bankRates';
+import { BANK_RATE_CURRENCIES, type BankRate, type BankRatesByCurrency } from '~/features/rates/logic/bankRates';
+import { standardRateFor } from '~/features/rates/logic/standardRate';
 import { billAccumulatesPerHouse } from '~/features/budget/logic/houses';
 import type {
   Card,
@@ -285,8 +329,17 @@ export interface AppState {
   /** Per-category bulk-transfer status for the current period. */
   categoryStates: Map<string, CategoryState>;
   fundingTotals: Map<string, Minor>;
-  /** SUM of child transactions per ongoing subcategory, for the period. */
+  /**
+   * SUM of child transactions per subcategory, for the period. A foreign
+   * income line's sum is its VALUE (see `foreignIncome`), not what its
+   * arrivals were booked at.
+   */
   transactionTotals: Map<string, Minor>;
+  /**
+   * Foreign-currency income lines that received money this month, valued as
+   * converted-at-the-rate-got + held-at-today's-rate (`valueForeignIncome`).
+   */
+  foreignIncome: Map<string, ForeignIncomeValue>;
   /**
    * This month's spend per HOUSE, from anywhere on the board.
    *
@@ -340,6 +393,12 @@ export interface AppState {
    * the next cold start. Putting them here makes that arrival a re-render.
    */
   bankRates: BankRate[];
+  /**
+   * Every cached currency's bank rows — "USD", "AED", "EUR"… A board paid in
+   * more than one currency converts each line at ITS currency's bank rate;
+   * `bankRates` above is only the salary currency's slice.
+   */
+  bankRatesByCurrency: BankRatesByCurrency;
   /** 'system' follows the OS; 'light'/'dark' force a mode. */
   themeMode: 'system' | 'light' | 'dark';
   /**
@@ -387,6 +446,46 @@ export interface AppState {
    * resolves a draft (see `confirmDraft`).
    */
   merchantRules: MerchantRule[];
+
+  /**
+   * Bill accounts the user has named — nickname and house per electricity /
+   * water / phone account. See features/bills/logic/billAccounts.
+   */
+  billAccounts: BillAccount[];
+
+  /** Shop and card offers read from promotion SMS — see features/offers. */
+  offers: Offer[];
+  refreshOffers: () => void;
+  /**
+   * Read a message the transaction classifier rejected as an offer. Stores it,
+   * notifies when it is new and for this user, and re-plans the reminders.
+   * Returns whether it was an offer.
+   */
+  captureOffer: (raw: string, receivedAt?: Date) => boolean;
+  /** "Remind me" before it ends. */
+  saveOffer: (id: string, saved: boolean) => void;
+  dismissOffer: (id: string) => void;
+  /**
+   * Name a bill account and say which house it is for. Re-matches the queue so
+   * waiting drafts pick the house up.
+   */
+  saveBillAccount: (input: {
+    accountNumber: string;
+    biller: string | null;
+    nickname: string | null;
+    houseId: string | null;
+  }) => void;
+
+  /**
+   * Bills the biller says are owed — payment reminders and statements. Read
+   * through `selectOpenBillNotices`; see features/bills/logic/billNotices.
+   */
+  billNotices: BillNotice[];
+  refreshBillNotices: () => void;
+  /** Hide a notice — paid some other way, or not the user's bill. */
+  dismissBillNotice: (id: string) => void;
+  /** Say which bill line a notice is for; every later notice from that account follows. */
+  setBillNoticeLine: (id: string, subcategoryId: string | null) => void;
 
   /**
    * Whether this device exchanges anonymous merchant→category data with the
@@ -515,7 +614,8 @@ export interface AppState {
    */
   addRefill: (
     input: Omit<NewRefill, 'id' | 'transactionId'>,
-    logAs?: { subcategoryId: string; name: string } | null,
+    /** `cardId`: the account it was PAID FROM (a cash wallet, a card) when not the line's own. */
+    logAs?: { subcategoryId: string; name: string; cardId?: string | null } | null,
   ) => RefillRow;
   updateRefill: (id: string, patch: Partial<NewRefill>) => void;
   deleteRefill: (id: string) => void;
@@ -546,6 +646,8 @@ export interface AppState {
    * ("Salary, USD 2,500") from today's rate. See features/budget/logic/foreignPlan.
    */
   reestimateForeignLines: () => void;
+  /** Re-value this month's foreign income (converted at the rate got, the rest at today's). */
+  revalueForeignIncome: () => void;
   /** Reload the settings-backed slice, and republish the display currency. */
   refreshSettings: () => void;
   /** Reload the mini-app tables (vehicles, health people). */
@@ -634,6 +736,20 @@ export interface AppState {
   }) => void;
   /** Undo a hand-recorded move. */
   removeMove: (id: string) => void;
+  /** Create a Cash wallet account (money in hand). See `features/accounts/logic/wallets`. */
+  addCashWallet: (nickname?: string) => Card;
+  /**
+   * An ATM withdrawal from Smart Detect, filed as what it is: a MOVE from the
+   * bank into a cash wallet (made on the spot if there is none), not spending.
+   * The cash is spent later, each purchase "paid from" the wallet.
+   */
+  moveDraftToWallet: (draftId: string, walletId?: string | null) => void;
+  /**
+   * A transfer that arrived in one of your accounts, with no line to file it
+   * on: record it as money in to that account (from outside Dayly). False when
+   * the message names no account of yours. See `moneyInAccount`.
+   */
+  logDraftAsMoneyIn: (draftId: string) => boolean;
   /**
    * Record money moved INTO an account for the viewed month, as the user
    * states it: how much (in the receiving account's currency), when, and from
@@ -698,6 +814,12 @@ export interface AppState {
    */
   addCategory: (input: Omit<NewCategory, 'id' | 'color'> & { color?: string }) => Category;
   updateCategory: (id: string, patch: Partial<NewCategory>) => void;
+  /**
+   * Track a category without a budget (true), or keep budgeting it (false).
+   * Either answer is kept so Dayly never asks again, and — when sharing is on —
+   * offered to other users as a vote on that KIND of spending (never its name).
+   */
+  setCategoryTrackOnly: (id: string, trackOnly: boolean) => void;
   /**
    * Move every category and expense line funded by one account onto another.
    *
@@ -823,7 +945,8 @@ export interface AppState {
    * outcome to the user, and a duplicate is a success (the draft exists) while
    * null is a failure (nothing was understood).
    */
-  ingestSmsText: (text: string) => string | 'duplicate' | null;
+  /** `sender`: who sent it, from the Shortcuts action — see smsSender.ts. */
+  ingestSmsText: (text: string, sender?: string | null) => string | 'duplicate' | null;
   /**
    * Import everything the Shortcuts automation has appended to the inbox file,
    * then clear it. Safe to call when the feature is off or the file is missing.
@@ -856,6 +979,29 @@ export interface AppState {
    * imports nothing does no writes.
    */
   syncSmsNow: () => void;
+  /**
+   * Reload the board only if the database was written since it last loaded.
+   * Returns whether it reloaded. Cheap: one SQLite counter read.
+   */
+  refreshBoardIfChanged: () => boolean;
+  /**
+   * Bank messages that arrived but are not readable YET — a format Smart
+   * Detect has not learned. Shown on the dashboard as "reading…" so a message
+   * that is being learned is never simply absent. Each leaves the list on the
+   * drain after its format is learned, when it becomes a normal draft.
+   */
+  smsLearning: LearningSms[];
+  /** "Not a transaction" — stop retrying and showing this unreadable message. */
+  dismissLearningSms: (fingerprint: string) => void;
+  /** Ask the AI about this message's format again, right now. */
+  retryLearningSms: (fingerprint: string) => void;
+  /**
+   * The user says what an unreadable message is. Smart Detect learns the
+   * format from the answer (offline) and the message takes effect: a bill
+   * reminder becomes a notice, money moved becomes a draft — or, when the
+   * format cannot be learned, 'manual' says to open the add screen instead.
+   */
+  teachLearningSms: (fingerprint: string, answer: UserAnswer) => 'learned' | 'recorded' | 'manual' | 'gone';
   /** Messages waiting in the inbox file, without consuming them. */
   smsInboxWaiting: number;
   /** Re-read the waiting count from disk. */
@@ -923,7 +1069,7 @@ export interface AppState {
   /** Discard a queued draft without logging it. */
   dismissDraft: (draftId: string) => void;
   /** The message was money moving between the user's own accounts, recorded as a move — not income or spend. */
-  resolveDraftAsMove: (draftId: string) => void;
+  resolveDraftAsMove: (draftId: string, reason?: string) => void;
   /**
    * "This account is my <bill>": teach every account named by these messages
    * to land on that line — a card's payment receipts on the card's bill, the
@@ -1168,7 +1314,9 @@ function learnBalancesFromHistory(get: () => AppState): void {
     const sms = parseSms(row.raw);
     if (!sms) continue;
     const cp = checkpointFromSms(sms, cards, currency);
-    if (cp?.amountMinor != null) balanceCheckpointRepo.fillAmount(fingerprintMessage(row.raw), cp.amountMinor);
+    if (!cp) continue;
+    balanceCheckpointRepo.rehome(fingerprintMessage(row.raw), cp.cardId, cp.leg);
+    if (cp.amountMinor != null) balanceCheckpointRepo.fillAmount(fingerprintMessage(row.raw), cp.amountMinor);
   }
 }
 
@@ -1248,6 +1396,26 @@ function removeSameEventDuplicatesAtLaunch(): void {
  * Every board has an Income category, at the top, in green/blue — everyone has
  * at least one income. Created empty when missing; see `planIncomeCategory`.
  */
+/**
+ * Every user has a Cash wallet — it is not optional.
+ *
+ * ATM cash moves INTO it and cash purchases are paid FROM it, so a missing
+ * wallet would leave a withdrawal with nowhere to go but "spending". Run on
+ * every board read (it is one array check when the wallet is there), which
+ * also covers a fresh install, a restore and a sync that brought none.
+ *
+ * The id is fixed so two devices that each made one converge on a single row
+ * when synced, and a once-archived default comes back instead of a duplicate.
+ */
+const DEFAULT_WALLET_ID = 'cash-wallet';
+function ensureCashWallet(live: Card[]): Card[] {
+  if (defaultWallet(live)) return live;
+  const existing = cardRepo.byId(DEFAULT_WALLET_ID);
+  if (existing) cardRepo.update(DEFAULT_WALLET_ID, { archivedAt: null });
+  else cardRepo.create({ ...newCashWallet(live.length), id: DEFAULT_WALLET_ID, color: nextColor(live.length) });
+  return cardRepo.all();
+}
+
 function ensureIncomeCategory(): void {
   const categories = categoryRepo.all();
   const plan = planIncomeCategory(categories, subcategoryRepo.all());
@@ -1533,6 +1701,59 @@ function pinLinesToTheirAccount(
   }
 }
 
+/**
+ * Run a store action so it can be undone EXACTLY.
+ *
+ * Every table is journalled around the action (see `journal`): whatever it
+ * wrote — the payment, its split parts, a learned merchant rule, a log row,
+ * the Smart Detect message's status — is recorded with its before-image.
+ * Undo rolls all of it back in one database transaction, refuses if any of
+ * those rows changed since (so it never overwrites a later edit), and then
+ * reloads every slice of app state, so screen and database agree.
+ */
+function undoable(
+  action: () => void,
+  describe: () => { message: string; detail?: string; finalize?: () => void } | null,
+): void {
+  const changes = journal(expoDb, 'all', action);
+  if (!journalChanged(changes)) return;
+  const offer = describe();
+  if (!offer) return;
+  offerUndo(offer.message, () => undoJournal(changes), offer.detail, offer.finalize);
+}
+
+function undoJournal(changes: Journal): boolean {
+  let done = false;
+  try {
+    done = rollBack(expoDb, changes);
+  } catch (error) {
+    console.warn('[undo] rollback failed', error);
+    done = false;
+  }
+  if (done) {
+    const st = useAppStore.getState();
+    st.refresh();
+    st.loadSmsDrafts();
+  }
+  return done;
+}
+
+/**
+ * Rows this connection has written since it opened — SQLite's `total_changes()`.
+ * Every write the app makes goes through this one connection, so an unchanged
+ * count means the board on screen is still exactly what the database holds.
+ */
+function databaseWrites(): number {
+  try {
+    return (expoDb.getFirstSync('SELECT total_changes() AS n') as { n: number } | null)?.n ?? -1;
+  } catch {
+    return -1;
+  }
+}
+
+/** The write count and month the board was last loaded at; see `refreshBoardIfChanged`. */
+let boardLoadedAt: { writes: number; period: string } = { writes: -2, period: '' };
+
 export const useAppStore = create<AppState>((set, get, api) => ({
   ready: false,
   needsOnboarding: false,
@@ -1546,6 +1767,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   accountTransferStates: new Map(),
   fundingTotals: new Map(),
   transactionTotals: new Map(),
+  foreignIncome: new Map(),
   houseTotals: new Map(),
   history: {
     states: [],
@@ -1563,6 +1785,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   usdRate: 300,
   rates: {},
   bankRates: [],
+  bankRatesByCurrency: {},
   themeMode: 'system',
   appLockEnabled: false,
   appLockScope: 'all',
@@ -1575,6 +1798,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   ignoredAccountTails: [],
   bankMatchOff: [],
   merchantRules: [],
+  billAccounts: [],
+  offers: [],
+  billNotices: [],
   catalogSyncEnabled: true,
   catalogSyncedAt: null,
   catalogSyncing: false,
@@ -1689,10 +1915,6 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     // is re-parsed, or a learned format reads as unreadable until next launch.
     seedAndReloadTemplates();
     get().loadSmsDrafts();
-    // A salary credit already waiting is ticked now, not on the next import.
-    if (autoPairHandEntries(get) > 0) get().refreshBoard();
-    if (autoReceiveIncome(get) > 0) get().refreshBoard();
-    if (autoConfirmSure(get) > 0) get().refreshBoard();
     settleClearMonths(get);
 
     /*
@@ -1709,6 +1931,21 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * must not sit behind a download. Data lands whenever it lands.
      */
     void get().syncCatalog();
+
+    /*
+     * Re-read messages an OLDER build could not read. A parser update (the
+     * bill-reminder reader, for one) otherwise helps only messages that arrive
+     * after it — the reminder already sitting in "Couldn't read" stayed there.
+     * Offline and cheap: it parses only the few unreadable rows on record.
+     */
+    // One-time codes kept by older builds: delete their text for good.
+    smsLogRepo.purgeOneTimeCodes();
+
+    try {
+      if (recoverUnreadable(() => get()) + recoverSkippedBills(() => get()) > 0) get().pruneSmsQueue();
+    } catch {
+      // Never worth failing a launch over.
+    }
 
     // Let AI teach Smart Detect from whatever it could not handle offline.
     // Background and self-limiting — see features/sms/services/smartLearn.ts.
@@ -1736,10 +1973,18 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     });
   },
 
+  refreshBoardIfChanged() {
+    const changes = databaseWrites();
+    // -1 = the counter could not be read: reload rather than risk a stale board.
+    if (changes >= 0 && changes === boardLoadedAt.writes && get().period === boardLoadedAt.period) return false;
+    get().refreshBoard();
+    return true;
+  },
+
   refreshBoard() {
     const { period } = get();
     set({
-      cards: cardRepo.all(),
+      cards: ensureCashWallet(cardRepo.all()),
       houses: houseRepo.all(),
       categories: categoryRepo.all(),
       subcategories: subcategoryRepo.all(),
@@ -1748,6 +1993,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       accountTransferStates: accountTransferRepo.byPeriod(period),
       fundingTotals: fundingRepo.totalsByPeriod(period),
       transactionTotals: transactionRepo.totalsByPeriod(period),
+      foreignIncome: new Map(),
       houseTotals: transactionRepo.houseTotalsByPeriod(period),
       history: {
         states: stateRepo.all(),
@@ -1764,13 +2010,14 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       loans: loanRepo.all(),
     });
     get().reestimateForeignLines();
+    boardLoadedAt = { writes: databaseWrites(), period };
   },
 
   reestimateForeignLines() {
     const state = get();
     const context = {
       homeCurrency: state.currency || 'LKR',
-      bankRates: state.bankRates,
+      bankRatesByCurrency: state.bankRatesByCurrency,
       rates: state.rates,
       savedUsdRate: state.usdRate,
     };
@@ -1804,7 +2051,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       if (!declared) continue;
       subcategoryRepo.update(line.id, {
         foreignAmountMinor: Math.round(declared.foreignAmount! * 100),
-        foreignCurrency,
+        foreignCurrency: (declared.foreignCurrency || foreignCurrency).toUpperCase(),
       });
       changed = true;
     }
@@ -1815,7 +2062,67 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       changed = true;
     }
     // Re-entrant by design: the second pass finds nothing stale and stops.
-    if (changed) get().refreshBoard();
+    if (changed) {
+      get().refreshBoard();
+      return;
+    }
+    get().revalueForeignIncome();
+  },
+
+  revalueForeignIncome() {
+    const state = get();
+    const home = (state.currency || 'LKR').toUpperCase();
+    const context = {
+      homeCurrency: home,
+      bankRatesByCurrency: state.bankRatesByCurrency,
+      rates: state.rates,
+      savedUsdRate: state.usdRate,
+    };
+    const cardOf = (id: string | null) => (id ? state.cards.find((c) => c.id === id) : undefined);
+    const lineCardIdOf = (line: Subcategory) =>
+      line.cardId ?? state.categories.find((c) => c.id === line.categoryId)?.cardId ?? null;
+    const receivesHome = (cardId: string, leg: string | null) =>
+      leg !== 'foreign' && (cardOf(cardId)?.currency ?? home).toUpperCase() === home;
+
+    const next = new Map<string, ForeignIncomeValue>();
+    for (const line of state.subcategories) {
+      if (line.type !== 'income' || !isForeignLine(line)) continue;
+      const lineCardId = lineCardIdOf(line);
+      const card = cardOf(lineCardId);
+      const brand = card ? resolveBrand(card) : null;
+      const value = valueForeignIncome({
+        line: { id: line.id, cardId: line.cardId, foreignCurrency: line.foreignCurrency },
+        period: state.period,
+        transactions: state.history.transactions,
+        moves: state.history.moves,
+        lineCardId,
+        receivesHome,
+        /*
+         * Today's rate only for this month (and ahead). A finished month's
+         * held dollars keep the rate they landed at, so past income does not
+         * drift with the exchange rate.
+         */
+        todayRate:
+          state.period >= periodKey(new Date())
+            ? foreignLineRate(line.foreignCurrency, brand && brand.id !== 'other' ? brand.id : null, context)
+            : null,
+      });
+      if (value) next.set(line.id, value);
+    }
+
+    // Swap the old valuation out of the sums and the new one in.
+    const totals = new Map(state.transactionTotals);
+    let moved = false;
+    for (const id of new Set([...state.foreignIncome.keys(), ...next.keys()])) {
+      const before = state.foreignIncome.get(id);
+      const after = next.get(id);
+      const delta = (after ? after.totalHome - after.bookedHome : 0) - (before ? before.totalHome - before.bookedHome : 0);
+      if (delta === 0 && Boolean(before) === Boolean(after)) continue;
+      totals.set(id, (totals.get(id) ?? 0) + delta);
+      moved = true;
+    }
+    if (moved || state.foreignIncome.size !== next.size) set({ transactionTotals: totals, foreignIncome: next });
+    else if (state.foreignIncome.size > 0 || next.size > 0) set({ foreignIncome: next });
   },
 
   refreshSettings() {
@@ -1876,6 +2183,12 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       bankRates: readCachedRates(
         settingsRepo.get(SETTINGS_KEYS.bankRatesFor(salaryRateCurrency(get()))),
       ),
+      bankRatesByCurrency: Object.fromEntries(
+        BANK_RATE_CURRENCIES.map((code) => [
+          code,
+          readCachedRates(settingsRepo.get(SETTINGS_KEYS.bankRatesFor(code))),
+        ]).filter(([, rows]) => rows.length > 0),
+      ),
       themeMode:
         (settingsRepo.get(SETTINGS_KEYS.themeMode) as 'system' | 'light' | 'dark') ?? 'system',
       // Opt-in, so an absent key means off.
@@ -1904,6 +2217,27 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   },
 
   refreshMiniAppData() {
+    const cards = get().cards;
+    let movementLinksAdded = false;
+    for (const loan of buddyLoanRepo.all()) {
+      if (loan.cardId || loan.method !== 'transfer' || !loan.note) continue;
+      const parsed = parseSms(loan.note);
+      if (!parsed) continue;
+      const movement = matchedAccountMovement(cards, parsed, parsed.amountMinor);
+      if (!movement.cardId) continue;
+      buddyLoanRepo.update(loan.id, movement);
+      movementLinksAdded = true;
+    }
+    for (const repayment of buddyRepaymentRepo.all()) {
+      if (repayment.cardId || !repayment.note) continue;
+      const parsed = parseSms(repayment.note);
+      if (!parsed) continue;
+      const movement = matchedAccountMovement(cards, parsed, parsed.amountMinor);
+      if (!movement.cardId) continue;
+      buddyRepaymentRepo.update(repayment.id, movement);
+      movementLinksAdded = true;
+    }
+
     set({
       vehicles: vehicleRepo.all(),
       buddyLoans: buddyLoanRepo.all(),
@@ -1921,11 +2255,13 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       healthPeople: healthPersonRepo.all(),
       trackedItems: trackedItemRepo.all(),
     });
+    if (movementLinksAdded) get().refreshBoard();
   },
 
   addBuddyLoan(input) {
     const created = buddyLoanRepo.create(input);
     get().refreshMiniAppData();
+    get().refreshBoard();
     return created;
   },
 
@@ -2183,6 +2519,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
         name: logAs.name,
         amountMinor: input.priceMinor,
         date: input.filledOn,
+        cardId: logAs.cardId ?? null,
       });
       transactionId = created.id;
     }
@@ -2218,9 +2555,22 @@ export const useAppStore = create<AppState>((set, get, api) => ({
 
     // The loan first: if this throws, the draft stays in the queue rather than
     // being resolved against a record that was never written.
-    const created = buddyLoanRepo.create(input);
+    const movement = matchedAccountMovement(
+      get().cards,
+      draft.parsed,
+      draft.foreign?.amountMinor ?? draft.parsed.amountMinor,
+    );
+    const created = buddyLoanRepo.create({
+      ...input,
+      cardId: movement.cardId ?? input.cardId ?? null,
+      cardLeg: movement.cardId ? movement.cardLeg : input.cardLeg ?? null,
+      accountAmountMinor: movement.cardId
+        ? movement.accountAmountMinor
+        : input.accountAmountMinor ?? null,
+    });
     get().dismissDraft(draftId);
     get().refreshMiniAppData();
+    get().refreshBoard();
     return created;
   },
 
@@ -2239,11 +2589,27 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     const parts = allocateRepayment(input.amountMinor, open);
     if (!parts) return false;
 
-    for (const part of parts) {
+    const movement = matchedAccountMovement(
+      get().cards,
+      draft.parsed,
+      draft.foreign?.amountMinor ?? draft.parsed.amountMinor,
+    );
+    let allocatedAccountMinor = 0;
+    for (const [index, part] of parts.entries()) {
+      const last = index === parts.length - 1;
+      const accountAmountMinor = movement.cardId
+        ? last
+          ? movement.accountAmountMinor! - allocatedAccountMinor
+          : Math.round((movement.accountAmountMinor! * part.amountMinor) / input.amountMinor)
+        : null;
+      allocatedAccountMinor += accountAmountMinor ?? 0;
       get().addBuddyRepayment({
         loanId: part.loanId,
         amountMinor: part.amountMinor,
         paidOn: input.paidOn,
+        cardId: movement.cardId,
+        cardLeg: movement.cardLeg,
+        accountAmountMinor,
         note: input.note ?? null,
       });
     }
@@ -2254,34 +2620,46 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   updateBuddyLoan(id, patch) {
     buddyLoanRepo.update(id, patch);
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   deleteBuddyLoan(id) {
     /*
-     * The photo goes with the record.
-     *
-     * Repayment rows cascade in SQL, but their images do not — nothing else
-     * references these files, so without this every deleted loan leaves its
-     * slip photos behind in Documents forever.
+     * The photos go with the record — but only once Undo is no longer
+     * possible. Repayment rows cascade in SQL; their images do not, so the
+     * files are collected now and removed when the Undo offer expires.
      */
     const loan = buddyLoanRepo.byId(id);
-    if (loan?.imageUri) deletePersistedImage(loan.imageUri);
-    for (const repayment of buddyRepaymentRepo.byLoan(id)) {
-      if (repayment.imageUri) deletePersistedImage(repayment.imageUri);
-    }
+    const photos = [
+      loan?.imageUri,
+      ...buddyRepaymentRepo.byLoan(id).map((r) => r.imageUri),
+    ].filter((uri): uri is string => Boolean(uri));
 
-    buddyLoanRepo.remove(id);
+    undoable(
+      () => buddyLoanRepo.remove(id),
+      () =>
+        loan
+          ? {
+              message: `Removed the loan with ${loan.personName}`,
+              detail: 'Undo brings back the loan, its repayments and photos.',
+              finalize: () => photos.forEach((uri) => deletePersistedImage(uri)),
+            }
+          : null,
+    );
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   closeBuddyLoan(id, status) {
     buddyLoanRepo.close(id, status);
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   reopenBuddyLoan(id) {
     buddyLoanRepo.reopen(id);
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   addBuddyRepayment(input) {
@@ -2306,11 +2684,11 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
 
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   deleteBuddyRepayment(id) {
     const repayment = get().buddyRepayments.find((r) => r.id === id);
-    if (repayment?.imageUri) deletePersistedImage(repayment.imageUri);
 
     /*
      * Removing a payment can UNSETTLE a loan.
@@ -2320,34 +2698,127 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * balance is exactly the kind of quiet inconsistency this add-on exists to
      * avoid. Reopened only when it was closed as PAID: a write-off is the
      * user's decision and is not reversed by bookkeeping.
+     *
+     * Journalled so Undo restores the payment AND the loan's paid status.
      */
-    if (repayment) {
-      const loan = buddyLoanRepo.byId(repayment.loanId);
-      buddyRepaymentRepo.remove(id);
+    const photo = repayment?.imageUri ?? null;
+    undoable(
+      () => {
+        if (!repayment) return;
+        const loan = buddyLoanRepo.byId(repayment.loanId);
+        buddyRepaymentRepo.remove(id);
 
-      if (loan?.status === 'paid') {
-        const left = buddyRepaymentRepo.byLoan(repayment.loanId);
-        if (!isFullyRepaid(loan, left.map(toRepaymentLike))) {
-          buddyLoanRepo.reopen(repayment.loanId);
+        if (loan?.status === 'paid') {
+          const left = buddyRepaymentRepo.byLoan(repayment.loanId);
+          if (!isFullyRepaid(loan, left.map(toRepaymentLike))) {
+            buddyLoanRepo.reopen(repayment.loanId);
+          }
         }
-      }
-    }
-
+      },
+      () =>
+        repayment
+          ? {
+              message: `Removed a repayment of ${formatMoney(repayment.amountMinor)}`,
+              finalize: photo ? () => deletePersistedImage(photo) : undefined,
+            }
+          : null,
+    );
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   refreshMerchantRules() {
-    set({ merchantRules: merchantRuleRepo.all() });
+    set({ merchantRules: merchantRuleRepo.all(), billAccounts: billAccountRepo.all() });
     // Templates are learned knowledge too, and a restore or a Drive sync can
     // change them — keep the parser's copy in step.
     reloadTemplates();
+  },
+
+  saveBillAccount(input) {
+    const accountKey = billAccountKey(input.accountNumber);
+    if (!accountKey) return;
+    billAccountRepo.save({ ...input, accountKey });
+    set({ billAccounts: billAccountRepo.all() });
+  },
+
+  refreshOffers() {
+    const today = new Date();
+    offerRepo.purgeEnded(isoDay(new Date(today.getTime() - 86_400_000)), new Date(today.getTime() - 30 * 86_400_000));
+    const list = offerRepo.all();
+    set({ offers: list });
+    void syncOfferReminders(offerReminders(list.filter((o) => isLive(o, today))));
+  },
+
+  captureOffer(raw, receivedAt = new Date()) {
+    const read = readOffer(raw, receivedAt);
+    if (!read) return false;
+    const state = get();
+    const bankIds = new Set(state.cards.map((card) => card.bankId).filter((id): id is string => Boolean(id)));
+    const merchants = [
+      ...state.merchantRules.filter((rule) => rule.subcategoryId && !rule.pattern.startsWith('acct:')).map((rule) => rule.pattern),
+      ...(state.history?.transactions ?? []).slice(-1500).map((t) => t.name),
+    ];
+    const forYou = isForYou(read, { bankIds, merchants });
+    const isNew = offerRepo.record({
+      id: `of_${fingerprintMessage(raw)}`,
+      ...read,
+      raw,
+      forYou,
+      receivedAt,
+    });
+    if (!isNew) return true;
+    get().refreshOffers();
+
+    /*
+     * Rationed: banks send promos daily. Only an offer that applies to this
+     * user and is still running notifies, and at most OFFER_NOTIFY_PER_DAY a
+     * day — past that they wait quietly in the list.
+     */
+    if (forYou && isLive(read, receivedAt)) {
+      const today = isoDay(new Date());
+      const [day, count] = (settingsRepo.get(SETTINGS_KEYS.offersNotified) ?? '').split('|');
+      const sent = day === today ? Number(count) || 0 : 0;
+      if (sent < OFFER_NOTIFY_PER_DAY) {
+        settingsRepo.set(SETTINGS_KEYS.offersNotified, `${today}|${sent + 1}`);
+        const what = [read.discount, read.merchant ? `at ${read.merchant}` : null].filter(Boolean).join(' ');
+        void notifyNewOffer(what ? `Offer for you: ${what}` : 'New offer for you', `${read.headline} · ${endsLabel(read.validUntil)}`);
+      }
+    }
+    return true;
+  },
+
+  saveOffer(id, saved) {
+    offerRepo.setSaved(id, saved);
+    get().refreshOffers();
+  },
+
+  dismissOffer(id) {
+    offerRepo.dismiss(id);
+    get().refreshOffers();
+  },
+
+  refreshBillNotices() {
+    set({ billNotices: billNoticeRepo.all() });
+  },
+
+  dismissBillNotice(id) {
+    billNoticeRepo.dismiss(id);
+    get().refreshBillNotices();
+  },
+
+  setBillNoticeLine(id, subcategoryId) {
+    billNoticeRepo.setLine(id, subcategoryId);
+    get().refreshBillNotices();
   },
 
   refresh() {
     get().refreshBoard();
     get().refreshSettings();
     get().refreshMerchantRules();
+    get().refreshBillNotices();
+    get().refreshOffers();
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   setPeriod(period) {
@@ -2436,6 +2907,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   updateHealthPerson(id, patch) {
     healthPersonRepo.update(id, patch);
     get().refreshMiniAppData();
+    get().refreshBoard();
   },
 
   /** Cascades to every medicine, dose, visit, document and reading. */
@@ -2562,6 +3034,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       const templates = await syncTemplates().catch(() => ({ pulled: 0, shared: 0 }));
       if (templates.pulled > 0) get().loadSmsDrafts();
 
+      // Which kinds of spending people track without a budget — see trackOnly.ts.
+      await syncBudgetStyles(categoryKinds(get().categories, get().subcategories));
+
       const syncedAt = new Date().toISOString();
       settingsRepo.set(SETTINGS_KEYS.catalogSyncedAt, syncedAt);
 
@@ -2609,6 +3084,8 @@ export const useAppStore = create<AppState>((set, get, api) => ({
         // like a debit — both describe an expense at this merchant.
         direction: draft.parsed.direction === 'credit' ? 'credit' : 'debit',
         amountMinor: draft.amountMinor,
+        // A bank's public short code only — never 'person'. See smsSender.ts.
+        sender: shareableSender(draft.sender),
       },
     ]);
     if (observations.length === 0) return;
@@ -2956,12 +3433,60 @@ export const useAppStore = create<AppState>((set, get, api) => ({
       // Hand-recorded: no message to dedupe against. NULLs never collide.
       fingerprint: null,
       note: move.note?.trim() || null,
+      standardRate: standardRateOf(get(), move.fromCardId, move.fromLeg ?? null, move.toCardId, move.toLeg ?? null),
     });
     get().refreshBoard();
   },
 
+  addCashWallet(nickname) {
+    return get().addCard(newCashWallet(get().cards.length, nickname?.trim() || undefined));
+  },
+
+  moveDraftToWallet(draftId, walletId) {
+    const draft = get().smsDrafts.find((d) => d.id === draftId);
+    if (!draft) return;
+    const wallet =
+      (walletId ? get().cards.find((c) => c.id === walletId) : null) ??
+      defaultWallet(get().cards) ??
+      get().addCashWallet();
+    const from = atmSourceAccount(get().cards, draft.parsed);
+    get().moveMoney({
+      fromCardId: from?.account.id ?? null,
+      fromLeg: from?.leg === 'foreign' ? 'foreign' : null,
+      toCardId: wallet.id,
+      sentMinor: draft.parsed.amountMinor,
+      receivedMinor: draft.amountMinor,
+      at: alertMoment(draft.parsed.date, draft.parsed.time) ?? new Date(draft.createdAt),
+      // The bank's own words ("HNB ATM Withdrawal") already say it was cash.
+      note: draft.parsed.merchant?.trim() || 'Cash withdrawal',
+    });
+    get().resolveDraftAsMove(draftId);
+  },
+
+  logDraftAsMoneyIn(draftId) {
+    const draft = get().smsDrafts.find((d) => d.id === draftId);
+    if (!draft) return false;
+    const into = moneyInAccount(draft, get().cards);
+    if (!into) return false;
+    get().moveMoney({
+      fromCardId: null,
+      fromLeg: null,
+      toCardId: into.account.id,
+      toLeg: into.leg === 'foreign' ? 'foreign' : null,
+      sentMinor: draft.parsed.amountMinor,
+      receivedMinor: into.leg === 'foreign' ? draft.parsed.amountMinor : draft.amountMinor,
+      at: alertMoment(draft.parsed.date, draft.parsed.time) ?? new Date(draft.createdAt),
+      note: draft.parsed.merchant?.trim() || 'Money in',
+    });
+    get().resolveDraftAsMove(draftId, 'Money in to your account');
+    return true;
+  },
+
   removeMove(id) {
-    accountMoveRepo.remove(id);
+    undoable(
+      () => accountMoveRepo.remove(id),
+      () => ({ message: 'Move deleted', detail: 'Both accounts went back to how they were. Undo restores the move.' }),
+    );
     get().refreshBoard();
   },
 
@@ -2987,16 +3512,48 @@ export const useAppStore = create<AppState>((set, get, api) => ({
      * settled other accounts' shares of any shared category — see
      * `markAccountTransferred` and the `accountTransfers` table.
      */
-    const current = accountTransferStates.get(cardId)?.status ?? 'pending';
+    const row = accountTransferStates.get(cardId);
+    const current = row?.status ?? 'pending';
     const next = current === 'transferred' ? 'pending' : 'transferred';
-    accountTransferRepo.setStatus(
-      cardId,
-      period,
-      next,
-      null,
-      // Frozen now, so a later plan edit cannot rewrite what this month moved.
-      next === 'transferred' ? plannedTransferFor(get(), cardId) : null,
-    );
+    /*
+     * A retick puts back what the earlier tick recorded — the bank's amount,
+     * time and source stay on an unticked row for exactly this. Only a month
+     * never ticked before is valued at the plan.
+     */
+    const previous = next === 'transferred' && row?.amountMinor != null ? row : null;
+    const write = () =>
+      previous
+        ? accountTransferRepo.setStatus(
+            cardId,
+            period,
+            'transferred',
+            previous.matchedAmountMinor,
+            previous.amountMinor,
+            { at: previous.transferredAt ?? undefined, fromCardId: previous.fromCardId },
+          )
+        : accountTransferRepo.setStatus(
+            cardId,
+            period,
+            next,
+            null,
+            // Frozen now, so a later plan edit cannot rewrite what this month moved.
+            next === 'transferred' ? plannedTransferFor(get(), cardId) : null,
+          );
+
+    if (next === 'pending') {
+      /*
+       * Unticking is undoable. The row keeps what the tick recorded (amount,
+       * time, source), so ticking again restores it too — a stray tap on
+       * Savings once turned a confirmed LKR 74,333 into the plan's 109,000.
+       */
+      const card = get().cards.find((c) => c.id === cardId);
+      undoable(write, () => ({
+        message: `${card ? accountLabel(card).primary : 'Account'} marked not moved`,
+        detail: 'Tick it again, or Undo, to put back the amount and time that were recorded.',
+      }));
+    } else {
+      write();
+    }
 
     get().refreshBoard();
   },
@@ -3098,6 +3655,14 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
     categoryRepo.update(id, patch);
     get().refreshBoard();
+  },
+
+  setCategoryTrackOnly(id, trackOnly) {
+    categoryRepo.update(id, { trackOnly });
+    get().refreshBoard();
+    if (get().catalogSyncEnabled) {
+      void syncBudgetStyles(categoryKinds(get().categories, get().subcategories));
+    }
   },
 
   /**
@@ -3540,7 +4105,13 @@ export const useAppStore = create<AppState>((set, get, api) => ({
   },
   deleteTransaction(id) {
     const hasFill = fuelEntryRepo.byTransaction(id) !== null;
-    transactionRepo.remove(id);
+    const removed = get().history.transactions.find((t) => t.id === id);
+    // Journalled: the payment, its split parts (cascade) and the fill /
+    // service / visit rows whose link to it is nulled all come back on Undo.
+    undoable(
+      () => transactionRepo.remove(id),
+      () => ({ message: `Removed ${removed?.name ?? 'payment'}`, detail: 'Undo puts it back on its line and account.' }),
+    );
     get().refreshBoard();
     if (hasFill) get().refreshMiniAppData();
   },
@@ -3610,6 +4181,9 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
   },
   deleteCard(id) {
+    // The last Cash wallet stays — see `ensureCashWallet`.
+    const target = get().cards.find((c) => c.id === id);
+    if (target && isWallet(target) && get().cards.filter((c) => isWallet(c)).length <= 1) return;
     /*
      * An account that ever moved money is ARCHIVED, not deleted.
      *
@@ -3850,6 +4424,66 @@ export const useAppStore = create<AppState>((set, get, api) => ({
 
 }));
 
+/*
+ * Undo for the Smart Detect decisions — confirm, dismiss, and "it was a buddy
+ * loan / repayment". Each writes across several tables, so each is journalled
+ * (see `journal` in shared/lib/undo) and Undo rolls back exactly what that one
+ * tap wrote, then puts the message back in review. Wrapped here, once, rather
+ * than at every button, so the home card, the detail screen and anything
+ * added later all get the same Undo.
+ */
+function withSmartDetectUndo<
+  K extends
+    | 'confirmDraft'
+    | 'dismissDraft'
+    | 'logDraftAsBuddyLoan'
+    | 'logDraftAsBuddyRepayment'
+    | 'moveDraftToWallet'
+    | 'logDraftAsMoneyIn',
+>(
+  name: K,
+  describe: (draftName: string, state: AppState, args: Parameters<AppState[K]>, draft: SmsDraft) => string,
+): void {
+  const original = useAppStore.getState()[name] as (...args: unknown[]) => unknown;
+  const wrapped = (...args: unknown[]) => {
+    const draftId = args[0] as string;
+    const draft = useAppStore.getState().smsDrafts.find((d) => d.id === draftId);
+    if (!draft) return original(...args);
+    let result: unknown;
+    // Every table: the payment, the ticked bill, learned rules, the message's
+    // own status and log row — all of it goes back, and the message returns
+    // to Smart Detect.
+    undoable(
+      () => {
+        result = original(...args);
+      },
+      () => ({
+        message: describe(draft.parsed.merchant?.trim() || 'Payment', useAppStore.getState(), args as Parameters<AppState[K]>, draft),
+        detail: 'Undo puts the message back in Smart Detect.',
+      }),
+    );
+    return result;
+  };
+  useAppStore.setState({ [name]: wrapped } as Partial<AppState>);
+}
+
+withSmartDetectUndo('confirmDraft', (label, state, [, overrides], draft) => {
+  const lineId = overrides?.subcategoryId ?? draft.subcategoryId;
+  const line = lineId ? state.subcategories.find((s) => s.id === lineId) : undefined;
+  return line ? `Logged ${label} to ${line.name}` : `Logged ${label}`;
+});
+withSmartDetectUndo('dismissDraft', (label) => `Dismissed ${label}`);
+withSmartDetectUndo('moveDraftToWallet', (_label, state, [, walletId], draft) => {
+  const wallet = (walletId ? state.cards.find((c) => c.id === walletId) : null) ?? defaultWallet(state.cards);
+  return `${formatMoney(draft.amountMinor)} put in ${wallet ? accountLabel(wallet).primary : 'your cash wallet'}`;
+});
+withSmartDetectUndo('logDraftAsMoneyIn', (_label, state, _args, draft) => {
+  const into = moneyInAccount(draft, state.cards);
+  return `+${formatMoney(draft.amountMinor)} into ${into ? accountLabel(into.account).primary : 'your account'}`;
+});
+withSmartDetectUndo('logDraftAsBuddyLoan', (_label, _s, [, input]) => `Recorded as a loan with ${input.personName}`);
+withSmartDetectUndo('logDraftAsBuddyRepayment', (_label, _s, [, input]) => `Recorded as ${input.personName ?? 'a'} repayment`);
+
 // --------------------------------------------------------------- subscribing
 //
 // `useAppStore()` with no argument subscribes a component to EVERY field, so
@@ -3897,6 +4531,26 @@ export function useAppSelector<T>(selector: (state: AppState) => T): T {
  * `selectCardViews` and friends from this module keep working, and so there is
  * one obvious import for "the store and what you compute from it".
  */
+/** The bank's published rate for a conversion being recorded now — see `standardRateFor`. */
+export function standardRateOf(
+  state: Pick<AppState, 'cards' | 'currency' | 'rates' | 'bankRatesByCurrency'>,
+  fromCardId: string | null,
+  fromLeg: string | null,
+  toCardId: string,
+  toLeg: string | null,
+): number | null {
+  return standardRateFor({
+    cards: state.cards,
+    home: state.currency,
+    rates: state.rates,
+    bankRatesByCurrency: state.bankRatesByCurrency,
+    fromCardId,
+    fromLeg,
+    toCardId,
+    toLeg,
+  });
+}
+
 export * from './selectors';
 
 /**

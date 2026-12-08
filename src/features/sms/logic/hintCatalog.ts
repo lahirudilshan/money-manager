@@ -84,6 +84,7 @@ const HINT_TARGET: Record<string, readonly [string, string]> = {
   household: ['living', 'household'],
   insurance: ['health', 'health-insurance'],
   pet: ['living', 'pet'],
+  vehicle: ['transport', 'vehicle-service'],
 };
 
 /** A concrete proposal: the group and line a hint would create. */
@@ -267,4 +268,22 @@ export function proposalKeyFor(draft: {
   }
   if (draft.parsed.direction === 'credit' && draft.hint === 'transfer') return 'transfer_in';
   return draft.hint ?? draft.guesses?.[0]?.category ?? null;
+}
+
+/**
+ * Whether one tap can file this draft with no bill chosen: its hint has a
+ * catalog home the user has not retired. Exactly the test
+ * `createLineForDraft` applies, so a "Yes, log this" offered on the strength of
+ * a hint always logs — it never falls through to the picker.
+ *
+ * A CEFT credit after "Bank transfers in" was archived is the case this
+ * exists for: the hint said "transfer in", the button lit up, and the tap
+ * opened the detail screen because there was nowhere to put it.
+ */
+export function draftCanCreateLine(
+  draft: Parameters<typeof proposalKeyFor>[0],
+  lines: readonly ExistingLine[],
+): boolean {
+  const key = proposalKeyFor(draft);
+  return proposalForHint(key) != null && !proposalDeclined(key, lines);
 }

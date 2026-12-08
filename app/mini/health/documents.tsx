@@ -22,6 +22,8 @@ import {
   type HealthDocument,
 } from '../../../src/db/schema';
 import { useAppStore } from '../../../src/store/useAppStore';
+import { PeriodChip } from '~/shared/components/period/PeriodPicker';
+import type { DateSpan } from '~/shared/lib/period';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { resolveImageUri } from '~/shared/lib/imageCache';
 import { isPdfAttachment } from '~/shared/lib/imageRef';
@@ -48,22 +50,6 @@ import { AnalyseRunBanner } from '~/features/health/components/AnalyseRunBanner'
  * "kidney"), which is what lets the topic match a report whose paper only
  * ever said "Fasting Plasma Glucose".
  */
-type Period = 'any' | '3m' | 'year' | 'lastYear';
-const PERIOD_LABEL: Record<Period, string> = {
-  any: 'Any time',
-  '3m': 'Last 3 months',
-  year: 'This year',
-  lastYear: 'Last year',
-};
-
-function periodRange(period: Period, now: Date): { from: Date | null; to: Date | null } {
-  if (period === '3m') return { from: new Date(now.getFullYear(), now.getMonth() - 3, now.getDate()), to: null };
-  if (period === 'year') return { from: new Date(now.getFullYear(), 0, 1), to: null };
-  if (period === 'lastYear') {
-    return { from: new Date(now.getFullYear() - 1, 0, 1), to: new Date(now.getFullYear(), 0, 1) };
-  }
-  return { from: null, to: null };
-}
 
 export default function HealthDocuments() {
   const { colors, space, radius } = useTheme();
@@ -115,7 +101,12 @@ export default function HealthDocuments() {
 
   const [query, setQuery] = useState(params.q ?? '');
   const [kind, setKind] = useState<DocumentKind | null>(null);
-  const [period, setPeriod] = useState<Period>('any');
+  // The shared period filter; null = any time.
+  const [period, setPeriod] = useState<DateSpan | null>(null);
+  const earliestDoc = useMemo(
+    () => new Date(Math.min(Date.now(), ...documents.map((d) => d.documentDate.getTime()))),
+    [documents],
+  );
   const { open: openDocument, close: closeViewer, viewer } = useDocumentViewer((d) => {
     const document = documents.find((x) => x.id === d.id);
     if (document) remove(document);
@@ -129,13 +120,11 @@ export default function HealthDocuments() {
   const parsed = useMemo(() => parseDocumentQuery(query, new Date()), [query]);
 
   const shown = useMemo(() => {
-    const range = periodRange(period, new Date());
     const fromQuery = searchDocuments(tagged, parsed);
     return fromQuery.filter((d) => {
       if (kind && d.kind !== kind) return false;
       const at = d.documentDate.getTime();
-      if (range.from && at < range.from.getTime()) return false;
-      if (range.to && at >= range.to.getTime()) return false;
+      if (period && (at < period.from.getTime() || at >= period.to.getTime())) return false;
       return true;
     });
   }, [tagged, parsed, kind, period]);
@@ -160,7 +149,7 @@ export default function HealthDocuments() {
     return groups;
   }, [shown]);
 
-  const filtering = query.trim().length > 0 || kind !== null || period !== 'any';
+  const filtering = query.trim().length > 0 || kind !== null || period !== null;
   const understood = query.trim()
     ? describeQuery(parsed, (k) => DOCUMENT_KIND_LABEL[k as DocumentKind] + 's')
     : '';
@@ -309,14 +298,7 @@ export default function HealthDocuments() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ gap: space.sm, paddingRight: space.lg }}
           >
-            {(Object.keys(PERIOD_LABEL) as Period[]).map((key) => (
-              <FilterChip
-                key={key}
-                label={PERIOD_LABEL[key]}
-                selected={period === key}
-                onPress={() => setPeriod(key)}
-              />
-            ))}
+            <PeriodChip span={period} onChange={setPeriod} earliest={earliestDoc} />
           </ScrollView>
           {kinds.length > 1 ? (
             <ScrollView

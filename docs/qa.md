@@ -146,6 +146,18 @@ Tools: `src/__tests__/harness/qaAudit.probe.test.ts` — invariant sweep over a 
 
 Tools for each round: `qaAudit`, `invariants`, `agreement` probes (MM_TEST_DB=copy of scripts/dev-db.sh), `SIM_SEEDS=300` bank simulation (300/300 to the cent).
 
+53. **Numbers audit — every figure cross-checked between screens** (2026-12-06, `harness/numbersAudit.probe.test.ts`, 1,336 checks over 5 months of the device DB). Balances = bank's last SMS on every account with alerts; statements chain; every payment on exactly one statement; own-account moves net to zero; board, category, line, entry list and history chart agree. Four screens disagreed, fixed:
+    - **Still to pay**: List said 347.9K, Month screen and Accounts tab 384.6K — List left out the unpaid credit-card payment (36,667). `computePlanInsights` now counts card payments (spend-only over-budget check unchanged), so paid + still to pay = PLANNED.
+    - **Home SPENT** paired spending-only `paidMinor` with PLANNED including card payments; now `paidOutMinor`, the List tab's "paid".
+    - **Month screen categories** read a bill ticked paid with no figure as 0 spent (two saving-plan ticks, 64,000) while the dashboard counted them; `monthInsights` now counts its plan, as the board and the statement do.
+    - **Account › What this funds** listed the Salary account's own 820K salary as something it funds, and would show a yearly bill's whole year each month. Income lines dropped; amounts on a monthly basis.
+
+54. **Numbers audit, round 2 — every remaining screen** (2026-12-06). Added Income tab, Loans tab, List date-range card, category history, Needs You, buddy loans, fuel fills and the widget; ran it on the device DB (1,487 checks) and on all 30 life-simulation month-end DBs, Smart Detect and typed-by-hand (6,655 checks, zero failures). Fixed:
+    - **Needs You showed the wrong bank balance for Salary** (28,683.97, real 85,466.97). Salary's number was corrected from …5584 to …7068, but its old …5584 alerts stayed on Salary (a checkpoint is stored once per message). Six same-moment alerts plus two from another account could not be chained, so the check fell back to the wrong one — and "Use bank's balance" saved that wrong figure. Launch now re-homes each stored alert to the account its message names (`balanceCheckpointRepo.rehome`).
+    - **Income tab rows did not add up to its total**: December's hero counted the salary as it ARRIVED (820,375), its row still said the plan (750,000). `selectIncomeBreakdown` feeds both.
+    - **Widget PLANNED/SPENT/TO PAY** were spending-only while its LEFT included the card payment; now the same paid/planned OUT as Home.
+    - Open (records, not code): Salary keeps a manual 28,683.97 balance from that bad tap (30 Nov 23:59:59); December's Online 294,533.59 and Expenses 10,000 ticks are dated 1 Dec though the bank moved the money on 30 Nov (alert dismissed), so Salary's 1 Dec typed balance has to absorb +304,533.59 and Online books −284,533.59. Fuel fill 5 Sep: 11,875 typed vs 11,880 paid.
+
 ## Open (found, not yet fixed)
 
 - **Needs the user, not code**: add DFCC …7068 (Dashboard → the unknown-account card offers it from its messages) and set each account's balance once. Then finding 34 pairs the USD conversions and finding 29's "From" picks …7068, and the bank check (28) shows what is really missing.

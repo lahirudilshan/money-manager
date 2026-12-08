@@ -107,6 +107,12 @@ export interface BankCheck {
   appMinor: Minor;
   /** bank − app: zero when they agree; the correction "use bank's balance" books. */
   gapMinor: Minor;
+  /**
+   * The bank's PREVIOUS alert, if any. With "Always match the bank" on, the
+   * records were corrected to the bank there, so anything unrecorded up to it
+   * is already inside `appMinor` — only what falls after it is open.
+   */
+  previousAt?: Date | null;
 }
 
 /**
@@ -149,6 +155,28 @@ export function bankCheck(
       correction += m.amountMinor;
     }
   }
-  const appMinor = balanceAt(ledger, at) - correction;
-  return { bankMinor: latest.balanceMinor, at, appMinor, gapMinor: latest.balanceMinor - appMinor };
+  /*
+   * A balance the user TYPED after this alert settles everything before it:
+   * the ledger is set to it, and only what was recorded since moves it on.
+   * Measuring at the alert's moment ignored that — Salary and Loan, both typed
+   * on 1 Dec to exactly the bank's figure, still showed "+264.9K missing" and
+   * "1K less at bank". Then the question is whether the typed balance agrees
+   * with the bank: what it implies the account held at the alert.
+   */
+  const typedAfter = checkpoints.some(
+    (cp) => cp.source === 'manual' && new Date(cp.at).getTime() > at.getTime(),
+  );
+  const appMinor = typedAfter
+    ? ledger.balanceMinor -
+      ledger.movements
+        .filter((m) => m.kind !== 'adjustment' && movementTime(m) > at.getTime())
+        .reduce((sum, m) => sum + m.amountMinor, 0)
+    : balanceAt(ledger, at) - correction;
+  return {
+    bankMinor: latest.balanceMinor,
+    at,
+    appMinor,
+    gapMinor: latest.balanceMinor - appMinor,
+    previousAt: prev ? new Date(prev.at) : null,
+  };
 }

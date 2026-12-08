@@ -904,9 +904,13 @@ export const accountTransferRepo = {
   /**
    * Mark an account moved, or back to pending.
    *
-   * `matchedAmountMinor` records what a bank message confirmed, and is cleared
-   * when the row goes back to pending — a stale figure on an untick would claim
-   * evidence for a state that no longer holds.
+   * `matchedAmountMinor` records what a bank message confirmed.
+   *
+   * Going back to PENDING flips only the status: the amount, time and source
+   * the tick recorded stay on the row, so ticking again restores them (see
+   * `toggleAccountTransfer`). Clearing them turned a confirmed LKR 74,333 into
+   * the plan's 109,000 after an untick and retick. Every reader gates on
+   * `status === 'transferred'`, so the kept figures claim nothing while pending.
    */
   setStatus(
     cardId: string,
@@ -933,14 +937,9 @@ export const accountTransferRepo = {
       })
       .onConflictDoUpdate({
         target: [accountTransfers.cardId, accountTransfers.period],
-        set: {
-          status,
-          transferredAt,
-          matchedAmountMinor: moved ? matchedAmountMinor : null,
-          amountMinor: moved ? amountMinor : null,
-          fromCardId,
-          updatedAt: now(),
-        },
+        set: moved
+          ? { status, transferredAt, matchedAmountMinor, amountMinor, fromCardId, updatedAt: now() }
+          : { status, updatedAt: now() },
       })
       .run();
   },
@@ -1060,6 +1059,31 @@ export const balanceCheckpointRepo = {
       balanceCheckpointRepo.fillAmount(input.fingerprint, input.amountMinor);
     }
     return added;
+  },
+
+  /**
+   * Move a bank alert's checkpoint to the account its message names NOW.
+   *
+   * A checkpoint is stored once per message (fingerprint), on the account the
+   * message matched then. When an account's number is corrected (Salary was
+   * …5584 and is now …7068; …5584 became the Loan account), the old alerts
+   * stayed on the wrong account for ever: Salary's bank check mixed two
+   * accounts' alerts, could not order them, and showed the bank's balance as
+   * 28,683.97 instead of 85,466.97. Returns whether a row moved.
+   */
+  rehome(fingerprint: string, cardId: string, leg: 'foreign' | null): boolean {
+    const result = db
+      .update(balanceCheckpoints)
+      .set({ cardId, leg, updatedAt: new Date() })
+      .where(
+        and(
+          eq(balanceCheckpoints.fingerprint, fingerprint),
+          eq(balanceCheckpoints.source, 'sms'),
+          sql`(${balanceCheckpoints.cardId} != ${cardId} OR coalesce(${balanceCheckpoints.leg}, '') != ${leg ?? ''})`,
+        ),
+      )
+      .run() as unknown as { changes?: number };
+    return (result?.changes ?? 0) > 0;
   },
 
   /** Give an existing checkpoint its alert's amount, if it has none. Never creates one. */

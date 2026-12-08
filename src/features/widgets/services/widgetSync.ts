@@ -14,6 +14,16 @@ import {
 } from '~/store/selectors';
 import { useAppStore, type AppState } from '~/store/useAppStore';
 import { buildDetectFeed, type DetectFeed } from '~/features/widgets/logic/detectCards';
+import { draftCanCreateLine } from '~/features/sms/logic/hintCatalog';
+import { moneyInAccount } from '~/features/sms/logic/moneyIn';
+import {
+  accountTransferRepo,
+  categoryStateRepo,
+  fundingRepo,
+  stateRepo,
+  subcategoryRepo,
+  transactionRepo,
+} from '~/db/repositories';
 import { buildMoneySnapshot } from '~/features/widgets/logic/moneySnapshot';
 import { onForeground } from '~/shared/lib/network';
 import { setLockScreenGate } from '~/features/widgets/logic/lockScreenGate';
@@ -25,9 +35,10 @@ import { setLockScreenGate } from '~/features/widgets/logic/lockScreenGate';
  *     Documents/.smart-detect/feed.json (read by the Shortcuts intent, which
  *     shows a new card) and to the "To review" widget / an existing card
  *     through the DaylyWidgets module.
- *   - Money snapshot: a second after the board settles, for This month,
- *     Coming up and Accounts — and only while the CURRENT month is on screen,
- *     since a widget is about today, not the month being browsed.
+ *   - Money snapshot: a second after ANY money data changes, for This month,
+ *     Coming up and Accounts. A widget is about today, so while another month
+ *     is on screen the current month's figures are read from the database
+ *     rather than skipped — an edit made while browsing still reaches it.
  */
 
 /** Shared with `DaylyWidgetBridge.detectFolder` in DaylyDetectShared.swift. */
@@ -101,11 +112,14 @@ export function detectFeedFor(state: AppState, now = Date.now()): DetectFeed {
   const live = new Set(state.smsDrafts.map((d) => d.id));
   for (const id of [...ids]) if (!live.has(id)) ids.delete(id);
 
+  const allLines = subcategoryRepo.allIncludingArchived();
   return buildDetectFeed(state.smsDrafts, {
     cards: state.cards,
     lineName: (id) => names.get(id),
     homeCurrency: state.currency,
     smartDetect: canUse(state.plan, 'smartDetect'),
+    canCreateLine: (draft) =>
+      draftCanCreateLine(draft, allLines) || moneyInAccount(draft, state.cards) != null,
     later: ids,
     lockScreen: lockScreenDetectOn(),
     now,
@@ -122,11 +136,54 @@ export function publishDetect(state: AppState): void {
   }
 }
 
+/** The store as it would be with today's month on screen (cheap no-op when it already is). */
+function currentMonthState(state: AppState, period: string): AppState {
+  if (state.period === period) return state;
+  return {
+    ...state,
+    period,
+    states: stateRepo.byPeriod(period),
+    categoryStates: categoryStateRepo.byPeriod(period),
+    accountTransferStates: accountTransferRepo.byPeriod(period),
+    fundingTotals: fundingRepo.totalsByPeriod(period),
+    transactionTotals: transactionRepo.totalsByPeriod(period),
+    houseTotals: transactionRepo.houseTotalsByPeriod(period),
+  };
+}
+
+/** Store fields the money widgets are built from; any change republishes. */
+const MONEY_FIELDS = [
+  'cards',
+  'houses',
+  'categories',
+  'subcategories',
+  'states',
+  'categoryStates',
+  'accountTransferStates',
+  'fundingTotals',
+  'transactionTotals',
+  'houseTotals',
+  'history',
+  'incomes',
+  'loans',
+  'buddyLoans',
+  'buddyRepayments',
+  'currency',
+  'usdRate',
+  'rates',
+  'bankRates',
+  'bankRatesByCurrency',
+  'bankMatchOff',
+  'plan',
+  'smsDrafts',
+  'period',
+] as const satisfies readonly (keyof AppState)[];
+
 export function publishMoney(state: AppState): void {
   if (!DaylyWidgets) return;
   const now = new Date();
-  if (state.period !== periodKey(now)) return;
   try {
+    state = currentMonthState(state, periodKey(now));
     const ratios = selectRatios(state);
     const income = selectTotalIncome(state);
     const health = planHealth({ incomeMinor: income, freePct: ratios.freePct, disposableMinor: ratios.disposableMinor });
@@ -182,6 +239,15 @@ export function startWidgetSync(): void {
   };
   applyPresses();
   setInterval(applyPresses, 2000);
+  // Midnight / month rollover with the app open: "Today" and the month move on.
+  let day = new Date().toDateString();
+  setInterval(() => {
+    const today = new Date().toDateString();
+    if (today !== day) {
+      day = today;
+      scheduleMoney();
+    }
+  }, 60_000);
   onForeground(() => {
     applyPresses();
     // Dates like "Tomorrow" move on while the app sleeps.
@@ -191,16 +257,6 @@ export function startWidgetSync(): void {
   useAppStore.subscribe((state, previous) => {
     // Immediately: the Shortcuts intent is waiting on this file.
     if (state.smsDrafts !== previous.smsDrafts || state.plan !== previous.plan) publishDetect(state);
-    if (
-      state.states !== previous.states ||
-      state.transactionTotals !== previous.transactionTotals ||
-      state.subcategories !== previous.subcategories ||
-      state.categories !== previous.categories ||
-      state.cards !== previous.cards ||
-      state.smsDrafts !== previous.smsDrafts ||
-      state.period !== previous.period
-    ) {
-      scheduleMoney();
-    }
+    if (MONEY_FIELDS.some((key) => state[key] !== previous[key])) scheduleMoney();
   });
 }

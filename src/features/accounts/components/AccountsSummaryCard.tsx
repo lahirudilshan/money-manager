@@ -1,28 +1,29 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
-import { View } from 'react-native';
-import { GradientCard, Label, Row, Text } from '~/shared/components/ui';
+import { useRouter } from 'expo-router';
+import React, { useMemo } from 'react';
+import { Pressable, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Label, Row, Text } from '~/shared/components/ui';
 import { formatMoney, type Minor } from '~/shared/lib/money';
 import type { AccountsSummary } from '~/features/accounts/logic/accountsSummary';
+import { HERO_GRADIENTS, ON_GRADIENT } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
-
-const WHITE = '#FFFFFF';
-const WHITE_SOFT = 'rgba(255,255,255,0.78)';
-const GLASS = 'rgba(255,255,255,0.16)';
+import { selectFxCurrencies, selectLoanViews, useAppSelector, useAppStore } from '~/store/useAppStore';
 
 /**
- * The Accounts screen's hero, read top to bottom:
+ * The Accounts screen's one money card — only what matters, read top to bottom:
  *
- *   TOTAL ACROSS ACCOUNTS                 [! ESTIMATED]
- *   LKR -102,063
- *   5 accounts · 2 currencies
- *   [LKR -938,087]  [USD 2,510.98 ≈ LKR 836K]
- *   [TO PAY THIS MONTH 336.4K] [LEFT AFTER BILLS -438.5K]
+ *   TOTAL BALANCE                       [! Partly set]
+ *   LKR 2,855,642
+ *   LKR 1.5M · USD 6,619 ≈ 2.2M
+ *   ───────────────────────────────────────────────
+ *   After bills 2.5M | You owe 11.3M | Net worth −8.4M
+ *   [Loans 11.2M ›]  [USD salary ›]
  *
- * One headline in the home currency; each currency's own total beside it, so
- * a USD balance is still visibly USD and the conversion can be checked; then
- * what this month still needs from that money. The pill says whether the
- * headline can be trusted — with its word, never colour alone.
+ * It wears the Accounts tab's own gradient (HERO_GRADIENTS.accounts): every
+ * tab's top card shares the look, each in its own colour.
+ * Net worth used to be a second card repeating the total as "You have"; it is
+ * one figure here now, beside the two it is made from.
  */
 export function AccountsSummaryCard({
   summary,
@@ -33,154 +34,287 @@ export function AccountsSummaryCard({
   homeCurrency: string;
   accountCount: number;
 }) {
-  const { space } = useTheme();
+  const { radius, space, shadow, mode } = useTheme();
+  const router = useRouter();
+  const loans = useAppSelector((s) => s.loans);
+  const loanViews = useMemo(() => selectLoanViews(useAppStore.getState()), [loans]); // eslint-disable-line react-hooks/exhaustive-deps
+  const history = useAppSelector((s) => s.history);
+  const cards = useAppSelector((s) => s.cards);
+  const fx = useMemo(() => {
+    const found = selectFxCurrencies(useAppStore.getState());
+    // A two-currency account with nothing recorded yet still gets the way in.
+    const declared = cards.map((c) => c.foreignCurrency?.trim().toUpperCase()).filter((c): c is string => Boolean(c));
+    return [...new Set([...found, ...declared])];
+  }, [history, cards]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const home = homeCurrency.toUpperCase();
   const compact = (minor: Minor, currency = home) => formatMoney(minor, { currency, compact: true });
-  const exactMoney = (minor: Minor, currency = home) => formatMoney(minor, { currency, showDecimals: true });
+  // The sign on the number ("LKR -8.4M"); small print drops the code the headline already gave.
+  const signed = (minor: Minor) => compact(minor);
+  const bare = (minor: Minor) => formatMoney(minor, { currency: home, compact: true, showCurrency: false });
   const noneSet = summary.totalMinor === null;
-  const mixed = summary.byCurrency.length > 1;
   const exact = summary.notSet === 0;
+  const afterBills = summary.afterBillsMinor;
+  const loansLeft = loanViews.reduce((n, v) => n + Math.max(0, v.remainingMinor), 0);
+  const owed = summary.cardsOwedMinor + loansLeft;
+  const net = summary.totalMinor == null ? null : summary.totalMinor - owed;
+  // What the foreign salary account holds now, in its own currency.
+  const fxHeld = summary.byCurrency.find((c) => fx.length > 0 && c.currency === fx[0]) ?? null;
+
+  // Each currency in its own money, on one quiet line — the headline, checkable.
+  const perCurrency =
+    summary.byCurrency.length > 1
+      ? summary.byCurrency
+          .map((c) =>
+            c.currency === home
+              ? compact(c.totalMinor, c.currency)
+              : `${compact(c.totalMinor, c.currency)}${c.rate == null ? ' (no rate)' : ` ≈ ${compact(Math.round(c.totalMinor * c.rate))}`}`,
+          )
+          .join('  ·  ')
+      : null;
 
   return (
-    <GradientCard>
-      <View style={{ gap: space.lg }}>
-        <View style={{ gap: space.xs }}>
-          <Row justify="space-between">
-            <Label color="rgba(255,255,255,0.75)">TOTAL ACROSS ACCOUNTS</Label>
-            <Pill icon={exact ? 'checkmark-circle' : 'alert-circle'} label={exact ? 'ALL SET' : noneSet ? 'NOT SET' : 'PARTLY SET'} />
-          </Row>
-          {noneSet ? (
-            /* No guessed figure: a balance nobody set is records counted from zero. */
-            <>
-              <Text variant="title" color={WHITE}>
-                Set your balances to see your total
-              </Text>
-              <Text variant="small" color={WHITE_SOFT}>
-                Open each account and tap "Use bank's balance" or type what your banking app shows.
-              </Text>
-            </>
-          ) : (
-            <>
-              <Text variant="hero" color={WHITE} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
-                {formatMoney(summary.totalMinor!, { currency: home })}
-              </Text>
-              <Text variant="caption" color={WHITE_SOFT}>
-                {exact
-                  ? `${accountCount} account${accountCount === 1 ? '' : 's'}${mixed ? ` · ${summary.byCurrency.length} currencies` : ''}`
-                  : `From ${summary.balances - summary.notSet} of ${summary.balances} balances · ${summary.notSet} not set yet, not counted`}
-              </Text>
-            </>
-          )}
-        </View>
-
-        {/* Each currency on its own — the headline, checkable. */}
-        {mixed ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-            {summary.byCurrency.map((c) => (
-              <View
-                key={c.currency}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'baseline',
-                  gap: 6,
-                  backgroundColor: GLASS,
-                  borderRadius: 999,
-                  paddingHorizontal: space.md,
-                  paddingVertical: 6,
-                }}
-              >
-                <Text variant="small" color={WHITE} style={{ fontWeight: '700', fontVariant: ['tabular-nums'] }}>
-                  {exactMoney(c.totalMinor, c.currency)}
+    <View style={[{ borderRadius: radius.lg }, shadow.lifted]}>
+      <View style={{ borderRadius: radius.lg, overflow: 'hidden' }}>
+        <LinearGradient colors={HERO_GRADIENTS.accounts[mode]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}>
+          <View style={{ padding: space.lg, gap: space.xs }}>
+            <Row justify="space-between" align="center">
+              <Label color={ON_GRADIENT.soft}>TOTAL BALANCE</Label>
+              {!exact ? (
+                <Row gap={4} align="center">
+                  <Ionicons name="alert-circle" size={13} color={ON_GRADIENT.warning} />
+                  <Text variant="caption" color={ON_GRADIENT.warning} style={{ fontWeight: '700' }}>
+                    {noneSet ? 'Not set' : `${summary.notSet} not set`}
+                  </Text>
+                </Row>
+              ) : (
+                <Text variant="caption" color={ON_GRADIENT.soft}>
+                  {`${accountCount} account${accountCount === 1 ? '' : 's'}`}
                 </Text>
-                {c.currency !== home ? (
-                  <Text variant="caption" color={WHITE_SOFT} style={{ fontVariant: ['tabular-nums'] }}>
-                    {c.rate == null ? 'no rate' : `≈ ${compact(Math.round(c.totalMinor * c.rate))}`}
+              )}
+            </Row>
+            {noneSet ? (
+              <Text variant="small" color={ON_GRADIENT.soft}>
+                Open each account and tap "Use bank's balance" to see your total.
+              </Text>
+            ) : (
+              <>
+                <Text
+                  variant="display"
+                  color={ON_GRADIENT.ink}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.6}
+                  style={{ fontVariant: ['tabular-nums'] }}
+                >
+                  {formatMoney(summary.totalMinor!, { currency: home })}
+                </Text>
+                {perCurrency ? (
+                  <Text variant="small" color={ON_GRADIENT.soft} numberOfLines={1} style={{ fontVariant: ['tabular-nums'] }}>
+                    {perCurrency}
                   </Text>
                 ) : null}
-              </View>
-            ))}
+              </>
+            )}
           </View>
-        ) : null}
 
-        <Row gap={space.sm} align="stretch">
-          <Tile icon="time-outline" label="TO PAY THIS MONTH" value={compact(summary.toPayMinor)} />
-          <Tile
-            icon="wallet-outline"
-            label="LEFT AFTER BILLS"
-            value={summary.afterBillsMinor === null ? 'Not set' : compact(summary.afterBillsMinor)}
-          />
-          {summary.cardsOwedMinor > 0 ? (
-            <Tile icon="card-outline" label="CARDS OWE" value={compact(summary.cardsOwedMinor)} />
-          ) : null}
-        </Row>
+          {/* The three figures that answer "how am I doing". */}
+          <View
+            style={{
+              flexDirection: 'row',
+              borderTopWidth: 1,
+              borderTopColor: ON_GRADIENT.rule,
+              paddingVertical: space.md,
+            }}
+          >
+            <Stat
+              label="After bills"
+              value={afterBills === null ? 'Not set' : signed(afterBills)}
+              hint={`${bare(summary.toPayMinor)} bills left`}
+              color={afterBills !== null && afterBills < 0 ? ON_GRADIENT.negative : undefined}
+              muted={afterBills === null}
+            />
+            <Stat
+              label="You owe"
+              value={compact(owed)}
+              hint={
+                owed > 0
+                  ? summary.cardsOwedMinor > 0 && loansLeft > 0
+                    ? 'Loans + cards'
+                    : loansLeft > 0
+                      ? 'Loans'
+                      : 'Cards'
+                  : 'No debts'
+              }
+              divider
+            />
+            <Stat
+              label="Net worth"
+              value={net === null ? 'Not set' : signed(net)}
+              hint={net !== null && net < 0 ? 'Owe more than held' : 'Held minus owed'}
+              color={net !== null && net < 0 ? ON_GRADIENT.negative : net !== null ? ON_GRADIENT.positive : undefined}
+              muted={net === null}
+              divider
+            />
+          </View>
 
-        {summary.excluded > 0 ? (
-          <Text variant="caption" color={WHITE_SOFT}>
-            {`Leaves out ${summary.excluded} balance${summary.excluded === 1 ? '' : 's'} with no exchange rate`}
-          </Text>
-        ) : null}
+          {/* The ways in: one row each, a soft icon tile and the figure that matters. */}
+          <View style={{ borderTopWidth: 1, borderTopColor: ON_GRADIENT.rule }}>
+            <LinkRow
+              icon="cash-outline"
+              tint={ON_GRADIENT.ink}
+              wash={ON_GRADIENT.glass}
+              title="Loans"
+              detail={
+                loanViews.length === 0
+                  ? 'None added'
+                  : `${loanViews.length} ${loanViews.length === 1 ? 'loan' : 'loans'} to repay`
+              }
+              figure={loanViews.length === 0 ? null : compact(loansLeft)}
+              figureHint="left"
+              onPress={() => router.push('/loans')}
+            />
+            {fx.length > 0 ? (
+              <LinkRow
+                icon="swap-horizontal"
+                tint={ON_GRADIENT.ink}
+                wash={ON_GRADIENT.glass}
+                title={`${fx.join(' / ')} salary`}
+                detail="What came in, rates you got"
+                figure={fxHeld ? compact(fxHeld.totalMinor, fxHeld.currency) : null}
+                figureHint="held"
+                onPress={() =>
+                  router.push({
+                    pathname: '/conversions',
+                    params: { currency: fx[0] },
+                  })
+                }
+                divider
+              />
+            ) : null}
+          </View>
+        </LinearGradient>
       </View>
-    </GradientCard>
-  );
-}
-
-function Pill({ icon, label }: { icon: 'checkmark-circle' | 'alert-circle'; label: string }) {
-  return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-        backgroundColor: GLASS,
-        borderRadius: 999,
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-      }}
-    >
-      <Ionicons name={icon} size={13} color={WHITE} />
-      <Text variant="label" color={WHITE}>
-        {label}
-      </Text>
     </View>
   );
 }
 
-function Tile({
-  icon,
+function Stat({
   label,
   value,
+  hint,
+  color,
+  muted,
+  divider,
 }: {
-  icon: 'time-outline' | 'wallet-outline' | 'card-outline';
   label: string;
   value: string;
+  hint: string;
+  color?: string;
+  muted?: boolean;
+  divider?: boolean;
 }) {
-  const { radius, space } = useTheme();
+  const { space } = useTheme();
   return (
     <View
       style={{
         flex: 1,
-        borderRadius: radius.md,
-        backgroundColor: GLASS,
-        padding: space.md,
-        gap: space.xs,
+        paddingHorizontal: space.md,
+        gap: 2,
+        borderLeftWidth: divider ? 1 : 0,
+        borderLeftColor: ON_GRADIENT.rule,
       }}
     >
-      <Row gap={6}>
-        <Ionicons name={icon} size={13} color={WHITE_SOFT} />
-        <Text
-          variant="label"
-          color={WHITE_SOFT}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.7}
-          style={{ flex: 1 }}
-        >
-          {label}
-        </Text>
-      </Row>
-      <Text variant="figureLarge" color={WHITE} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+      <Text variant="caption" color={ON_GRADIENT.soft} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text
+        variant="figure"
+        color={muted ? ON_GRADIENT.faint : (color ?? ON_GRADIENT.ink)}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.75}
+        style={{ fontVariant: ['tabular-nums'] }}
+      >
         {value}
       </Text>
+      <Text variant="caption" color={ON_GRADIENT.faint}>
+        {hint}
+      </Text>
     </View>
+  );
+}
+
+/** A full-width way out of the card: soft tile, title + detail, figure, chevron. */
+function LinkRow({
+  icon,
+  tint,
+  wash,
+  title,
+  detail,
+  figure,
+  figureHint,
+  onPress,
+  divider,
+}: {
+  icon: 'cash-outline' | 'swap-horizontal';
+  tint: string;
+  wash: string;
+  title: string;
+  detail: string;
+  figure: string | null;
+  figureHint: string;
+  onPress: () => void;
+  divider?: boolean;
+}) {
+  const { radius, space } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${title}, ${detail}${figure ? `, ${figure} ${figureHint}` : ''}`}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: space.md,
+        paddingHorizontal: space.lg,
+        paddingVertical: space.md,
+        borderTopWidth: divider ? 1 : 0,
+        borderTopColor: ON_GRADIENT.rule,
+        backgroundColor: pressed ? ON_GRADIENT.glass : 'transparent',
+      })}
+    >
+      <View
+        style={{
+          width: 36,
+          height: 36,
+          borderRadius: radius.md,
+          backgroundColor: wash,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Ionicons name={icon} size={18} color={tint} />
+      </View>
+      <View style={{ flex: 1, gap: 1 }}>
+        <Text variant="bodyStrong" color={ON_GRADIENT.ink}>
+          {title}
+        </Text>
+        <Text variant="caption" color={ON_GRADIENT.soft}>
+          {detail}
+        </Text>
+      </View>
+      {figure ? (
+        <View style={{ alignItems: 'flex-end', gap: 1 }}>
+          <Text variant="figure" color={ON_GRADIENT.ink} style={{ fontVariant: ['tabular-nums'] }}>
+            {figure}
+          </Text>
+          <Text variant="caption" color={ON_GRADIENT.soft}>
+            {figureHint}
+          </Text>
+        </View>
+      ) : null}
+      <Ionicons name="chevron-forward" size={16} color={ON_GRADIENT.soft} />
+    </Pressable>
   );
 }

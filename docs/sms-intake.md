@@ -94,6 +94,17 @@ Message arrives ─► Shortcuts automation ─► Send Message to Dayly (App In
                      drainInbox → parser → sms_inbox table → draft on the dashboard
 ```
 
+- **Sender (optional second field):** the automation passes **Shortcut Input →
+  Sender**. A bank's short code (`COMBANK`, `HNB ALERTS`, `8888`) is kept. A
+  phone number, an email or a contact name becomes the literal `person`, so a
+  number is never written anywhere. With a sender, the queue file is
+  `<ms>-<uuid>.json` (`{"text","sender"}`); without one it stays a `.txt`.
+  The sender lands on `sms_inbox.sender`, where it does three things: it names
+  the bank on the review screen (`bankIdFromSender`), it fills the crowd
+  catalog's `sender` field (letter-led short codes only), and the heartbeat's
+  `lastHadSender` lets the setup screen nudge an older automation to re-add the
+  shortcut. A person's message is never kept as an offer. See
+  [`smsSender.ts`](../src/features/sms/logic/smsSender.ts).
 - **Money pre-filter:** `DaylyMoneySignal` in the Swift file. It is lenient
   on purpose, because a false negative loses a transaction while a false
   positive costs nothing.

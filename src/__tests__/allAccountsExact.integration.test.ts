@@ -282,7 +282,7 @@ describe('December', () => {
     exact('December Amex purchase');
   });
 
-  it('the next card payment is logged on the Amex line by itself — no review needed', () => {
+  it('the next card payment is reviewed and linked to the Amex line', () => {
     at('2026-12-20T21:00:00');
     debit('Online', 20_000);
     credit('Amex', 20_000);
@@ -291,9 +291,10 @@ describe('December', () => {
       ndb(`LKR 20,000.00 debited from AC XXXXXXXX6796 on 20 Dec 2026 20:41 as CEFTS Outward Transfer. Avl Bal ${bal('Online')}`),
     );
     S().loadSmsDrafts();
-    // The card's account is linked to the Amex line, so it is 95%+ sure: logged
-    // without waiting in Smart Detect (see `autoConfirmSure`).
-    expect(S().smsDrafts.filter((d) => d.parsed.raw.includes('20,000.00'))).toHaveLength(0);
+    // The matched card stays a suggestion; the user confirms the transfer.
+    const payment = draft('20,000.00');
+    S().confirmDraft(payment.id, { subcategoryId: ids.amex, period: '2026-12' });
+    noDraft('20,000.00');
     const logged = [...S().history.transactions, ...[]].filter(
       (t) => t.subcategoryId === ids.amex && t.deletedAt == null && t.amountMinor === rs(20_000) && t.period === '2026-12',
     );

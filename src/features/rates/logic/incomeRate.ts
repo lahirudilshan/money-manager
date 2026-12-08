@@ -1,17 +1,18 @@
 /**
- * The USD rate one income converts at — the rate of the bank it is PAID INTO.
+ * The rate one foreign income converts at — the rate of the bank it is PAID INTO.
  *
- * A dollar salary wired to DFCC is credited at DFCC's TT buying rate, not at
- * whatever figure was typed into the form months ago. So the income's own
- * account decides the rate, and when that bank publishes none, the honest
- * stand-in is what banks are paying on average today — a real rate someone is
- * actually credited at, unlike mid-market, which no bank pays.
+ * A dollar (or dirham, or pound) salary wired to DFCC is credited at DFCC's TT
+ * buying rate for that currency, not at whatever figure was typed into the form
+ * months ago. So the income's own account decides the rate, and when that bank
+ * publishes none, the honest stand-in is what banks are paying on average
+ * today — a real rate someone is actually credited at, unlike mid-market,
+ * which no bank pays.
  *
  * Order, most specific first:
- *   1. the paid-into bank's TT buying rate;
+ *   1. the paid-into bank's TT buying rate for the currency;
  *   2. the average TT buying rate across every bank that published one;
  *   3. the market (mid) rate from the fetched rate table;
- *   4. the app's saved USD rate.
+ *   4. the app's saved USD rate (USD only).
  */
 
 import { resolveBankRates, roundRate, type BankRate } from './bankRates';
@@ -26,14 +27,17 @@ export interface IncomeRate {
   banks?: number;
 }
 
-export function incomeUsdRate(options: {
+export function incomeForeignRate(options: {
+  currency: string;
   /** `bankId` of the account the income is paid into, if any. */
   bankId: string | null | undefined;
+  /** The bank rows for THIS currency (empty when the source has none). */
   bankRates: readonly BankRate[];
   rates: RateTable;
   homeCurrency: string;
   savedUsdRate: number;
 }): IncomeRate | null {
+  const code = options.currency.toUpperCase();
   const resolved = resolveBankRates(options.bankRates).filter(
     (row) => row.ttBuying !== null && Number.isFinite(row.ttBuying) && row.ttBuying > 0,
   );
@@ -50,13 +54,24 @@ export function incomeUsdRate(options: {
     return { rate: roundRate(mean), source: 'average', banks: values.length };
   }
 
-  const market = rateBetween(options.rates, 'USD', options.homeCurrency);
-  if (market !== null && market > 1) return { rate: roundRate(market), source: 'market' };
+  const market = rateBetween(options.rates, code, options.homeCurrency);
+  if (market !== null && market > 0) return { rate: roundRate(market), source: 'market' };
 
-  if (Number.isFinite(options.savedUsdRate) && options.savedUsdRate > 0) {
+  if (code === 'USD' && Number.isFinite(options.savedUsdRate) && options.savedUsdRate > 0) {
     return { rate: roundRate(options.savedUsdRate), source: 'saved' };
   }
   return null;
+}
+
+/** The USD case of `incomeForeignRate` — kept for callers that only ever mean dollars. */
+export function incomeUsdRate(options: {
+  bankId: string | null | undefined;
+  bankRates: readonly BankRate[];
+  rates: RateTable;
+  homeCurrency: string;
+  savedUsdRate: number;
+}): IncomeRate | null {
+  return incomeForeignRate({ ...options, currency: 'USD' });
 }
 
 /** "DFCC's rate today", "Average of 12 banks today" — the caption under the field. */
@@ -67,7 +82,7 @@ export function describeIncomeRate(rate: IncomeRate, bankShortName: string | nul
     case 'average':
       return `${bankShortName ? `${bankShortName} publishes no rate — ` : ''}average of ${rate.banks} banks today`;
     case 'market':
-      return 'Market rate — no bank rates fetched yet';
+      return 'Market rate — no bank rate for it yet';
     case 'saved':
       return 'Your saved rate — no live rates yet';
   }

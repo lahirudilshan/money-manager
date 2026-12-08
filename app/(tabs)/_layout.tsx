@@ -19,10 +19,15 @@ export default function TabsLayout() {
       screenOptions={{ headerShown: false }}
     >
       <Tabs.Screen name="index" options={{ title: 'Home' }} />
-      <Tabs.Screen name="list" options={{ title: 'List' }} />
+      <Tabs.Screen name="transactions" options={{ title: 'Activity' }} />
+      <Tabs.Screen name="list" options={{ title: 'Budget' }} />
       <Tabs.Screen name="cards" options={{ title: 'Accounts' }} />
-      <Tabs.Screen name="loans" options={{ title: 'Loans' }} />
       <Tabs.Screen name="settings" options={{ title: 'Settings' }} />
+      {/*
+        Loans are liabilities: reached from Accounts (and Home), the way money
+        apps file them under accounts, rather than taking a dock slot.
+      */}
+      <Tabs.Screen name="loans" options={{ href: null }} />
       {/*
         Income is a managed screen reached from the dashboard and settings, not
         a primary destination — kept as a route but pulled off the dock.

@@ -156,6 +156,11 @@ export interface SmsDraft {
   id: string;
   parsed: ParsedSms;
   /**
+   * Who sent the message: a bank's short code, `'person'`, or null when the
+   * automation passed no Sender (or it was pasted). See smsSender.ts.
+   */
+  sender?: string | null;
+  /**
    * What the SMS looks like it was *for* (water, electricity, groceries…),
    * inferred from its text. Drives the pre-filtered suggestion list and the
    * chip shown on the row. Null when nothing recognisable matched.
@@ -185,13 +190,6 @@ export interface SmsDraft {
    * means the user must choose (and that choice is what teaches the system).
    */
   confidence: MatchConfidence;
-  /**
-   * Sure enough (95%+) to log WITHOUT asking: the user has confirmed this exact
-   * merchant to this line at least twice, or the payment went to an account
-   * number they linked to the bill. Never a move, never income (salary has its
-   * own rule), and a dated bill only near its usual amount. See `isAutoConfirmable`.
-   */
-  autoConfirm?: boolean;
   /**
    * Ranked category suggestions from the shared catalog, best first, at most
    * three. Empty when the catalog is off, unreachable, or knows this merchant.
@@ -1196,20 +1194,6 @@ export function reconcileSms(
       ? 'likely'
       : 'unknown';
 
-  const target = subcategoryId ? board.subcategories.find((sub) => sub.id === subcategoryId) : undefined;
-  const autoConfirm = isAutoConfirmable({
-    target,
-    viaBillAccount: Boolean(billTarget),
-    viaLearnedRule:
-      Boolean(learnedTarget) &&
-      learnedTarget === subcategoryId &&
-      learned.rule?.source === 'learned' &&
-      (learned.rule?.hitCount ?? 0) >= AUTO_CONFIRM_MIN_HITS,
-    interestOverride,
-    amountMinor: homeMinor,
-    direction: parsed.direction,
-  });
-
   return {
     id,
     parsed,
@@ -1219,7 +1203,6 @@ export function reconcileSms(
     foreign,
     matches,
     confidence,
-    autoConfirm,
     guesses,
     // Filled in asynchronously by the store once the catalog answers; the draft
     // is built synchronously so it can appear immediately, and reconciliation
@@ -1227,34 +1210,6 @@ export function reconcileSms(
     suggestions: [],
     createdAt: Date.now(),
   };
-}
-
-/** Times the user must have confirmed a merchant to a line before it is logged unasked. */
-export const AUTO_CONFIRM_MIN_HITS = 2;
-
-/**
- * 95%+ sure: log it without asking (see `SmsDraft.autoConfirm`). Spending
- * only — income has its own gate (`autoReceiveIncome`) and a move between the
- * user's accounts is never a line. A dated bill must be near its plan (half to
- * one-and-a-half times), so an unusual charge on a known merchant still asks.
- */
-export function isAutoConfirmable(input: {
-  target: { type: 'income' | 'expense'; frequency?: string | null; plannedMinor: number; name: string } | undefined;
-  viaBillAccount: boolean;
-  viaLearnedRule: boolean;
-  interestOverride: boolean;
-  amountMinor: number;
-  direction: string;
-}): boolean {
-  const { target } = input;
-  if (!target || input.interestOverride) return false;
-  if (!input.viaBillAccount && !input.viaLearnedRule) return false;
-  if (target.type !== 'expense' || input.direction !== 'debit') return false;
-  if (/\btransfers?\b/i.test(target.name)) return false;
-  if (target.frequency !== 'ongoing' && target.plannedMinor > 0) {
-    if (input.amountMinor < target.plannedMinor * 0.5 || input.amountMinor > target.plannedMinor * 1.5) return false;
-  }
-  return true;
 }
 
 /**

@@ -1,4 +1,6 @@
 import { Directory, File } from 'expo-file-system';
+import { draftCanCreateLine } from '~/features/sms/logic/hintCatalog';
+import { subcategoryRepo } from '~/db/repositories/board';
 import { canUse } from '~/features/budget/logic/plans';
 import type { AppState } from '~/store/useAppStore';
 import { detectDir, markLater, publishDetect } from '~/features/widgets/services/widgetSync';
@@ -37,8 +39,17 @@ export function logDraftFromLockScreen(get: () => AppState, draftId: string): Lo
   const draft = state.smsDrafts.find((d) => d.id === draftId);
   if (!draft) return 'missing';
   if (!canUse(state.plan, 'smartDetect')) return 'needs-choice';
+  // ATM cash is a move into the Cash wallet, never spending — same as Home.
+  if (draft.parsed.kind === 'atm' && draft.parsed.direction !== 'credit') {
+    state.moveDraftToWallet(draft.id);
+    return 'logged';
+  }
   if (draft.subcategoryId) {
     state.confirmDraft(draft.id);
+    return 'logged';
+  }
+  // Same as Home: a transfer in with no line to go on is money in to the account.
+  if (!draftCanCreateLine(draft, subcategoryRepo.allIncludingArchived()) && state.logDraftAsMoneyIn(draft.id)) {
     return 'logged';
   }
   return state.createLineForDraft(draft.id) === null ? 'needs-choice' : 'logged';

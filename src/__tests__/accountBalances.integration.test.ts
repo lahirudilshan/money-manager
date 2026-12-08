@@ -38,7 +38,8 @@ function at(iso: string) {
 
 function balances(): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const view of selectors.selectCardViews(S())) out[view.card.nickname!] = view.balanceMinor;
+  // The always-present Cash wallet (ensureCashWallet) is not part of these scenarios.
+  for (const view of selectors.selectCardViews(S())) if (view.card.id !== 'cash-wallet') out[view.card.nickname!] = view.balanceMinor;
   return out;
 }
 

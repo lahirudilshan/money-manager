@@ -48,6 +48,14 @@ export const CURRENCIES: readonly CurrencyOption[] = [
   { code: 'MYR', symbol: 'RM', name: 'Malaysian Ringgit', flag: '🇲🇾' },
   { code: 'QAR', symbol: 'ر.ق', name: 'Qatari Riyal', flag: '🇶🇦' },
   { code: 'SAR', symbol: 'ر.س', name: 'Saudi Riyal', flag: '🇸🇦' },
+  { code: 'KWD', symbol: 'KD', name: 'Kuwaiti Dinar', flag: '🇰🇼' },
+  { code: 'OMR', symbol: 'OMR', name: 'Omani Rial', flag: '🇴🇲' },
+  { code: 'BHD', symbol: 'BD', name: 'Bahraini Dinar', flag: '🇧🇭' },
+  { code: 'CNY', symbol: 'CN¥', name: 'Chinese Yuan', flag: '🇨🇳' },
+  { code: 'HKD', symbol: 'HK$', name: 'Hong Kong Dollar', flag: '🇭🇰' },
+  { code: 'SEK', symbol: 'kr', name: 'Swedish Krona', flag: '🇸🇪' },
+  { code: 'NOK', symbol: 'kr', name: 'Norwegian Krone', flag: '🇳🇴' },
+  { code: 'DKK', symbol: 'kr', name: 'Danish Krone', flag: '🇩🇰' },
 ];
 
 /** Look up an offered currency by code. */
@@ -79,6 +87,14 @@ const REGION_CURRENCY: Readonly<Record<string, string>> = {
   MY: 'MYR',
   QA: 'QAR',
   SA: 'SAR',
+  KW: 'KWD',
+  OM: 'OMR',
+  BH: 'BHD',
+  CN: 'CNY',
+  HK: 'HKD',
+  SE: 'SEK',
+  NO: 'NOK',
+  DK: 'DKK',
   // Euro area.
   AT: 'EUR',
   BE: 'EUR',

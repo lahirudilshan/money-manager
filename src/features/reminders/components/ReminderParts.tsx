@@ -2,14 +2,14 @@ import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { Glyph, Text } from '~/shared/components/ui';
 import { reminderRepo } from '~/db/repositories/reminders';
 import type { Reminder } from '~/db/schema';
 import { miniAppById } from '~/shared/lib/miniApps';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import type { ReminderSpec, ReminderStatus } from '../logic/reminders';
-import { ALERT_INFO, describeRepeat, formatRelative, formatWhen } from '../logic/wording';
+import { ALERT_INFO, describeRepeat, formatClock, formatDay, formatRelative, formatWhen } from '../logic/wording';
 import { toSpec } from '../services/reminderSync';
 
 type IconName = keyof typeof Ionicons.glyphMap;
@@ -141,41 +141,213 @@ export function OptionCards<T extends string>({
   );
 }
 
-/**
- * The phone's own date and time picker (compact: two small pills that open
- * the system calendar and clock), labelled.
- */
-export function DateTimeField({
+type PickerPart = 'date' | 'time';
+type OpenPicker = { row: 'start' | 'end'; part: PickerPart } | null;
+
+/** A grey pill holding a date or a time, like the iOS Calendar event editor. */
+function PickerPill({
   label,
-  value,
-  onChange,
-  mode = 'datetime',
-  minimumDate,
+  active,
+  onPress,
+  accessibilityLabel,
 }: {
   label: string;
-  value: Date;
-  onChange: (d: Date) => void;
-  mode?: 'datetime' | 'date' | 'time';
-  minimumDate?: Date;
+  active: boolean;
+  onPress: () => void;
+  accessibilityLabel: string;
 }) {
-  const { colors, space, mode: theme } = useTheme();
+  const { colors, radius, space } = useTheme();
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.md, minHeight: 44 }}>
-      <Text variant="body" tone="secondary">
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ expanded: active }}
+      hitSlop={4}
+      style={({ pressed }) => ({
+        paddingHorizontal: space.md,
+        paddingVertical: 7,
+        borderRadius: radius.sm,
+        backgroundColor: active ? colors.accentSoft : colors.surfaceSunken,
+        opacity: pressed ? 0.7 : 1,
+      })}
+    >
+      <Text variant="body" color={active ? colors.accentInk : colors.ink} style={{ fontVariant: ['tabular-nums'], fontWeight: active ? '700' : '500' }}>
         {label}
       </Text>
-      <DateTimePicker
-        value={value}
-        mode={mode}
-        display="compact"
-        minuteInterval={5}
-        minimumDate={minimumDate}
-        themeVariant={theme}
-        accentColor={colors.accent}
-        onChange={(_event, date) => {
-          if (date) onChange(date);
-        }}
-      />
+    </Pressable>
+  );
+}
+
+/** "1 h", "45 min", "1 h 30 min", "2 days". */
+function describeLength(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  if (min < 60) return `${min} min`;
+  if (min < 24 * 60) {
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+  const days = Math.round(min / (24 * 60));
+  return `${days} ${days === 1 ? 'day' : 'days'}`;
+}
+
+/**
+ * Starts and Ends, each a date pill and a time pill — tap one and the calendar
+ * or the clock opens right under it (iOS Calendar style). Ends is optional:
+ * "None" until tapped, and the small cross takes it away again.
+ */
+export function StartEndPicker({
+  start,
+  end,
+  onChangeStart,
+  onChangeEnd,
+}: {
+  start: Date;
+  end: Date | null;
+  onChangeStart: (d: Date) => void;
+  onChangeEnd: (d: Date | null) => void;
+}) {
+  const { colors, space, mode: theme } = useTheme();
+  const [open, setOpen] = useState<OpenPicker>(null);
+  const now = Date.now();
+  const ios = Platform.OS === 'ios';
+
+  const toggle = (row: 'start' | 'end', part: PickerPart) =>
+    setOpen((o) => (o && o.row === row && o.part === part ? null : { row, part }));
+
+  /** Keep the clock when the day changes and the day when the clock changes. */
+  const merge = (base: Date, picked: Date, part: PickerPart) => {
+    const d = new Date(base);
+    if (part === 'date') d.setFullYear(picked.getFullYear(), picked.getMonth(), picked.getDate());
+    else d.setHours(picked.getHours(), picked.getMinutes(), 0, 0);
+    return d;
+  };
+
+  const apply = (row: 'start' | 'end', part: PickerPart, picked: Date) => {
+    if (row === 'start') {
+      const next = merge(start, picked, part);
+      onChangeStart(next);
+      // Moving the start carries the end along, the same length after it.
+      if (end) {
+        const length = end.getTime() - start.getTime();
+        onChangeEnd(new Date(next.getTime() + (length > 0 ? length : 60 * 60_000)));
+      }
+    } else if (end) {
+      onChangeEnd(merge(end, picked, part));
+    }
+  };
+
+  const picker = (row: 'start' | 'end') => {
+    if (!open || open.row !== row) return null;
+    const value = row === 'start' ? start : end;
+    if (!value) return null;
+    const { part } = open;
+    return (
+      <View style={{ alignItems: ios && part === 'time' ? 'center' : 'stretch', paddingTop: space.xs }}>
+        <DateTimePicker
+          value={value}
+          mode={part}
+          display={ios ? (part === 'date' ? 'inline' : 'spinner') : 'default'}
+          minuteInterval={5}
+          minimumDate={row === 'end' && part === 'date' ? start : undefined}
+          themeVariant={theme}
+          accentColor={colors.accent}
+          onChange={(event, date) => {
+            // Android shows a dialog: it closes itself, so drop the open state.
+            if (!ios) setOpen(null);
+            if (event.type === 'dismissed' || !date) return;
+            apply(row, part, date);
+          }}
+        />
+      </View>
+    );
+  };
+
+  const rowStyle = { flexDirection: 'row' as const, alignItems: 'center' as const, justifyContent: 'space-between' as const, gap: space.md, minHeight: 48 };
+  const endBeforeStart = end != null && end.getTime() <= start.getTime();
+
+  return (
+    <View>
+      <View style={rowStyle}>
+        <Text variant="body">Starts</Text>
+        <View style={{ flexDirection: 'row', gap: space.sm }}>
+          <PickerPill
+            label={formatDay(start.getTime(), now)}
+            active={open?.row === 'start' && open.part === 'date'}
+            onPress={() => toggle('start', 'date')}
+            accessibilityLabel={`Start date, ${formatDay(start.getTime(), now)}`}
+          />
+          <PickerPill
+            label={formatClock(start.getTime())}
+            active={open?.row === 'start' && open.part === 'time'}
+            onPress={() => toggle('start', 'time')}
+            accessibilityLabel={`Start time, ${formatClock(start.getTime())}`}
+          />
+        </View>
+      </View>
+      {picker('start')}
+
+      <View style={{ height: 1, backgroundColor: colors.hairline, marginVertical: space.xs }} />
+
+      <View style={rowStyle}>
+        <View style={{ gap: 2 }}>
+          <Text variant="body">Ends</Text>
+          {end && !endBeforeStart ? (
+            <Text variant="caption" tone="secondary">
+              {describeLength(end.getTime() - start.getTime())}
+            </Text>
+          ) : null}
+        </View>
+        {end ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+            <PickerPill
+              label={formatDay(end.getTime(), now)}
+              active={open?.row === 'end' && open.part === 'date'}
+              onPress={() => toggle('end', 'date')}
+              accessibilityLabel={`End date, ${formatDay(end.getTime(), now)}`}
+            />
+            <PickerPill
+              label={formatClock(end.getTime())}
+              active={open?.row === 'end' && open.part === 'time'}
+              onPress={() => toggle('end', 'time')}
+              accessibilityLabel={`End time, ${formatClock(end.getTime())}`}
+            />
+            <Pressable
+              onPress={() => {
+                onChangeEnd(null);
+                if (open?.row === 'end') setOpen(null);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Remove end time"
+              hitSlop={8}
+            >
+              <Ionicons name="close-circle" size={20} color={colors.inkMuted} />
+            </Pressable>
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => {
+              onChangeEnd(new Date(start.getTime() + 60 * 60_000));
+              setOpen({ row: 'end', part: 'time' });
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Add an end time"
+            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, opacity: pressed ? 0.6 : 1 })}
+          >
+            <Text variant="body" tone="secondary">
+              None
+            </Text>
+            <Ionicons name="add-circle" size={20} color={colors.accent} />
+          </Pressable>
+        )}
+      </View>
+      {picker('end')}
+      {endBeforeStart ? (
+        <Text variant="caption" color={colors.danger} style={{ fontWeight: '700' }}>
+          Ends before it starts
+        </Text>
+      ) : null}
     </View>
   );
 }

@@ -193,6 +193,7 @@ function nextFireDate(dueDay: number, daysBefore: number, from: Date): Date {
 
 const MAINTENANCE_PREFIX = 'maint:';
 const CYCLE_PREFIX = 'cycle:';
+const OFFER_PREFIX = 'offer:';
 /** The Reminders add-on — see features/reminders/logic/schedule.ts. */
 const REMINDER_PREFIX = 'rem:';
 
@@ -632,4 +633,58 @@ export function onNotificationRoute(navigate: (route: string) => void): () => vo
     cancelled = true;
     remove?.();
   };
+}
+
+/**
+ * Rebuild the "offer ends tomorrow" reminders. Replaces only its own
+ * (`offer:`), never asks for permission. Pass [] to clear them.
+ */
+export async function syncOfferReminders(reminders: readonly DayReminder[]): Promise<number> {
+  try {
+    const Notifications = await loadNotifications();
+    if (!Notifications) return 0;
+    await cancelScheduled(Notifications, (id) => id.startsWith(OFFER_PREFIX));
+    if (reminders.length === 0) return 0;
+    const permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted) return 0;
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('offers', {
+        name: 'Offers',
+        importance: Notifications.AndroidImportance.DEFAULT,
+      });
+    }
+    const now = Date.now();
+    // iOS keeps 64 pending notifications for the whole app — offers get a few.
+    const upcoming = reminders.filter((r) => r.fireAt.getTime() > now).slice(0, 8);
+    for (const r of upcoming) {
+      await Notifications.scheduleNotificationAsync({
+        identifier: `${OFFER_PREFIX}${r.key}`,
+        content: { title: r.title, body: r.body, data: { route: r.route } },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: r.fireAt, channelId: 'offers' },
+      });
+    }
+    return upcoming.length;
+  } catch (error) {
+    lastFailureReason = String(error);
+    return 0;
+  }
+}
+
+/**
+ * "New offer for you" — sent the moment a promo that applies to the user
+ * arrives. Silent without permission; the caller rations it (see store).
+ */
+export async function notifyNewOffer(title: string, body: string): Promise<void> {
+  try {
+    const Notifications = await loadNotifications();
+    if (!Notifications) return;
+    const permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted) return;
+    await Notifications.scheduleNotificationAsync({
+      content: { title, body, data: { route: '/offers' } },
+      trigger: null,
+    });
+  } catch (error) {
+    lastFailureReason = String(error);
+  }
 }

@@ -208,6 +208,8 @@ const DDL = [
     default_frequency TEXT NOT NULL DEFAULT 'monthly',
     sort_order INTEGER NOT NULL DEFAULT 0,
     archived_at INTEGER,
+    -- Tracked, not budgeted; NULL = never asked. See schema.ts.
+    track_only INTEGER,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
@@ -354,6 +356,7 @@ CREATE TABLE IF NOT EXISTS category_states (
     card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
     foreign_amount REAL,
     foreign_rate REAL,
+    foreign_currency TEXT,
     icon TEXT NOT NULL DEFAULT 'cash-outline',
     color TEXT NOT NULL DEFAULT '#0F8A4D',
     is_active INTEGER NOT NULL DEFAULT 1,
@@ -649,6 +652,9 @@ CREATE TABLE IF NOT EXISTS category_states (
     amount_minor INTEGER NOT NULL,
     direction TEXT NOT NULL DEFAULT 'lent',
     method TEXT NOT NULL DEFAULT 'cash',
+    card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
+    card_leg TEXT,
+    account_amount_minor INTEGER,
     lent_on INTEGER NOT NULL,
     -- Nullable: a loan with no promised date never becomes a reminder.
     due_on INTEGER,
@@ -667,6 +673,9 @@ CREATE TABLE IF NOT EXISTS category_states (
     loan_id TEXT NOT NULL REFERENCES buddy_loans(id) ON DELETE CASCADE,
     amount_minor INTEGER NOT NULL,
     paid_on INTEGER NOT NULL,
+    card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
+    card_leg TEXT,
+    account_amount_minor INTEGER,
     image_uri TEXT,
     note TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
@@ -701,6 +710,41 @@ CREATE TABLE IF NOT EXISTS category_states (
   // column is added by `ensureAdditiveColumns`, which runs after this DDL — so
   // indexing it here would fail on exactly the devices that need the migration.
   // They are created alongside the column instead.
+  // A bill's account named by the user — see `billAccounts` in schema.ts.
+  `CREATE TABLE IF NOT EXISTS bill_accounts (
+    id TEXT PRIMARY KEY NOT NULL,
+    account_key TEXT NOT NULL,
+    account_number TEXT NOT NULL,
+    biller TEXT,
+    nickname TEXT,
+    house_id TEXT REFERENCES houses(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
+    deleted_at INTEGER
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS bill_accounts_key_idx ON bill_accounts(account_key)`,
+  // Offers read from promotion SMS — see `offers` in schema.ts.
+  `CREATE TABLE IF NOT EXISTS offers (
+    id TEXT PRIMARY KEY NOT NULL,
+    merchant TEXT,
+    headline TEXT NOT NULL,
+    discount TEXT,
+    valid_from TEXT,
+    valid_until TEXT,
+    bank_id TEXT,
+    code TEXT,
+    raw TEXT NOT NULL,
+    for_you INTEGER NOT NULL DEFAULT 0,
+    saved_at INTEGER,
+    dismissed_at INTEGER,
+    received_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    -- Tombstone for sync; NULL means live. See the timestamps helper in schema.ts.
+    deleted_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS offers_until_idx ON offers(valid_until)`,
   // Learned merchant -> line associations; see `merchantRules` in schema.ts.
   `CREATE TABLE IF NOT EXISTS merchant_rules (
     id TEXT PRIMARY KEY NOT NULL,
@@ -745,6 +789,8 @@ CREATE TABLE IF NOT EXISTS category_states (
     from_leg TEXT,
     to_leg TEXT,
     note TEXT,
+    -- The bank's published rate when a currency conversion was recorded.
+    standard_rate REAL,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     deleted_at INTEGER
@@ -839,6 +885,7 @@ CREATE TABLE IF NOT EXISTS category_states (
     account TEXT,
     occurred_on TEXT,
     occurred_at TEXT,
+    sender TEXT,
     received_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     resolved_at INTEGER,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
@@ -873,6 +920,23 @@ CREATE TABLE IF NOT EXISTS category_states (
   // rather than drawing the same month on the chart twice.
   `CREATE UNIQUE INDEX IF NOT EXISTS meter_readings_account_period_idx
      ON meter_readings(account_number, period)`,
+  // Bills the biller says are owed — see `billNotices` in schema.ts.
+  `CREATE TABLE IF NOT EXISTS bill_notices (
+    id TEXT PRIMARY KEY NOT NULL,
+    biller TEXT NOT NULL,
+    account_number TEXT,
+    amount_minor INTEGER NOT NULL,
+    currency TEXT,
+    due_on TEXT,
+    period TEXT,
+    subcategory_id TEXT,
+    source TEXT NOT NULL DEFAULT 'sms',
+    noticed_at INTEGER NOT NULL,
+    dismissed_at INTEGER,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    deleted_at INTEGER
+  )`,
   // A thing that gets used up and replaced. Generic on purpose: the gap between
   // replacements is the same measurement whatever the item is.
   `CREATE TABLE IF NOT EXISTS tracked_items (
@@ -1448,6 +1512,17 @@ function ensureColumn(table: string, column: string, ddl: string): boolean {
 }
 
 function ensureAdditiveColumns(): void {
+  /*
+   * The currency of a foreign income ("EUR", "AED"). Null on every existing
+   * row means USD — the only foreign currency the income form offered before.
+   */
+  if (expoDb.getFirstSync(`SELECT name FROM sqlite_master WHERE type='table' AND name='incomes'`)) {
+    ensureColumn('incomes', 'foreign_currency', 'foreign_currency TEXT');
+  }
+  // Who sent a queued SMS (bank short code or 'person') — see smsSender.ts.
+  if (expoDb.getFirstSync(`SELECT name FROM sqlite_master WHERE type='table' AND name='sms_inbox'`)) {
+    ensureColumn('sms_inbox', 'sender', 'sender TEXT');
+  }
   const hasCards = expoDb.getFirstSync(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='cards'`,
   );
@@ -1559,6 +1634,8 @@ function ensureAdditiveColumns(): void {
       'default_frequency',
       "default_frequency TEXT NOT NULL DEFAULT 'monthly'",
     );
+    // Tracked, not budgeted — see `categories.trackOnly` in schema.ts.
+    ensureColumn('categories', 'track_only', 'track_only INTEGER');
   }
 
   const hasSubcategories = expoDb.getFirstSync(
@@ -1714,6 +1791,25 @@ function ensureAdditiveColumns(): void {
     ensureColumn('account_moves', 'from_leg', 'from_leg TEXT');
     ensureColumn('account_moves', 'to_leg', 'to_leg TEXT');
     ensureColumn('account_moves', 'note', 'note TEXT');
+    ensureColumn('account_moves', 'standard_rate', 'standard_rate REAL');
+  }
+
+  const hasBuddyLoans = expoDb.getFirstSync(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='buddy_loans'`,
+  );
+  if (hasBuddyLoans) {
+    ensureColumn('buddy_loans', 'card_id', 'card_id TEXT REFERENCES cards(id) ON DELETE SET NULL');
+    ensureColumn('buddy_loans', 'card_leg', 'card_leg TEXT');
+    ensureColumn('buddy_loans', 'account_amount_minor', 'account_amount_minor INTEGER');
+  }
+
+  const hasBuddyRepayments = expoDb.getFirstSync(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='buddy_repayments'`,
+  );
+  if (hasBuddyRepayments) {
+    ensureColumn('buddy_repayments', 'card_id', 'card_id TEXT REFERENCES cards(id) ON DELETE SET NULL');
+    ensureColumn('buddy_repayments', 'card_leg', 'card_leg TEXT');
+    ensureColumn('buddy_repayments', 'account_amount_minor', 'account_amount_minor INTEGER');
   }
 
   const hasCheckpoints = expoDb.getFirstSync(
@@ -1762,6 +1858,8 @@ function ensureTombstoneColumns(): void {
 const SYNCED_TABLES = [
   'cards',
   'houses',
+  'bill_accounts',
+  'offers',
   'loans',
   'categories',
   'subcategories',
@@ -1804,6 +1902,7 @@ const SYNCED_TABLES = [
   'reminders',
   'reminder_events',
   'meter_readings',
+  'bill_notices',
   /*
    * `sms_inbox` is here for a different reason from the rest.
    *

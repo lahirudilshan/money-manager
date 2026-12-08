@@ -30,8 +30,9 @@ describe('region to currency', () => {
   });
 
   it('returns null for an unrecognised region so the user is asked', () => {
-    // Norway is real and unsupported: guessing would label kroner as dollars.
-    expect(defaultCurrencyForRegion('NO')).toBeNull();
+    // Iceland is real and unsupported: guessing would label krónur as dollars.
+    expect(defaultCurrencyForRegion('IS')).toBeNull();
+    expect(defaultCurrencyForRegion('NO')).toBe('NOK');
     expect(defaultCurrencyForRegion('ZZ')).toBeNull();
   });
 

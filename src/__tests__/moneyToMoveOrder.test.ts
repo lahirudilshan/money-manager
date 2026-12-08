@@ -30,12 +30,16 @@ const CARDS = [
   { id: 'card-small', nickname: 'Small', bankName: 'A' },
   { id: 'card-big', nickname: 'Big', bankName: 'B' },
   { id: 'card-mid', nickname: 'Mid', bankName: 'C' },
+  { id: 'card-empty', nickname: 'Empty', bankName: 'D' },
+  { id: 'credit', nickname: 'Credit', bankName: 'E', isCard: true },
 ];
 
 const LINES = [
   { id: 'l-small', categoryId: 'cat', cardId: 'card-small', plannedMinor: 5_000_00 },
   { id: 'l-big', categoryId: 'cat', cardId: 'card-big', plannedMinor: 90_000_00 },
   { id: 'l-mid', categoryId: 'cat', cardId: 'card-mid', plannedMinor: 40_000_00 },
+  { id: 'l-card-payment', categoryId: 'cat', cardId: 'card-small', plannedMinor: 30_000_00, paysCardId: 'credit' },
+  { id: 'l-credit', categoryId: 'cat', cardId: 'credit', plannedMinor: 80_000_00 },
 ];
 
 function buildState(transferred: string[] = []): AppState {
@@ -46,7 +50,7 @@ function buildState(transferred: string[] = []): AppState {
     cards: CARDS.map((c) => ({
       ...c,
       bankId: null,
-      isCard: false,
+      isCard: c.isCard ?? false,
       currency: null,
       openingBalanceMinor: 0,
       targetMinor: null,
@@ -113,7 +117,7 @@ const order = (state: AppState) =>
   selectAccountTransfers(state).map((row) => row.card.id);
 
 describe('the order of the accounts list', () => {
-  it('is by planned amount, biggest first', () => {
+  it('lists only fundable bank accounts, ordered by planned amount', () => {
     expect(order(buildState())).toEqual(['card-big', 'card-mid', 'card-small']);
   });
 
@@ -136,6 +140,8 @@ describe('the order of the accounts list', () => {
     const big = rows.find((r) => r.card.id === 'card-big')!;
     expect(big.toTransferMinor).toBe(0);
     expect(big.movedMinor).toBe(90_000_00);
+    const small = rows.find((r) => r.card.id === 'card-small')!;
+    expect(small.plannedMinor).toBe(35_000_00);
     // An untouched account is unaffected.
     expect(rows.find((r) => r.card.id === 'card-mid')!.toTransferMinor).toBe(40_000_00);
   });
@@ -146,4 +152,5 @@ describe('the order of the accounts list', () => {
     const tied = buildState();
     expect(order(tied)).toEqual(order(tied));
   });
+
 });

@@ -85,7 +85,7 @@ export function AddAccountSheet({
     const created = state.addCard({
       // The bank IS the fallback identity — `accountLabel` leads with it when
       // no nickname is given, so there is nothing to copy into a second field.
-      kind: 'bank',
+      kind: brand.id === 'cash' ? 'wallet' : 'bank',
       bankId: brand.id,
       bankName: brand.name,
       nickname: nickname.trim() || null,

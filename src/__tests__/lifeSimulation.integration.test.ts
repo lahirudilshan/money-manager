@@ -150,7 +150,13 @@ class Model {
    */
   sms(acct: string, render: (bal: number) => string, intent: Intent, homeMinor?: number) {
     this.pending.push({ day: this.day(this.cursor), render, acct, at: this.cursor, upTo: this.bankLog.length, intent, homeMinor: homeMinor ?? null });
-    if (intent.kind === 'line' && homeMinor != null) this.book(intent.line, intent.period, homeMinor);
+    if (
+      intent.kind === 'line' &&
+      homeMinor != null &&
+      !S().subcategories.find((line) => line.name === intent.line)?.paysCardId
+    ) {
+      this.book(intent.line, intent.period, homeMinor);
+    }
     if (intent.kind === 'split') for (const p of intent.parts) this.book(p.line, pk(this.cursor), p.minor);
   }
   finish() {
@@ -662,7 +668,9 @@ function live(p: Persona, mode: 'sms' | 'manual' | 'both' = 'sms'): string[] {
       S().setPeriod(month);
       const totals = selectors.selectBoardTotals(S());
       const subs = S().subcategories.filter((s) => !s.archivedAt);
-      const spent = subs.filter((s) => s.type !== 'income').reduce((sum, s) => sum + (m.boardAsOf(s.name, month, eod) ?? 0), 0);
+      const spent = subs
+        .filter((s) => s.type !== 'income' && !s.paysCardId)
+        .reduce((sum, s) => sum + (m.boardAsOf(s.name, month, eod) ?? 0), 0);
       if (totals.paidMinor !== spent) problems.push(`${month} SPENT: app ${totals.paidMinor / 100} vs real ${spent / 100}`);
       const income = subs
         .filter((s) => s.type === 'income' && !/\btransfers?\b/i.test(s.name))
@@ -672,7 +680,7 @@ function live(p: Persona, mode: 'sms' | 'manual' | 'both' = 'sms'): string[] {
       // The plan's rule (planning.effectiveAmount): a paid bill counts at what it
       // cost; a spending budget at the larger of budget and spent.
       const planned = subs
-        .filter((s) => s.type !== 'income')
+        .filter((s) => s.type !== 'income' && !s.paysCardId)
         .reduce((sum, s) => {
           const real = m.boardAsOf(s.name, month, eod);
           if (s.frequency === 'ongoing') return sum + Math.max(s.plannedMinor, real ?? 0);
@@ -686,6 +694,16 @@ function live(p: Persona, mode: 'sms' | 'manual' | 'both' = 'sms'): string[] {
         client.expoDb.execSync(`VACUUM INTO '${file}'`);
       }
       const views = selectors.selectCardViews(S());
+      // "To pay from here" lists what it is made of: the rows must add
+      // up to it exactly, each row a real line of this account, largest first.
+      for (const v of views) {
+        const rows = v.committedLines;
+        const total = rows.reduce((t, l) => t + l.amountMinor, 0);
+        if (total !== v.committedMinor) problems.push(`${month} ${v.card.nickname} still-to-pay rows ${total / 100} vs ${v.committedMinor / 100}`);
+        if (rows.some((l, i) => l.amountMinor <= 0 || (i > 0 && l.amountMinor > rows[i - 1].amountMinor))) problems.push(`${month} ${v.card.nickname} still-to-pay rows unordered or empty`);
+        if (rows.some((l) => !S().subcategories.some((s) => s.id === l.subcategoryId && s.type !== 'income'))) problems.push(`${month} ${v.card.nickname} still-to-pay row is not a bill line`);
+        if (!v.card.isCard && v.shortMinor !== Math.max(0, v.committedMinor - v.balanceMinor)) problems.push(`${month} ${v.card.nickname} short ${v.shortMinor / 100} ≠ committed − balance`);
+      }
       for (const acct of m.accounts()) {
         const [nick, leg] = acct.split(':');
         const v = views.find((x) => x.card.nickname === nick)!;

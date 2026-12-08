@@ -1453,6 +1453,128 @@ function statementBiller(text: string): string {
 }
 
 /**
+ * A biller's PAYMENT REMINDER — money owed, not money moved.
+ *
+ *   PAYMENT REMINDER  A/C No: 4818257605.
+ *   Our records indicate an outstanding amount of Rs. 9,583.81 on your
+ *   electricity account for the month of NOV 2026. Please pay this amount
+ *   before 2026-12-16 to avoid delay interest of Rs. 90.81.
+ *
+ * Seen on the user's phone 2026-12-06 as "Couldn't read this message": the
+ * classifier is an allowlist of MOVEMENTS, and a reminder moves nothing, so
+ * the one message that states the bill and its deadline was simply lost.
+ *
+ * Read on its own, before the classifier, and narrowly:
+ *   - a completed-movement verb vetoes it (a debit alert that quotes a due
+ *     amount is a transaction — see COMPLETED_MOVEMENT);
+ *   - it needs BOTH an owed-money cue and a pay-by DATE;
+ *   - the amount must sit on an owed-money LABEL ("outstanding amount of",
+ *     "amount due"). Never the first figure: this very message also states a
+ *     90.81 delay interest, and guessing would show the wrong bill.
+ */
+export interface BillReminder {
+  amountMinor: Minor;
+  /** ISO "YYYY-MM-DD" to pay by. */
+  dueOn: string;
+  /** "YYYY-MM" the bill is for, when it says ("for the month of NOV 2026"). */
+  period: string | null;
+  accountNumber: string | null;
+  biller: string;
+}
+
+const OWED_LABEL = String.raw`\b(?:outstanding\s+(?:amount|balance|bill|dues?)|(?:amount|bill|balance)\s+(?:due|outstanding|payable)|due\s+amount|arrears)\b`;
+const OWED_CUE = new RegExp(String.raw`\bpayment\s+reminder\b|${OWED_LABEL}`, 'i');
+const OWED_AMOUNT = new RegExp(
+  String.raw`${OWED_LABEL}\s*(?:of|is|:|-)?\s*(?:Rs\.?|LKR)\s*([\d,]+(?:\.\d{1,2})?)`,
+  'i',
+);
+
+/** Rows only a full utility statement prints. */
+const STATEMENT_LEDGER = /\bB\/F\b|\bmonthly\s+bill\b|\breading\b|\bpayments?\s*:/i;
+
+/** "pay … before 2026-12-16", "due on 16/12/2026", "on or before 16 Dec 2026". */
+const PAY_BY = /\b(?:before|by|due\s+(?:on|by|date)|on\s+or\s+before|deadline)\b\s*:?\s*/gi;
+
+export function extractBillReminder(text: string): BillReminder | null {
+  if (typeof text !== 'string' || !OWED_CUE.test(text)) return null;
+  if (COMPLETED_MOVEMENT.test(text)) return null;
+  /*
+   * A full LEDGER statement (B/F, payments, meter reading, monthly bill) is
+   * read as a statement — it owns its own fields, and its one "by <date>"
+   * belongs to the previous bill's outstanding. A short "amount due … pay
+   * before" message is a reminder even though it says "amount due".
+   */
+  if (STATEMENT_LEDGER.test(text) && extractStatementBill(text) !== null) return null;
+
+  const amount = text.match(OWED_AMOUNT);
+  const amountMinor = amount ? amountBodyToMinor(amount[1]) : null;
+  if (amountMinor === null || !(amountMinor > 0)) return null;
+
+  let dueOn: string | null = null;
+  for (const cue of text.matchAll(PAY_BY)) {
+    // The date must FOLLOW the cue closely — "by" also appears in prose.
+    const start = cue.index! + cue[0].length;
+    const after = text.slice(start, start + 24);
+    const date = /^\d/.test(after) ? extractDate(after) : null;
+    if (date) {
+      dueOn = date;
+      break;
+    }
+  }
+  if (!dueOn) return null;
+
+  const month = text.match(/\bfor\s+(?:the\s+)?(?:month\s+of\s+)?([A-Za-z]{3})[a-z]*[\s,-]+(\d{4})\b/i);
+  const monthNumber = month ? MONTHS[month[1].toLowerCase()] : undefined;
+  return {
+    amountMinor,
+    dueOn,
+    period: month && monthNumber ? `${month[2]}-${monthNumber}` : null,
+    accountNumber: billAccountOf(text)?.digits ?? null,
+    biller: billerFromText(text),
+  };
+}
+
+/**
+ * The customer's account on a bill or reminder — "A/C No: 4818257605",
+ * "Acc 214153245", "Account 0123456789". Where it sits, so a template can
+ * slot it.
+ */
+export function billAccountOf(text: string): { digits: string; start: number; end: number } | null {
+  const m = text.match(/\b(?:A\/?C|Acc(?:ount)?)\s*(?:No)?\.?\s*[:.#]?\s*(\d{6,})/i);
+  if (!m) return null;
+  const end = m.index! + m[0].length;
+  return { digits: m[1], start: end - m[1].length, end };
+}
+
+/** The biller by name, else by what is owed for — never a guess between two. */
+export function billerFromText(text: string): string {
+  const named = statementBiller(text);
+  if (named !== 'Utility bill') return named;
+  if (/\belectric(?:ity)?\b/i.test(text)) return 'Electricity bill';
+  if (/\bwater\b/i.test(text)) return 'Water bill';
+  const telco = text.match(/\b(dialog|mobitel|hutch|airtel|slt)\b/i);
+  if (telco) return `${telco[1].length <= 3 ? telco[1].toUpperCase() : telco[1][0].toUpperCase() + telco[1].slice(1).toLowerCase()} bill`;
+  if (/\b(?:telephone|broadband|internet|mobile)\b/i.test(text)) return 'Phone & internet bill';
+  return 'Bill';
+}
+
+/** A reminder as the queue's ParsedSms: a bill, owed by `date`, from `merchant`. */
+function reminderAsParsed(reminder: BillReminder, text: string): ParsedSms {
+  return {
+    direction: 'bill',
+    kind: 'utility',
+    amountMinor: reminder.amountMinor,
+    currency: /\bLKR\b|\bRs\b/i.test(text) ? 'LKR' : null,
+    merchant: reminder.biller,
+    account: reminder.accountNumber ?? '',
+    date: reminder.dueOn,
+    time: null,
+    balance: null,
+    raw: text,
+  };
+}
+
+/**
  * Billers whose payment receipts say "received to <NAME> A/C". A closed list:
  * "payment received to A/C" from a BANK means money arrived, and only the
  * biller's name in that slot says it is the user's own payment going out.
@@ -1953,6 +2075,13 @@ function parseBuiltIn(input: string): ParsedSms | null {
    * they cost nothing and each encodes a real message that once slipped
    * through — but the classifier is what actually holds the line.
    */
+  /*
+   * A payment reminder is read before the classifier, which only lets
+   * MOVEMENTS through and so rejected it — see `extractBillReminder`.
+   */
+  const reminder = extractBillReminder(text);
+  if (reminder) return reminderAsParsed(reminder, text);
+
   if (!classifySms(text).isTransaction) return null;
 
   if (firstMatch(OTP_DELIVERY_PATTERNS, text)) return null;

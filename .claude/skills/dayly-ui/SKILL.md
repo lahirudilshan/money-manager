@@ -46,9 +46,16 @@ Type      system font (SF Pro). hero 40/800/-1.4 · display 30/800/-0.9 · title
 ## Rules
 1. Screens sit on canvas. Content sits in cards: surface, 1px hairline border,
    radius lg, shadow card, padding lg. Screen gutter lg; sections gap lg; rows padding md.
-2. The gradient appears in three places only: the dashboard hero card (radius xl,
+2. The brand gradient appears in three places only: the dashboard hero card (radius xl,
    shadow lifted, padding xl), the ONE primary button per view, and the centre "+" of
-   the floating pill tab bar. Never use it for decoration or backgrounds.
+   the floating pill tab bar. Every OTHER screen's top card is a gradient hero in
+   that screen's own pair: `HERO_GRADIENTS` in src/shared/theme (activity graphite,
+   budget emerald→teal, accounts navy→sky, income green→lime, loans wine→rose,
+   settings ocean→teal; no orange or indigo;
+   light + dark), content in `ON_GRADIENT` (white ink, glass tiles, light
+   positive/negative/warning). A new screen with a top card gets a new pair there.
+   Only over-budget swaps in a HEALTH_VISUALS gradient (magenta).
+   Never use a gradient for any other decoration or background.
 3. Status is its own colour family, never the accent, and never colour alone:
    pending = ellipse-outline + "PENDING", transferred = arrow-forward-circle +
    "TRANSFERRED", paid = checkmark-circle + "PAID". Pills: soft background, radius pill,

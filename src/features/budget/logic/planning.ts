@@ -46,6 +46,8 @@ export interface PlannedCategory {
    * exceed the income it was supposed to be measured against.
    */
   type?: 'income' | 'expense';
+  /** Card-payoff lines represent account transfers, not category spending. */
+  paysCardId?: string | null;
   /**
    * How often the line recurs. Needed so a yearly bill can be spread across the
    * months it is actually saved for, rather than counted at full value every
@@ -135,12 +137,11 @@ export function monthlyAmountOf(category: PlannedCategory, amount: Minor): Minor
 }
 
 /**
- * True for a line that represents money leaving — everything except an income
- * line. Untyped lines are treated as expenses, which is the historic default
- * and keeps old callers behaving exactly as before.
+ * True for category spending, excluding both income and linked card-payoff
+ * transfers. Untyped lines keep the historic expense default.
  */
 export function isSpend(category: PlannedCategory): boolean {
-  return category.type !== 'income';
+  return category.type !== 'income' && !category.paysCardId;
 }
 
 /** Toggle a bill between pending and paid — the only two states it has. */
@@ -279,11 +280,17 @@ export function summariseCategory(
   const actualTotal = sumMinor(
     spend.map((s) => monthlyAmountOf(s, s.actualMinor ?? 0)),
   );
-  const incomeLines = applicable.filter((s) => !isSpend(s));
+  const incomeLines = applicable.filter((s) => s.type === 'income');
   const incomeMinor = sumMinor(incomeLines.map(monthlyAmount));
   const income = {
     expectedMinor: sumMinor(incomeLines.map((s) => monthlyAmountOf(s, s.plannedMinor))),
-    receivedMinor: sumMinor(incomeLines.map((s) => s.actualMinor ?? 0)),
+    /*
+     * A line ticked received with no amount logged counts at its plan — else
+     * the bar stayed empty while the count read "1/1 received".
+     */
+    receivedMinor: sumMinor(
+      incomeLines.map((s) => s.actualMinor ?? (s.status === 'paid' ? monthlyAmountOf(s, s.plannedMinor) : 0)),
+    ),
     /*
      * Received = settled: ticked, or what arrived reached what was planned. Any
      * amount at all read "1/1 received" for a freelancer with 136K of a 150K

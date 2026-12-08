@@ -17,6 +17,7 @@ import {
 } from '~/shared/components/ui';
 import { Screen } from '~/shared/components/Screen';
 import { AmountField } from '~/shared/components/forms';
+import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { ImageUploader } from '~/shared/components/ImageUploader';
 import {
@@ -319,8 +320,17 @@ export default function BuddyLoanDetail() {
         currency={currency}
         suggested={left}
         onClose={() => setLogging(false)}
-        onSave={(amountMinor, paidOn, imageUri, note) => {
-          addBuddyRepayment({ loanId: loan.id, amountMinor, paidOn, imageUri, note });
+        onSave={(amountMinor, paidOn, imageUri, note, cardId) => {
+          addBuddyRepayment({
+            loanId: loan.id,
+            amountMinor,
+            paidOn,
+            imageUri,
+            note,
+            cardId,
+            cardLeg: null,
+            accountAmountMinor: null,
+          });
           setLogging(false);
         }}
       />
@@ -636,12 +646,21 @@ function LogRepaymentSheet({
   currency: string;
   suggested: number;
   onClose: () => void;
-  onSave: (amountMinor: number, paidOn: Date, imageUri: string | null, note: string | null) => void;
+  onSave: (
+    amountMinor: number,
+    paidOn: Date,
+    imageUri: string | null,
+    note: string | null,
+    cardId: string | null,
+  ) => void;
 }) {
   const { colors } = useTheme();
   const [amount, setAmount] = useState('');
   const [paidOn, setPaidOn] = useState(new Date());
   const [imageUri, setImageUri] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const cards = useAppStore((s) => s.cards);
+  const accounts = useMemo(() => cards.filter((card) => !card.isCard && !card.archivedAt), [cards]);
   const [showErrors, setShowErrors] = useState(false);
 
   // Re-seed each time it opens, so a cancelled entry never leaks into the next.
@@ -659,6 +678,7 @@ function LogRepaymentSheet({
     setAmount(suggested > 0 ? formatAmountInput(String(toMajor(suggested))) : '');
     setPaidOn(new Date());
     setImageUri(null);
+    setAccountId(null);
     setShowErrors(false);
   }, [visible, suggested]);
 
@@ -703,7 +723,7 @@ function LogRepaymentSheet({
               setShowErrors(true);
               return;
             }
-            onSave(parseAmount(amount)!, paidOn, imageUri, null);
+            onSave(parseAmount(amount)!, paidOn, imageUri, null, accountId);
           }}
         />
       }
@@ -723,6 +743,20 @@ function LogRepaymentSheet({
         error={showErrors ? error : tooMuchError}
       />
       <DatePickerField label="Paid on" value={paidOn} onChange={setPaidOn} />
+      <AccountField
+        label="Where did the money go?"
+        cards={accounts}
+        selectedId={accountId}
+        onSelect={setAccountId}
+        allowNone
+        noneLabel="Cash in hand (pocket money)"
+        noneDetail="Not tracked — no account balance changes"
+      />
+      <Text variant="caption" tone="muted">
+        Paid back into a bank or wallet? Pick it and its balance goes up — the
+        bank's SMS for it is matched, not counted twice. Cash in hand just
+        settles the loan.
+      </Text>
       <ImageUploader label="Photo" value={imageUri} onChange={setImageUri} />
     </BottomSheet>
   );

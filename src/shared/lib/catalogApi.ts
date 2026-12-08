@@ -267,3 +267,49 @@ export async function pushTemplates(deviceId: string, templates: readonly Shared
     return 0;
   }
 }
+
+/**
+ * Kinds of spending (hints) most devices track without a budget —
+ * GET /api/budget-styles. Empty on any failure: the app then asks only about
+ * its shipped seed list.
+ */
+export async function pullTrackOnlyHints(): Promise<string[]> {
+  if (!isCatalogConfigured()) return [];
+  try {
+    const response = await fetchWithTimeout(`${BASE_URL}/api/budget-styles`, SYNC_TIMEOUT_MS, {
+      headers: apiHeaders(),
+    });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { trackOnly?: unknown };
+    return Array.isArray(body.trackOnly)
+      ? body.trackOnly.filter((h): h is string => typeof h === 'string' && /^[a-z_]{1,32}$/.test(h))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * This device's answers, one per kind of spending. Only the hint and the
+ * answer travel — rebuilt field by field so a category name can never ride
+ * along. Resolves to whether the server took them.
+ */
+export async function pushBudgetStyles(
+  deviceId: string,
+  votes: readonly { hint: string; trackOnly: boolean }[],
+): Promise<boolean> {
+  if (!isCatalogConfigured() || votes.length === 0) return false;
+  try {
+    const response = await fetchWithTimeout(`${BASE_URL}/api/budget-styles`, SYNC_TIMEOUT_MS, {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        deviceId,
+        votes: votes.map((v) => ({ hint: v.hint, trackOnly: v.trackOnly })),
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}

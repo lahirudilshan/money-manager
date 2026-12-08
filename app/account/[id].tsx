@@ -9,7 +9,7 @@ import { useCardSecrets } from '~/features/accounts/components/useCardSecrets';
 import { formatMoney } from '~/shared/lib/money';
 import {
   appliesToPeriod,
-  effectiveAmount,
+  monthlyAmount,
   formatPeriod,
   periodKey,
   resolveCardId,
@@ -28,11 +28,13 @@ import { accountLabel } from '~/shared/data/banks';
 import { useBrand } from '~/shared/hooks/useBrand';
 import { BankGaps } from '~/features/accounts/components/BankGaps';
 import { TransferSheet } from '~/features/accounts/components/TransferSheet';
+import { AccountFormSheet } from '~/features/accounts/components/AccountFormSheet';
 import { matchedBankIds, selectAccountLedgers, selectCardViews, selectCategoryViews, useAppStore } from '~/store/useAppStore';
 import {
   accountCurrency,
   isForeignAccount,
 } from '~/features/accounts/logic/accountCurrency';
+import { isWallet } from '~/features/accounts/logic/wallets';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
@@ -82,6 +84,10 @@ export default function AccountDetailScreen() {
   /** Which currency of a dual-currency account is on screen. */
   const [legTab, setLegTab] = useState<'home' | 'foreign'>('home');
   /** Move money sheet: null closed; otherwise what to pre-fill. */
+  /** The edit form (balance, name, numbers), opened over this sheet — not on the Accounts tab. */
+  const [editing, setEditing] = useState(false);
+  /** The short card's "what is still to pay" breakdown, folded by default. */
+  const [showDue, setShowDue] = useState(false);
   const [moving, setMoving] = useState<{ amountMinor: number | null; note: string | null; at?: Date } | null>(null);
   const month = monthChoice > currentPeriod ? currentPeriod : monthChoice < earliest ? earliest : monthChoice;
   const ledgers = selectAccountLedgers(state);
@@ -142,6 +148,9 @@ export default function AccountDetailScreen() {
           const raw = cv.rawSubcategories.find((r) => r.id === s.id);
           // A one-time cost from another month draws nothing this month.
           if (!appliesToPeriod(s, state.period)) return false;
+          // Income lands IN the account; it is not something the account funds.
+          // The Salary account listed its own 820K salary here as a cost.
+          if (s.type === 'income') return false;
           return resolveCardId(raw?.cardId, cv.category.cardId) === card.id;
         });
 
@@ -150,11 +159,12 @@ export default function AccountDetailScreen() {
           name: cv.category.name,
           color: cv.category.color,
           icon: cv.category.icon,
-          totalMinor: lines.reduce((sum, s) => sum + effectiveAmount(s), 0),
+          // Monthly basis, as the board counts it: a yearly bill is its twelfth.
+          totalMinor: lines.reduce((sum, s) => sum + monthlyAmount(s), 0),
           lines: lines.map((s) => ({
             id: s.id,
             name: s.name,
-            amountMinor: effectiveAmount(s),
+            amountMinor: monthlyAmount(s),
             /*
              * Whether the figure shown is REAL money rather than a plan.
              *
@@ -218,9 +228,9 @@ export default function AccountDetailScreen() {
     /** An account number as the bank wants it pasted: digits, no spaces. */
     const raw = (n: string | null | undefined) => n?.replace(/\s+/g, '') || null;
 
-    add('Name', accountLabel(card).primary, { copy: accountLabel(card).primary });
-
     if (card.isCard) {
+      add('Cardholder', card.holderName, { copy: card.holderName });
+
       // Sealed at rest; plaintext exists only after Face ID (useCardSecrets),
       // and only then can it be copied.
       const tail = card.last4 ? `•••• •••• •••• ${card.last4}` : '•••• •••• •••• ••••';
@@ -235,6 +245,8 @@ export default function AccountDetailScreen() {
       add('CVV', card.cvv ? (secrets?.cvv ?? '•••') : null, { copy: secrets?.cvv, private: true });
       add('Bank', card.bankName ?? brand.name, { copy: card.bankName ?? brand.name });
     } else {
+      add('Account holder', card.holderName, { copy: card.holderName });
+
       /*
        * A dual-currency relationship names BOTH numbers, each with its
        * currency; one number holding both currencies says so in words.
@@ -304,10 +316,18 @@ export default function AccountDetailScreen() {
 
   const label = accountLabel(card);
   const heldIn = accountCurrency(card, homeCurrency);
+  /*
+   * Opened, the rows must visibly add up to "To pay from here": when any
+   * of them carries cents (a budget with 9,857.01 left), show cents on the rows
+   * and the total, or whole-rupee rounding can leave them a rupee apart.
+   */
+  const dueCents = showDue && view.committedLines.some((l) => l.amountMinor % 100 !== 0);
   // Bound here rather than read as `card.id` inside the closure: `card` is
   // optional until the guard above, and a hoisted `function` body is not
   // covered by that narrowing.
   const cardId = card.id;
+  /** Cash in hand: no bank details, no bills drawing on it — see accounts/logic/wallets. */
+  const wallet = isWallet(card);
   /** Two currencies at one bank: shown as tabs, one balance and statement at a time. */
   const hasLegs = !card.isCard && Boolean(view.foreignLeg) && Boolean(foreignMonth);
   const onHome = !hasLegs || legTab === 'home';
@@ -332,7 +352,7 @@ export default function AccountDetailScreen() {
       asRoute
       onClose={closeModal}
       title={label.primary}
-      eyebrow={card.isCard ? 'Card' : 'Account'}
+      eyebrow={card.isCard ? 'Card' : wallet ? 'Wallet' : 'Account'}
       /*
         The BANK'S mark, not a wallet glyph.
 
@@ -367,22 +387,19 @@ export default function AccountDetailScreen() {
           style={{ borderWidth: 1, borderColor: 'rgba(16,24,40,0.08)' }}
         />
       }
-      iconColor={brand.color}
+      iconColor={wallet ? colors.completed : brand.color}
       scroll
       footer={
-        <GradientButton
+        wallet ? (
+          <GradientButton
+            label="Spent cash"
+            icon="remove-circle-outline"
+            onPress={() => router.push({ pathname: '/transaction/new', params: { cardId: card.id, direction: 'out' } })}
+          />
+        ) : <GradientButton
           label="Edit details"
           icon="create-outline"
-          onPress={() => {
-            /*
-             * Straight to the Accounts screen's form, replacing this sheet —
-             * not "close, then push": the close pops back onto an Accounts
-             * screen that is already mounted, and the push then landed on it
-             * without opening anything. The token makes a repeat request for
-             * the same account count as new (see `req` in (tabs)/cards.tsx).
-             */
-            router.navigate(`/(tabs)/cards?edit=${card.id}&req=${Date.now()}`);
-          }}
+          onPress={() => setEditing(true)}
         />
       }
     >
@@ -461,8 +478,39 @@ export default function AccountDetailScreen() {
                   {formatMoney(view.balanceMinor, { currency: heldIn, showDecimals: true })}
                 </Text>
               </View>
-              <AccountNumberLine bank={card.bankName ?? brand.name} number={card.accountNumber} holder={card.holderName} />
-              <BalanceCheck
+              {isWallet(card) ? (
+                /* Cash in hand: no bank to check against. What goes in comes
+                   from ATM withdrawals and moves; what goes out is logged here
+                   as "paid from" the wallet. Counting the notes resets it. */
+                <View style={{ gap: space.sm }}>
+                  <Text variant="caption" tone="muted">
+                    ATM cash adds to it, cash purchases take from it.
+                  </Text>
+                  <Row gap={space.sm}>
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        label="Got cash"
+                        variant="secondary"
+                        icon="add-circle-outline"
+                        onPress={() =>
+                          router.push({ pathname: '/transaction/new', params: { cardId: card.id, direction: 'in' } })
+                        }
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        label="Count it"
+                        variant="secondary"
+                        icon="calculator-outline"
+                        onPress={() => setEditing(true)}
+                      />
+                    </View>
+                  </Row>
+                </View>
+              ) : (
+                <AccountNumberLine bank={card.bankName ?? brand.name} number={card.accountNumber} holder={card.holderName} />
+              )}
+              {isWallet(card) ? null : <BalanceCheck
                 cardId={card.id}
                 check={homeCheck}
                 currency={heldIn}
@@ -475,8 +523,8 @@ export default function AccountDetailScreen() {
                     }),
                   )
                 }
-                onSetBalance={() => router.navigate(`/(tabs)/cards?edit=${card.id}&req=${Date.now()}`)}
-              />
+                onSetBalance={() => setEditing(true)}
+              />}
             </Surface>
           </View>
         ) : null}
@@ -491,12 +539,56 @@ export default function AccountDetailScreen() {
             <Row gap={space.sm} align="center">
               <Ionicons name="alert-circle" size={18} color={colors.danger} />
               <Text variant="bodyStrong" color={colors.danger} style={{ flex: 1 }}>
-                {`Short ${formatMoney(view.shortMinor, { currency: heldIn })} for ${state.period === currentPeriod ? 'this month' : formatPeriod(state.period)}`}
+                {`Need ${formatMoney(view.shortMinor, { currency: heldIn })} more ${state.period === currentPeriod ? 'this month' : `for ${formatPeriod(state.period)}`}`}
               </Text>
             </Row>
             <Text variant="caption" tone="secondary">
-              {`Still to pay from here: ${formatMoney(view.committedMinor, { currency: heldIn })}. It holds ${formatMoney(view.balanceMinor, { currency: heldIn })}${view.estimated ? ' (by the app’s count — set the balance if it looks wrong)' : ''}.`}
+              {`To pay from here: ${formatMoney(view.committedMinor, { currency: heldIn, showDecimals: dueCents })} · In it now: ${formatMoney(view.balanceMinor, { currency: heldIn })}${view.estimated ? ' (a guess — set the real balance if it’s wrong)' : ''}`}
             </Text>
+            {view.committedLines.length > 0 ? (
+              <Pressable
+                onPress={() => setShowDue((v) => !v)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showDue }}
+                accessibilityLabel={showDue ? 'Hide the list' : 'See what to pay'}
+                hitSlop={8}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                <Row gap={space.xs} align="center">
+                  <Text variant="small" color={colors.accent}>
+                    {showDue ? 'Hide the list' : `See what to pay (${view.committedLines.length})`}
+                  </Text>
+                  <Ionicons name={showDue ? 'chevron-up' : 'chevron-down'} size={14} color={colors.accent} />
+                </Row>
+              </Pressable>
+            ) : null}
+            {showDue ? (
+              <View style={{ gap: space.xs }}>
+                {view.committedLines.map((line) => (
+                  <Pressable
+                    key={line.subcategoryId}
+                    onPress={() => router.push(`/subcategory/${line.subcategoryId}`)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${line.name}, ${formatMoney(line.amountMinor, { currency: heldIn })}`}
+                  >
+                    <Row gap={space.sm} align="center" style={{ paddingVertical: space.xs }}>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text variant="body" numberOfLines={1}>
+                          {line.name}
+                        </Text>
+                        <Text variant="small" tone="muted" numberOfLines={1}>
+                          {`${line.categoryName} · ${line.ongoing ? 'budget left' : line.dueDay ? `due ${ordinal(line.dueDay)}` : 'not paid yet'}`}
+                        </Text>
+                      </View>
+                      <Text variant="bodyStrong" style={{ fontVariant: ['tabular-nums'] }}>
+                        {formatMoney(line.amountMinor, { currency: heldIn, showDecimals: dueCents })}
+                      </Text>
+                      <Ionicons name="chevron-forward" size={14} color={colors.inkMuted} />
+                    </Row>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
             <Button
               label={`Move ${formatMoney(view.shortMinor, { currency: heldIn, compact: true })} in`}
               icon="swap-horizontal-outline"
@@ -504,14 +596,23 @@ export default function AccountDetailScreen() {
             />
           </Surface>
         ) : null}
-        {!card.isCard ? (
+        {card.isCard ? (
+          <Button
+            label="Pay this card"
+            variant="secondary"
+            icon="card-outline"
+            onPress={() =>
+              setMoving({ amountMinor: view.balanceMinor < 0 ? -view.balanceMinor : null, note: 'Card payment' })
+            }
+          />
+        ) : (
           <Button
             label="Move money"
             variant="secondary"
             icon="swap-horizontal-outline"
             onPress={() => setMoving({ amountMinor: null, note: null })}
           />
-        ) : null}
+        )}
 
         {/*
           How this account's figure is kept exact. Started from the bank's own
@@ -632,6 +733,7 @@ export default function AccountDetailScreen() {
               <AccountNumberLine
                 bank={`${view.foreignLeg.currency} account`}
                 number={card.foreignAccountNumber}
+                holder={card.holderName}
               />
               <BalanceCheck
                 cardId={card.id}
@@ -647,7 +749,7 @@ export default function AccountDetailScreen() {
                     }),
                   )
                 }
-                onSetBalance={() => router.navigate(`/(tabs)/cards?edit=${card.id}&req=${Date.now()}`)}
+                onSetBalance={() => setEditing(true)}
               />
             </Surface>
             <BankGaps cardId={card.id} foreign currency={view.foreignLeg.currency} />
@@ -671,7 +773,8 @@ export default function AccountDetailScreen() {
           </View>
         ) : null}
 
-        {/* Stored details — every field, with the unset ones marked. */}
+        {/* Stored details — every field, with the unset ones marked. A wallet has none. */}
+        {wallet ? null : (
         <View style={{ gap: space.sm }}>
           <Row justify="space-between">
             <Label>{card.isCard ? 'CARD DETAILS' : 'ACCOUNT DETAILS'}</Label>
@@ -703,10 +806,11 @@ export default function AccountDetailScreen() {
             ))}
           </Surface>
         </View>
+        )}
 
         {/* What draws from this account — each category with its bills and the
             amount each will cost (actual when logged, else planned). */}
-        {!card.isCard ? (
+        {!card.isCard && !wallet ? (
           <View style={{ gap: space.sm }}>
             <Label>{`WHAT THIS FUNDS · ${formatPeriod(period).toUpperCase()}`}</Label>
             {fundedCategories.length > 0 ? (
@@ -757,7 +861,19 @@ export default function AccountDetailScreen() {
           </View>
         ) : null}
 
-        <Button label="Delete" icon="trash-outline" variant="danger" onPress={confirmDelete} />
+        {/* The last Cash wallet can't go: ATM cash always needs somewhere to land. */}
+        {wallet ? (
+          <Button
+            label="Rename wallet"
+            icon="create-outline"
+            variant="ghost"
+            onPress={() => setEditing(true)}
+          />
+        ) : null}
+        {/* The last Cash wallet can't go: ATM cash always needs somewhere to land. */}
+        {wallet && state.cards.filter((c) => isWallet(c)).length <= 1 ? null : (
+          <Button label="Delete" icon="trash-outline" variant="danger" onPress={confirmDelete} />
+        )}
       {moving ? (
         <TransferSheet
           visible
@@ -768,6 +884,9 @@ export default function AccountDetailScreen() {
           at={moving.at}
         />
       ) : null}
+      {/* Edit / "Count it" / set balance open the form right here, over this
+          sheet, instead of jumping to the Accounts tab and back. */}
+      {editing ? <AccountFormSheet editId={card.id} onClose={() => setEditing(false)} /> : null}
     </BottomSheet>
   );
 }
@@ -826,4 +945,11 @@ function CardFlowRow({
       </Text>
     </Row>
   );
+}
+
+/** 1 → "1st", 22 → "22nd" — for "due 15th". */
+function ordinal(day: number): string {
+  const tens = day % 100;
+  if (tens >= 11 && tens <= 13) return `${day}th`;
+  return `${day}${['th', 'st', 'nd', 'rd'][day % 10] ?? 'th'}`;
 }

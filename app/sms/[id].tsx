@@ -1,4 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import { draftCanCreateLine } from '~/features/sms/logic/hintCatalog';
+import { moneyInAccount } from '~/features/sms/logic/moneyIn';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
@@ -43,6 +45,8 @@ import { LoanFields, useLoanDraft } from '~/features/buddyloans/components/LoanF
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { to12Hour } from '~/shared/lib/dates';
 import { defaultHouseId } from '~/features/budget/logic/houses';
+import { accountTail, billAccountLabel, billNumberOf, findBillAccount } from '~/features/bills/logic/billAccounts';
+import { BillAccountSheet } from '~/features/bills/components/BillAccountSheet';
 import {
   formatAmountInput,
   formatMoney,
@@ -51,6 +55,7 @@ import {
   validateAmount,
 } from '~/shared/lib/money';
 import { HINT_META, type CategoryHint } from '~/features/sms/logic/smsCategoryHints';
+import { accountFragmentOf, matchAccountLeg } from '~/features/sms/logic/accountMasks';
 import type { CatalogSuggestion } from '~/features/sms/logic/catalogSync';
 import {
   findGroupForProposal,
@@ -60,7 +65,10 @@ import {
 } from '~/features/sms/logic/hintCatalog';
 import { extractStatementBill } from '~/features/sms/logic/smsParser';
 import { accountLabelFor, statedForeign } from '~/features/sms/logic/smsReconcile';
-import { accountFragmentOf, matchAccountLeg } from '~/features/sms/logic/accountMasks';
+import { accountLabel as walletLabel, bankById } from '~/shared/data/banks';
+import { bankIdFromSender, senderLabel } from '~/features/sms/logic/smsSender';
+import { defaultWallet } from '~/features/accounts/logic/wallets';
+import { atmSourceAccount } from '~/features/sms/logic/atmSource';
 import { TransferSheet } from '~/features/accounts/components/TransferSheet';
 import { earlyFunding } from '~/features/accounts/logic/ownMove';
 import { UsageChart } from '~/features/budget/components/UsageChart';
@@ -71,6 +79,7 @@ import {
   useAppStore,
 } from '../../src/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
+import { readableOn, washFor } from '~/shared/theme';
 
 /**
  * Detail modal for one SMS draft — the screen where the app's category
@@ -164,6 +173,8 @@ export default function SmsDraftModal() {
    * rebuilding an allocation the app already got mostly right.
    */
   const [splitting, setSplitting] = useState(false);
+  /** ATM cash the user says was spent on the spot — the category path instead of the wallet. */
+  const [spentAtm, setSpentAtm] = useState(false);
   const [splitParts, setSplitParts] = useState<SplitPart[]>([]);
   /** Which part's line picker is open, by part key. Null when none is. */
   const [pickingPartKey, setPickingPartKey] = useState<string | null>(null);
@@ -210,6 +221,7 @@ export default function SmsDraftModal() {
   const [loanOpen, setLoanOpen] = useState(false);
   /** "Moved between my accounts" — the Move money sheet, pre-filled from this message. */
   const [moveOpen, setMoveOpen] = useState(move === '1');
+  const [billAccountOpen, setBillAccountOpen] = useState(false);
 
   /*
    * The loan form's state, seeded from the message: the bank stated the amount,
@@ -235,6 +247,9 @@ export default function SmsDraftModal() {
       amountMinor: d?.amountMinor,
       direction: hit ? hit.direction : d ? defaultDirection(d.parsed.kind) : ('lent' as const),
       personName: hit?.personName ?? '',
+      cardId: d
+        ? matchAccountLeg(state.cards, accountFragmentOf(d.parsed))?.account.id ?? null
+        : null,
       // The message's local moment — not UTC midnight of its day.
       lentOn: (d && alertMoment(d.parsed.date, d.parsed.time)) || new Date(),
       note: d?.parsed.raw ?? '',
@@ -248,6 +263,7 @@ export default function SmsDraftModal() {
     seedMethod: 'transfer',
     seedLentOn: initialLoanSeeds.lentOn,
     seedNote: initialLoanSeeds.note,
+    seedCardId: initialLoanSeeds.cardId,
   });
 
   const [houseChoice, setHouseChoice] = useState<string | null>(null);
@@ -286,10 +302,12 @@ export default function SmsDraftModal() {
     loanDraft.setPersonName(seeds.personName);
     loanDraft.setLentOn(seeds.lentOn);
     loanDraft.setNote(seeds.note);
+    loanDraft.setAccountId(seeds.cardId);
     loanDraft.setShowErrors(false);
     setHouseChoice(null);
     fuelForm.reset();
     setSplitting(false);
+    setSpentAtm(false);
     setSplitParts([]);
     setPickingPartKey(null);
     setAmountText(draft ? formatAmountInput(toMajor(draft.amountMinor).toFixed(2)) : '0');
@@ -360,6 +378,18 @@ export default function SmsDraftModal() {
       ? matchAccountLeg(state.cards.filter((c) => !c.isCard && !c.archivedAt), parsed.account)
       : null;
   const moveAt = alertMoment(parsed.date, parsed.time) ?? new Date(draft.createdAt);
+  const cashWallet = defaultWallet(state.cards);
+  /*
+   * ATM cash is not spending: the one answer is "keep it in the wallet". The
+   * category path ("Cash / pocket money", a learned rule…) only opens if the
+   * user says it was spent on the spot — two competing answers on one screen
+   * was the confusion this replaces.
+   */
+  const walletMode = parsed.kind === 'atm' && !isCredit && !spentAtm;
+  const keepInWallet = () => {
+    state.moveDraftToWallet(draft.id, cashWallet?.id ?? null);
+    closeModal();
+  };
   const conversion = Boolean(ownLeg && !isCredit && ownLeg.leg === 'foreign');
   /*
    * Almost the same amount into the same account within a month — DFCC got
@@ -388,6 +418,11 @@ export default function SmsDraftModal() {
         })
       : null;
   const amountMinor = parseAmount(amountText) ?? draft.amountMinor;
+  // "From COMBANK · Commercial Bank" — who sent it, when the automation passed Sender.
+  const senderBank = bankById(bankIdFromSender(draft.sender));
+  const senderLine = draft.sender
+    ? `From ${senderLabel(draft.sender)}${senderBank && senderBank.shortName.toUpperCase() !== draft.sender.toUpperCase() ? `  ·  ${senderBank.name}` : ''}`
+    : null;
   // What the bank said in its own currency (USD interest, a USD salary).
   const statedFx = statedForeign(draft, state.currency);
 
@@ -467,6 +502,16 @@ export default function SmsDraftModal() {
 
   // The suggested line, when the reconciler produced one worth confirming.
   const suggested = subcategories.find((s) => s.id === draft.subcategoryId) ?? null;
+  const paymentCardId =
+    suggested?.paysCardId ??
+    (parsed.payeeAccount
+      ? matchAccountLeg(
+          state.cards.filter((card) => card.isCard),
+          parsed.payeeAccount,
+        )?.account.id
+      : null);
+  const paymentCard = state.cards.find((card) => card.id === paymentCardId) ?? null;
+  const cardPayment = paymentCardId != null;
 
   /*
    * Which house this payment was for.
@@ -487,7 +532,7 @@ export default function SmsDraftModal() {
    * user sees (and can undo) a payment being filed against another month.
    */
   const forMonth = (() => {
-    if (!targetLine || splitting) return null;
+    if (!targetLine || splitting || targetLine.paysCardId || cardPayment) return null;
     const isRefund = targetLine.type === 'income' ? parsed.direction === 'debit' : parsed.direction === 'credit';
     if (isRefund) return null;
     const paidPeriods = new Set<string>([
@@ -512,8 +557,18 @@ export default function SmsDraftModal() {
       ? periodKey(date)
       : forMonth.period
     : undefined;
+  /*
+   * The bill's own account (electricity meter, water connection) and the
+   * name/house the user gave it. A saved house outranks the line's default:
+   * "CEB ••7605" is the parents' meter whatever line it is filed on.
+   */
+  const billNumber = cardPayment || walletMode ? '' : billNumberOf(parsed);
+  const billAccount = findBillAccount(state.billAccounts, billNumber);
   const effectiveHouseId =
-    houseChoice ?? defaultHouseId(state.houses, targetLine?.houseId ?? null);
+    houseChoice ??
+    billAccount?.houseId ??
+    defaultHouseId(state.houses, targetLine?.houseId ?? null);
+  const sendHouse = houseScoped || Boolean(billAccount?.houseId) || houseChoice !== null;
   /*
    * The one-tap confirm card, and its footer.
    *
@@ -527,19 +582,25 @@ export default function SmsDraftModal() {
    * Splitting means the suggestion is no longer the answer, so the footer must
    * become "Log it" — the action that actually carries the parts.
    */
-  const showConfirmCard = !picking && !splitting && suggested !== null;
+  const showConfirmCard = !walletMode && !picking && !splitting && suggested !== null;
 
   /*
-   * The vehicle question: a payment going out that was detected as fuel or is
-   * being filed on a fuel line, and only with Fuel & vehicles switched on.
+   * The vehicle question: a payment going out that is being filed on a fuel
+   * line, and only with Fuel & vehicles switched on.
+   *
+   * The message's own "fuel" hint only counts while the user has not chosen a
+   * line themselves. Once they pick something else — the pump also sells
+   * groceries — the question belongs to the line they picked, and asking
+   * "which vehicle?" about a grocery run is noise.
    */
   const fuelLineIds = new Set(subcategories.filter(isFuelLine).map((line) => line.id));
+  const userPickedLine = subcategoryId !== '' && subcategoryId !== (draft.subcategoryId ?? '');
   const askVehicle =
     !isCredit &&
     parseEnabled(state.miniApps).has('fuel') &&
     (splitting
       ? splitParts.some((part) => part.subcategoryId !== null && fuelLineIds.has(part.subcategoryId))
-      : hint === 'fuel' || isFuelLine(targetLine));
+      : isFuelLine(targetLine) || (!userPickedLine && !targetLine && hint === 'fuel'));
   const fuelAmountMinor = splitting ? fuelShare(amountMinor, splitParts, fuelLineIds) : amountMinor;
   const fuel = askVehicle ? fuelForm.choice : undefined;
   const fuelBlocked = askVehicle && fuelForm.error !== null;
@@ -552,7 +613,7 @@ export default function SmsDraftModal() {
       amountMinor,
       name: nameText,
       date,
-      houseId: houseScoped ? effectiveHouseId : null,
+      houseId: sendHouse ? effectiveHouseId : null,
       fuel,
       period: periodOverride,
       // The month picker was on screen, so the month is the user's answer.
@@ -592,7 +653,7 @@ export default function SmsDraftModal() {
       amountMinor,
       name: nameText,
       date,
-      houseId: houseScoped ? effectiveHouseId : null,
+      houseId: sendHouse ? effectiveHouseId : null,
       fuel,
       period: periodOverride,
       // The month picker was on screen, so the month is the user's answer.
@@ -653,6 +714,20 @@ export default function SmsDraftModal() {
   const createTargetGroupExists = createTarget
     ? findGroupForProposal(createTarget, state.categories) !== null
     : false;
+
+  /*
+   * A transfer in with no line to file it on (the user retired "Bank
+   * transfers in"): it is still money that arrived in their account. The
+   * footer offers exactly that — the same answer as the Home card's
+   * "Yes, log this" — instead of a dead "Log it".
+   */
+  const moneyInto =
+    subcategoryId === '' && !splitting && !draftCanCreateLine(draft, state.history.lines)
+      ? moneyInAccount(draft, state.cards)
+      : null;
+  const logMoneyIn = () => {
+    if (state.logDraftAsMoneyIn(draft.id)) closeModal();
+  };
 
   const createAndLog = () => {
     state.createLineForDraft(draft.id, { amountMinor, fuel });
@@ -727,7 +802,33 @@ export default function SmsDraftModal() {
       iconColor={colors.accent}
       scroll
       footer={
-        showConfirmCard ? (
+        walletMode ? (
+          <View style={{ gap: space.sm }}>
+            <GradientButton label="Keep in Cash wallet" icon="wallet-outline" onPress={keepInWallet} />
+            <Button
+              label="I spent it already"
+              icon="cart-outline"
+              variant="secondary"
+              onPress={() => {
+                setSpentAtm(true);
+                setPicking(true);
+              }}
+            />
+          </View>
+        ) : moneyInto ? (
+          <View style={{ gap: space.sm }}>
+            <Text variant="caption" tone="secondary" style={{ textAlign: 'center' }}>
+              {`Adds +${formatMoney(draft.amountMinor)} to ${walletLabel(moneyInto.account).primary}. Not income, not spending.`}
+            </Text>
+            <GradientButton label="Yes, log this" icon="checkmark" onPress={logMoneyIn} />
+            <Button
+              label="Choose a category instead"
+              icon="swap-horizontal-outline"
+              variant="secondary"
+              onPress={() => setPicking(true)}
+            />
+          </View>
+        ) : showConfirmCard ? (
           // Confident path: the primary action is a single confirming tap, and
           // the correction is one tap away beside it.
           <View style={{ gap: space.sm }}>
@@ -830,6 +931,11 @@ export default function SmsDraftModal() {
           <Text variant="caption" tone="muted" style={{ fontStyle: 'italic' }}>
             “{parsed.raw}”
           </Text>
+          {senderLine ? (
+            <Text variant="caption" tone="muted">
+              {senderLine}
+            </Text>
+          ) : null}
           {draft.note ? (
             <Row gap={space.sm} align="flex-start">
               <Ionicons name="information-circle-outline" size={17} color={colors.accent} />
@@ -840,48 +946,6 @@ export default function SmsDraftModal() {
           ) : null}
         </Surface>
 
-        {ownLeg ? (
-          <Pressable
-            onPress={() => setMoveOpen(true)}
-            accessibilityRole="button"
-            accessibilityLabel="Moved between my accounts. Record it as a move, not income or spending."
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: space.sm,
-              paddingVertical: 12,
-              paddingHorizontal: space.md,
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderStyle: 'dashed',
-              borderColor: colors.hairlineStrong,
-              backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
-            })}
-          >
-            <Ionicons name="swap-horizontal-outline" size={17} color={colors.accent} />
-            <View style={{ flex: 1 }}>
-              <Text variant="small" style={{ fontWeight: '600' }}>
-                {conversion
-                  ? 'Converted to rupees?'
-                  : early
-                    ? `Looks like ${formatPeriod(early.period)}'s money`
-                    : 'Moved between my accounts?'}
-              </Text>
-              <Text variant="caption" tone="muted">
-                {conversion
-                  ? 'Record what arrived — the rate is what the bank gave you'
-                  : early
-                    ? `You moved ${formatMoney(early.previous.amountMinor)} here on ${early.previous.at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} for ${formatPeriod(early.previous.period)} — this is almost the same`
-                  : isCredit
-                    ? "Not income — and it can count as next month's funding"
-                    : 'Not spending — money still yours, in another account'}
-              </Text>
-            </View>
-            <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-              Yes, record it
-            </Text>
-          </Pressable>
-        ) : null}
 
         {/*
           A utility statement's own numbers: what makes up the total, and how
@@ -1006,13 +1070,38 @@ export default function SmsDraftModal() {
         {/* What the system detected, and how sure it is. Shown instead of the
             picker when there is a real suggestion, so the common case is read-
             and-confirm rather than hunt-through-a-list. */}
+        {walletMode ? (
+          <CashWalletCard
+            walletName={cashWallet ? walletLabel(cashWallet).primary : 'Cash wallet'}
+            fromLabel={(() => {
+              const source = atmSourceAccount(state.cards, parsed);
+              return source ? walletLabel(source.account).primary : accountLabel;
+            })()}
+          />
+        ) : null}
         {showConfirmCard && suggested ? (
           <DetectedCategoryCard
             confidence={draft.confidence}
-            name={suggested.name}
-            categoryName={categoryNameOf(state, suggested.id)}
-            icon={(hintMeta?.icon ?? 'pricetag-outline') as keyof typeof Ionicons.glyphMap}
-            onManage={() => setManageOpen(true)}
+            kind={cardPayment ? 'cardPayment' : 'category'}
+            name={cardPayment ? paymentCard?.nickname ?? 'Credit card' : suggested.name}
+            categoryName={
+              cardPayment ? 'Transfer, not spending' : categoryNameOf(state, suggested.id)
+            }
+            icon={
+              cardPayment
+                ? 'card-outline'
+                : ((hintMeta?.icon ?? 'pricetag-outline') as keyof typeof Ionicons.glyphMap)
+            }
+            onManage={cardPayment ? undefined : () => setManageOpen(true)}
+          />
+        ) : null}
+        {cardPayment && !suggested ? (
+          <DetectedCategoryCard
+            confidence="likely"
+            kind="cardPayment"
+            name={paymentCard?.nickname ?? 'Credit card'}
+            categoryName="Transfer, not spending"
+            icon="card-outline"
           />
         ) : null}
 
@@ -1025,47 +1114,7 @@ export default function SmsDraftModal() {
           user reads the detection and thinks "yes, but part of that was
           something else".
         */}
-        {!splitting ? (
-          <Pressable
-            onPress={startSplit}
-            accessibilityRole="button"
-            accessibilityLabel="Was this payment for more than one category? Split it."
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: space.sm,
-              paddingVertical: 12,
-              paddingHorizontal: space.md,
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderStyle: 'dashed',
-              borderColor: colors.hairlineStrong,
-              backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
-            })}
-          >
-            <Ionicons name="help-circle-outline" size={17} color={colors.accent} />
-            <View style={{ flex: 1 }}>
-              {/*
-                Phrased as the QUESTION the user is answering, not as the
-                feature's name.
-
-                "Split across lines" is the app's word for the mechanism, and it
-                asks the user to already know that the mechanism exists and that
-                they need it. The question describes their receipt instead —
-                which they are holding — and the answer is a plain yes or no.
-              */}
-              <Text variant="small" style={{ fontWeight: '600' }}>
-                Was this for more than one category?
-              </Text>
-              <Text variant="caption" tone="muted">
-                e.g. groceries and pet food in one shop
-              </Text>
-            </View>
-            <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-              Yes, split it
-            </Text>
-          </Pressable>
-        ) : (
+        {!cardPayment && !walletMode && splitting ? (
           <View style={{ gap: space.sm }}>
             <Row justify="space-between">
               <Label>WHAT WAS THIS FOR?</Label>
@@ -1099,6 +1148,85 @@ export default function SmsDraftModal() {
               onPickLine={setPickingPartKey}
             />
           </View>
+        ) : (
+          <QuestionRows>
+            {[
+              ownLeg ? (
+                <QuestionRow
+                  icon="swap-horizontal"
+                  hue={colors.accent}
+                  onPress={() => setMoveOpen(true)}
+                  accessibilityLabel="Moved between my accounts. Record it as a move, not income or spending."
+                  title={
+                    conversion
+                      ? 'Converted to rupees?'
+                      : early
+                        ? `Looks like ${formatPeriod(early.period)}'s money`
+                        : 'Moved between my accounts?'
+                  }
+                  subtitle={
+                    conversion
+                      ? 'Record what arrived — the rate is what the bank gave you'
+                      : early
+                        ? `You moved ${formatMoney(early.previous.amountMinor)} here on ${early.previous.at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} for ${formatPeriod(early.previous.period)} — this is almost the same`
+                        : isCredit
+                          ? "Not income — and it can count as next month's funding"
+                          : 'Not spending — money still yours, in another account'
+                  }
+                  cta={conversion ? 'Yes, converted' : 'Yes, a move'}
+                />
+              ) : null,
+              !cardPayment && !walletMode ? (
+                /*
+                  Phrased as the QUESTION the user is answering, not as the
+                  feature's name. "Split across lines" is the app's word for the
+                  mechanism; the question describes their receipt instead — which
+                  they are holding — and the answer is a plain yes or no.
+                */
+                <QuestionRow
+                  icon="git-branch-outline"
+                  hue={QUESTION_HUES.split}
+                  onPress={startSplit}
+                  accessibilityLabel="Was this payment for more than one category? Split it."
+                  title="More than one category?"
+                  subtitle="e.g. groceries and pet food in one shop"
+                  cta="Yes, split it"
+                />
+              ) : null,
+              !cardPayment &&
+              offersLoanAction(parsed.kind, parseEnabled(state.miniApps).has('buddyloans')) ? (
+                <QuestionRow
+                  /* The direction is already seeded from the message when the draft
+                     is built — see `useLoanDraft` above — so opening is all this does. */
+                  icon="people-outline"
+                  hue={QUESTION_HUES.loan}
+                  onPress={() => setLoanOpen(true)}
+                  accessibilityLabel={
+                    repaySuggestion
+                      ? `${repayPrompt}? Record it as a loan repayment.`
+                      : isCredit
+                        ? 'Is someone paying you back? Record it as a loan.'
+                        : 'Did you lend this to someone? Record it as a loan.'
+                  }
+                  title={
+                    repaySuggestion
+                      ? `${repayPrompt}?`
+                      : isCredit
+                        ? 'Someone paying you back?'
+                        : 'Lent this to someone?'
+                  }
+                  subtitle={
+                    repaySuggestion
+                      ? `Matches the ${formatMoney(repaySuggestion.owedMinor)} open in Buddy loans`
+                      : isCredit
+                        ? 'Money coming back is not income'
+                        : 'Money coming back is not spending'
+                  }
+                  cta={repaySuggestion ? 'Yes, paid back' : isCredit ? 'Yes, paid back' : 'Yes, a loan'}
+                />
+              ) : null,
+            ]}
+          </QuestionRows>
         )}
 
         {/*
@@ -1107,7 +1235,7 @@ export default function SmsDraftModal() {
           detected card and the full picker because that is the order of effort:
           confirm the guess, else take a near-miss, else hunt the whole board.
         */}
-        {alternativeSuggestions.length > 0 ? (
+        {!cardPayment && !walletMode && alternativeSuggestions.length > 0 ? (
           <CommunitySuggestions
             suggestions={alternativeSuggestions}
             onPick={(suggestion) => pickSuggestedHint(suggestion.hint)}
@@ -1116,7 +1244,7 @@ export default function SmsDraftModal() {
 
         {/* Remap: the category grid over every eligible bill. Hidden behind the
             confirm card until the user says the guess was wrong. */}
-        {picking ? (
+        {picking && !walletMode ? (
         <View style={{ gap: space.sm }}>
           <Label>
             {draft.confidence === 'unknown'
@@ -1187,17 +1315,28 @@ export default function SmsDraftModal() {
             the payment was filed as. */}
         {askVehicle ? <FuelChargeFields form={fuelForm} amountMinor={fuelAmountMinor} date={date} /> : null}
 
-        {picking && createBelowVehicle ? createOffer : null}
+        {picking && !walletMode && createBelowVehicle ? createOffer : null}
 
         {/* Which property this bill was for. Renders nothing unless the user
             keeps more than one house AND this line is house-scoped, so the
             single-home case never sees it — see components/HousePicker. */}
-        <HousePicker
-          houses={state.houses}
-          houseScoped={houseScoped}
-          selectedHouseId={effectiveHouseId}
-          onSelect={setHouseChoice}
-        />
+        {billNumber ? (
+          /* A bill names its own account: show it by the user's name for it,
+             with its house — one tap to name or change either. */
+          <BillAccountRow
+            label={billAccount ? billAccountLabel(billAccount) : `${parsed.merchant || 'Bill'} ${accountTail(billNumber)}`}
+            house={state.houses.find((h) => h.id === effectiveHouseId)?.name ?? null}
+            named={billAccount !== null}
+            onPress={() => setBillAccountOpen(true)}
+          />
+        ) : (
+          <HousePicker
+            houses={state.houses}
+            houseScoped={houseScoped}
+            selectedHouseId={effectiveHouseId}
+            onSelect={setHouseChoice}
+          />
+        )}
 
         {/* The only escape here: deleting is offered by the × on the dashboard
             card, so repeating it in this modal would be two controls for one
@@ -1213,54 +1352,6 @@ export default function SmsDraftModal() {
           handed to a person — and the answer is a plain yes. The two live
           side by side, so they read as the same kind of prompt.
         */}
-        {offersLoanAction(parsed.kind, parseEnabled(state.miniApps).has('buddyloans')) ? (
-          <Pressable
-            /* The direction is already seeded from the message when the draft
-               is built — see `useLoanDraft` above — so opening is all this does. */
-            onPress={() => setLoanOpen(true)}
-            accessibilityRole="button"
-            accessibilityLabel={
-              repaySuggestion
-                ? `${repayPrompt}? Record it as a loan repayment.`
-                : isCredit
-                  ? 'Is someone paying you back? Record it as a loan.'
-                  : 'Did you lend this to someone? Record it as a loan.'
-            }
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: space.sm,
-              paddingVertical: 12,
-              paddingHorizontal: space.md,
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderStyle: 'dashed',
-              borderColor: colors.hairlineStrong,
-              backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
-            })}
-          >
-            <Ionicons name="help-circle-outline" size={17} color={colors.accent} />
-            <View style={{ flex: 1 }}>
-              <Text variant="small" style={{ fontWeight: '600' }}>
-                {repaySuggestion
-                  ? `${repayPrompt}?`
-                  : isCredit
-                    ? 'Is someone paying you back?'
-                    : 'Did you lend this to someone?'}
-              </Text>
-              <Text variant="caption" tone="muted">
-                {repaySuggestion
-                  ? `Matches the ${formatMoney(repaySuggestion.owedMinor)} open in Buddy loans`
-                  : isCredit
-                    ? 'Money coming back is not income'
-                    : 'Money coming back is not spending'}
-              </Text>
-            </View>
-            <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-              {repaySuggestion ? 'Yes, record it' : 'Yes, it\u2019s a loan'}
-            </Text>
-          </Pressable>
-        ) : null}
 
         <Button
           label="Mark as already logged"
@@ -1277,6 +1368,16 @@ export default function SmsDraftModal() {
         the other nested sheets here — two native pageSheets mounted at once is
         the stacking failure that made a sheet silently never appear.
       */}
+      {billAccountOpen && billNumber ? (
+        <BillAccountSheet
+          visible
+          accountNumber={billNumber}
+          biller={parsed.merchant || null}
+          lineName={targetLine?.name ?? null}
+          onClose={() => setBillAccountOpen(false)}
+          onSaved={(houseId) => setHouseChoice(houseId)}
+        />
+      ) : null}
       {moveOpen && ownLeg ? (
         <TransferSheet
           visible
@@ -1328,6 +1429,7 @@ export default function SmsDraftModal() {
           <LoanFields
             draft={loanDraft}
             hideAmount
+            hideMethod
             intro={
               isRepayment
                 ? isCredit
@@ -1544,6 +1646,62 @@ function CreateLineOption({
 }
 
 /**
+ * The ATM answer: the cash went into the wallet, nothing was spent yet.
+ *
+ * Styled as the recognised card so it reads as THE answer, not one of two —
+ * the old blue "Put it in…" banner sat above a green "Cash / pocket money"
+ * guess and the user could not tell which to follow.
+ */
+function CashWalletCard({ walletName, fromLabel }: { walletName: string; fromLabel: string }) {
+  const { colors, radius, space } = useTheme();
+  const tint = colors.completed;
+  return (
+    <View
+      style={{
+        gap: space.md,
+        padding: space.lg,
+        borderRadius: radius.lg,
+        borderWidth: 1.5,
+        borderColor: tint,
+        backgroundColor: colors.completedSoft,
+      }}
+    >
+      <Row gap={6}>
+        <Ionicons name="sparkles" size={14} color={tint} />
+        <Text variant="caption" color={tint} style={{ fontWeight: '800' }}>
+          CASH WITHDRAWAL — KEEP IT IN YOUR WALLET
+        </Text>
+      </Row>
+      <Row gap={space.md}>
+        <View
+          style={{
+            width: 42,
+            height: 42,
+            borderRadius: radius.md,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: colors.surface,
+          }}
+        >
+          <Ionicons name="wallet-outline" size={21} color={tint} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text variant="bodyStrong" numberOfLines={1}>
+            {walletName}
+          </Text>
+          <Text variant="caption" tone="muted" numberOfLines={1}>
+            {fromLabel ? `From ${fromLabel} → ${walletName}` : `Bank → ${walletName}`}
+          </Text>
+        </View>
+      </Row>
+      <Text variant="caption" tone="secondary">
+        Not spending yet. When you buy something with this cash, add it as paid from {walletName}.
+      </Text>
+    </View>
+  );
+}
+
+/**
  * The "we think this is X" card — the confident half of the review flow.
  *
  * An `exact` match means a learned rule fired on this precise merchant, so it
@@ -1553,6 +1711,7 @@ function CreateLineOption({
  */
 function DetectedCategoryCard({
   confidence,
+  kind = 'category',
   name,
   categoryName,
   icon,
@@ -1560,6 +1719,7 @@ function DetectedCategoryCard({
   because = [],
 }: {
   confidence: 'exact' | 'likely' | 'unknown';
+  kind?: 'category' | 'cardPayment';
   name: string;
   categoryName: string;
   icon: keyof typeof Ionicons.glyphMap;
@@ -1584,13 +1744,15 @@ function DetectedCategoryCard({
       }}
     >
       <Row gap={6}>
-        <Ionicons
-          name={isExact ? 'sparkles' : 'bulb-outline'}
-          size={14}
-          color={tint}
-        />
+        <Ionicons name={isExact ? 'sparkles' : 'bulb-outline'} size={14} color={tint} />
         <Text variant="caption" color={tint} style={{ fontWeight: '800' }}>
-          {isExact ? 'RECOGNISED — YOU CONFIRMED THIS BEFORE' : 'SUGGESTED CATEGORY'}
+          {kind === 'cardPayment'
+            ? isExact
+              ? 'RECOGNISED CARD PAYMENT'
+              : 'SUGGESTED CARD PAYMENT'
+            : isExact
+              ? 'RECOGNISED — YOU CONFIRMED THIS BEFORE'
+              : 'SUGGESTED CATEGORY'}
         </Text>
       </Row>
 
@@ -1737,5 +1899,186 @@ function CommunitySuggestions({
         })}
       </View>
     </View>
+  );
+}
+
+/** A bill's account on the review screen: its name, its house, "Change". */
+function BillAccountRow({
+  label,
+  house,
+  named,
+  onPress,
+}: {
+  label: string;
+  house: string | null;
+  named: boolean;
+  onPress: () => void;
+}) {
+  const { colors, radius, space, mode } = useTheme();
+  const hue = '#0D9488';
+  return (
+    <View style={{ gap: space.sm }}>
+      <Label>WHICH HOUSE</Label>
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}${house ? `, for ${house}` : ''}. ${named ? 'Change' : 'Name it and pick its house'}.`}
+        style={({ pressed }) => ({
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: space.md,
+          padding: space.md,
+          borderRadius: radius.lg,
+          borderWidth: 1,
+          borderColor: colors.hairline,
+          backgroundColor: pressed ? colors.surfaceSunken : colors.surface,
+        })}
+      >
+        <View
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: radius.md,
+            backgroundColor: washFor(hue, mode),
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Ionicons name="home-outline" size={18} color={readableOn(hue, washFor(hue, mode), 3)} />
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="small" style={{ fontWeight: '700' }} numberOfLines={1}>
+            {named && house ? house : named ? label : 'Which house is this bill for?'}
+          </Text>
+          <Text variant="caption" tone="muted" numberOfLines={1}>
+            {named ? (house ? label : 'Not a house bill') : `${label} — name it once, Dayly remembers`}
+          </Text>
+        </View>
+        <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
+          {named ? 'Change' : 'Set'}
+        </Text>
+        <Ionicons name="chevron-forward" size={13} color={colors.accent} />
+      </Pressable>
+    </View>
+  );
+}
+
+/** Category hues for the question tiles — each answer gets its own colour. */
+const QUESTION_HUES = { split: '#7C3AED', loan: '#0D9488' } as const;
+
+/**
+ * The yes/no questions under the detection — a move between my accounts, a
+ * split, a loan — as one card of rows under a "Was it something else?" label.
+ * They are alternatives to each other, so they sit together and read as a
+ * choice rather than three unrelated prompts scattered down the sheet.
+ */
+function QuestionRows({ children }: { children: React.ReactNode[] }) {
+  const { colors, radius, space, shadow } = useTheme();
+  const rows = children.filter(Boolean);
+  if (rows.length === 0) return null;
+
+  return (
+    <View style={{ gap: space.sm }}>
+      <Label>Was it something else?</Label>
+      <View
+        style={{
+          borderRadius: radius.lg,
+          borderWidth: 1,
+          borderColor: colors.hairline,
+          backgroundColor: colors.surface,
+          overflow: 'hidden',
+          ...shadow.card,
+        }}
+      >
+        {rows.map((row, index) => (
+          <React.Fragment key={index}>
+            {index > 0 ? (
+              <View
+                style={{
+                  height: 1,
+                  backgroundColor: colors.hairline,
+                  // Inset past the icon tile, iOS-list style.
+                  marginLeft: space.md + 36 + space.md,
+                }}
+              />
+            ) : null}
+            {row}
+          </React.Fragment>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** One question: soft icon tile, the question and its hint, a pill answer. */
+function QuestionRow({
+  icon,
+  hue,
+  title,
+  subtitle,
+  cta,
+  onPress,
+  accessibilityLabel,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  hue: string;
+  title: string;
+  subtitle: string;
+  cta: string;
+  onPress: () => void;
+  accessibilityLabel: string;
+}) {
+  const { colors, radius, space, mode } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: space.md,
+        paddingVertical: space.md,
+        paddingHorizontal: space.md,
+        backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+      })}
+    >
+      <View
+        style={{
+          width: 36,
+          height: 36,
+          borderRadius: radius.md,
+          backgroundColor: washFor(hue, mode),
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Ionicons name={icon} size={18} color={readableOn(hue, washFor(hue, mode), 3)} />
+      </View>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text variant="small" style={{ fontWeight: '700' }}>
+          {title}
+        </Text>
+        <Text variant="caption" tone="muted">
+          {subtitle}
+        </Text>
+      </View>
+      <Row
+        gap={2}
+        align="center"
+        style={{
+          backgroundColor: colors.accentSoft,
+          borderRadius: radius.pill,
+          paddingVertical: 6,
+          paddingLeft: space.md,
+          paddingRight: space.sm,
+        }}
+      >
+        <Text variant="caption" color={colors.accentInk} style={{ fontWeight: '700' }}>
+          {cta}
+        </Text>
+        <Ionicons name="chevron-forward" size={13} color={colors.accentInk} />
+      </Row>
+    </Pressable>
   );
 }

@@ -11,5 +11,18 @@
       "Bash(curl * | bash)"
     ],
     "defaultMode": "default"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/handoff.md\"; [ -f \"$f\" ] && { echo 'Resume this task from the handoff note below (read only the files it names), then delete the note when the task is done:'; cat \"$f\"; } || true"
+          }
+        ]
+      }
+    ]
   }
 }

@@ -69,7 +69,27 @@ export function SmsDraftCard({
   onDismiss,
   repayment,
   onRepay,
+  cashWalletName,
+  canCreateLine = true,
+  moneyIntoName,
 }: {
+  /**
+   * A transfer in with no line to file it on, that landed in this account of
+   * yours. The card's answer is "Money into <account>" and confirming records
+   * it there — see `logDraftAsMoneyIn`.
+   */
+  moneyIntoName?: string;
+  /**
+   * False when the hint has nowhere to go (no catalog line, or the user
+   * archived it — see `draftCanCreateLine`). The hint then does not count as
+   * a match: "Yes, log this" stays off and the card asks for a category.
+   */
+  canCreateLine?: boolean;
+  /**
+   * ATM cash: the wallet it goes into. Set, the card's one answer is "Keep in
+   * <wallet>" and confirming moves it there — never a spending category.
+   */
+  cashWalletName?: string;
   draft: SmsDraft;
   /**
    * An open buddy loan this transfer pays back EXACTLY — see
@@ -111,7 +131,8 @@ export function SmsDraftCard({
    * category and then refused to act on it, which reads as broken.
    */
   const hasBill = draft.subcategoryId !== '' || Boolean(matchedBillName);
-  const isMatched = hasBill || Boolean(hint);
+  const isMatched =
+    hasBill || (Boolean(hint) && canCreateLine) || Boolean(cashWalletName) || Boolean(moneyIntoName);
   /** No category, but an open loan matches this amount exactly. */
   const repays = !isMatched && repayment && onRepay ? repayment : null;
   // A learned rule fired on this exact merchant — the user has confirmed this
@@ -319,6 +340,8 @@ export function SmsDraftCard({
             proposal and response read as one block. */}
         <MatchChip
           billName={matchedBillName}
+          cashWalletName={cashWalletName}
+          moneyIntoName={hasBill ? undefined : moneyIntoName}
           hintLabel={hintMeta?.label}
           isExact={isExact}
           needsBill={!hasBill}
@@ -354,7 +377,7 @@ export function SmsDraftCard({
           bill makes this a correction.
         */}
         <CardAction
-          label={isMatched || repays ? 'Wrong category' : 'Choose category'}
+          label={cashWalletName ? 'Spent it already' : isMatched || repays ? 'Wrong category' : 'Choose category'}
           icon="swap-horizontal-outline"
           variant="secondary"
           onPress={onOpen}
@@ -370,9 +393,11 @@ export function SmsDraftCard({
           does.
         */}
         <CardAction
-          label="Yes, log this"
+          label={cashWalletName ? 'Keep in wallet' : 'Yes, log this'}
           accessibilityLabel={
-            repays
+            cashWalletName
+              ? `Keep it in ${cashWalletName}`
+              : repays
               ? 'Yes, record this loan repayment'
               : isMatched
                 ? 'Yes, log this'
@@ -405,8 +430,14 @@ function MatchChip({
   repaysLabel,
   figure,
   figureColor,
+  cashWalletName,
+  moneyIntoName,
 }: {
+  /** A transfer in recorded straight onto this account. */
+  moneyIntoName?: string;
   billName?: string;
+  /** ATM cash: "Keep in <wallet>" — see SmsDraftCard. */
+  cashWalletName?: string;
   /** Set when this transfer settles an open buddy loan, e.g. "paying back Nuwan". */
   repaysLabel?: string;
   /** Category detected from the SMS text, shown when no bill matched. */
@@ -441,7 +472,23 @@ function MatchChip({
    * one with no hint is an empty prompt. Colouring both the same hid a real
    * suggestion behind the styling for "nothing here".
    */
-  const { icon, fg, bg, prefix, label } = needsBill
+  const { icon, fg, bg, prefix, label } = moneyIntoName
+    ? {
+        icon: 'arrow-down-circle' as const,
+        fg: colors.completed,
+        bg: colors.completedSoft,
+        prefix: 'Money into',
+        label: moneyIntoName,
+      }
+    : cashWalletName
+    ? {
+        icon: 'wallet' as const,
+        fg: colors.completed,
+        bg: colors.completedSoft,
+        prefix: 'Keep in',
+        label: cashWalletName,
+      }
+    : needsBill
     ? repaysLabel && !hintLabel
       ? {
           // An open loan matches the amount exactly — a real suggestion,

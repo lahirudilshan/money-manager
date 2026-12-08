@@ -6,6 +6,7 @@ import { accountCurrency } from '~/features/accounts/logic/accountCurrency';
 import { foreignLegId } from '~/features/accounts/logic/accountLedger';
 import { bankCheck } from '~/features/accounts/logic/ledgerStatement';
 import { needsYou, type LegInput, type Notice } from '~/features/accounts/logic/needsYou';
+import { waitingFor } from '~/features/accounts/logic/waitingDrafts';
 import {
   FOREIGN_SKIP_REASON,
   accountFragmentOf,
@@ -36,6 +37,7 @@ import { useTheme } from '~/shared/theme/ThemeProvider';
 import { matchedBankIds, selectAccountLedgers, useAppStore } from '~/store/useAppStore';
 import { monthQuestions, rowReason, type MonthQuestion } from '~/features/budget/logic/monthCheck';
 import { PillSelect } from '~/shared/components/forms';
+import { AccountFormSheet } from '~/features/accounts/components/AccountFormSheet';
 
 const SHOW = 3;
 /** Leading tile size for every row. */
@@ -63,6 +65,7 @@ export function NeedsYou() {
    * stuck — so every fix closes the sheet first and runs from `onDismiss`.
    */
   const afterClose = useRef<(() => void) | null>(null);
+  const [form, setForm] = useState<{ editId: string | null; prefill?: { accountNumber?: string; bankId?: string } } | null>(null);
   const closeThen = (next: () => void) => {
     afterClose.current = next;
     setOpen(null);
@@ -84,22 +87,19 @@ export function NeedsYou() {
      * Smart Detect messages for this leg the bank's figure already includes
      * (dated up to it), and what confirming them would move the records by —
      * so a difference they explain is left to Smart Detect, not repeated here.
+     *
+     * The SHARED helper, which reads the account from the masked number in the
+     * message (`accountFragmentOf`). A private copy here matched the bare
+     * parsed tail "50" against nothing, so an HNB LKR 25 debit sat in Smart
+     * Detect AND showed as "LKR 25 doesn't match the bank" in Needs you.
      */
-    const waitingFor = (cardId: string, leg: 'foreign' | null, currency: string, upTo: Date | null) => {
-      let count = 0;
-      let minor = 0;
-      for (const d of state.smsDrafts) {
-        const hit = matchAccountLeg(accounts, d.parsed.account);
-        if (hit?.account.id !== cardId || (hit.leg === 'foreign') !== (leg === 'foreign')) continue;
-        const when = alertMoment(d.parsed.date, d.parsed.time);
-        if (upTo && when && when.getTime() > upTo.getTime()) continue;
-        count += 1;
-        const sign = d.parsed.direction === 'credit' ? 1 : d.parsed.direction === 'debit' ? -1 : 0;
-        const sameCurrency = !d.parsed.currency || d.parsed.currency.toUpperCase() === currency.toUpperCase();
-        if (sign !== 0 && sameCurrency) minor += sign * d.parsed.amountMinor;
-      }
-      return { count, minor };
-    };
+    const waitingOn = (
+      cardId: string,
+      leg: 'foreign' | null,
+      currency: string,
+      upTo: Date | null,
+      after: Date | null = null,
+    ) => waitingFor(state.smsDrafts, state.cards, cardId, leg, currency, upTo, after);
     const matched = new Set(matchedBankIds(state));
     const legs: LegInput[] = [];
     for (const card of accounts) {
@@ -110,7 +110,20 @@ export function NeedsYou() {
         const own = checkpoints.filter((cp) => cp.cardId === card.id && (cp.leg ?? null) === leg);
         const currency = leg ? card.foreignCurrency!.toUpperCase() : accountCurrency(card, home);
         const check = bankCheck(ledger, own);
-        const waiting = waitingFor(card.id, leg, currency, check?.at ?? null);
+        /*
+         * With "Always match the bank" on, every earlier alert already booked
+         * its "Unrecorded — per bank" correction — the messages still waiting
+         * from before it are inside the records' figure. Subtracting them as
+         * well counted them twice: an ATM withdrawal and a burger shop waiting
+         * in Smart Detect showed as 9.8K "missing money in".
+         */
+        const waiting = waitingOn(
+          card.id,
+          leg,
+          currency,
+          check?.at ?? null,
+          matched.has(card.id) ? (check?.previousAt ?? null) : null,
+        );
         legs.push({
           cardId: card.id,
           leg,
@@ -365,7 +378,7 @@ export function NeedsYou() {
         matched={open ? matchedBankIds(state).includes(open.cardId) : false}
         onClose={() => setOpen(null)}
         onDismiss={runAfterClose}
-        onSetBalance={(n) => closeThen(() => router.navigate(`/(tabs)/cards?edit=${n.cardId}&req=${Date.now()}`))}
+        onSetBalance={(n) => closeThen(() => setForm({ editId: n.cardId }))}
         onOpenAccount={(n) => closeThen(() => router.push(`/account/${n.cardId}`))}
         onUseBank={(n) =>
           closeThen(() =>
@@ -393,13 +406,12 @@ export function NeedsYou() {
         onClose={() => setOpenStranger(null)}
         onDismiss={runAfterClose}
         onAdd={(a) =>
-          closeThen(() =>
-            router.push(
-              `/(tabs)/cards?add=1&account=${a.tail}${a.bankId ? `&bank=${a.bankId}` : ''}&req=${Date.now()}`,
-            ),
-          )
+          closeThen(() => setForm({ editId: null, prefill: { accountNumber: a.tail, bankId: a.bankId ?? undefined } }))
         }
       />
+
+      {/* Set balance / add account open the form right here, not on the Accounts tab. */}
+      {form ? <AccountFormSheet editId={form.editId} prefill={form.prefill} onClose={() => setForm(null)} /> : null}
     </View>
   );
 }

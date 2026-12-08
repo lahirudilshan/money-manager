@@ -177,6 +177,15 @@ export const categories = sqliteTable(
       .default('monthly'),
     sortOrder: integer('sort_order').notNull().default(0),
     archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),
+    /**
+     * Tracked, not budgeted — bank fees, taxes: money that goes out whether
+     * or not anyone plans for it. The Budget tab leaves it out of "left to
+     * spend" and never calls it over budget; it shows only what was spent.
+     *
+     * Three states on purpose: null = never asked (Dayly may suggest it),
+     * true = track only, false = the user chose to budget it (never re-ask).
+     */
+    trackOnly: integer('track_only', { mode: 'boolean' }),
     ...timestamps,
   },
   (t) => [index('categories_card_idx').on(t.cardId)],
@@ -642,6 +651,14 @@ export const accountMoves = sqliteTable(
     toLeg: text('to_leg'),
     /** The user's words for a move they recorded by hand ("Top-up for rent"). */
     note: text('note'),
+    /**
+     * For a conversion between currencies (USD → LKR): the bank's PUBLISHED
+     * rate at the time it was recorded — its TT buying rate for the sending
+     * account's bank, else mid-market. What the user actually got is
+     * amountMinor / sentMinor; the gap to this is what a special rate earned
+     * (or the spread cost). Null for same-currency moves and older rows.
+     */
+    standardRate: real('standard_rate'),
     ...timestamps,
   },
   (t) => [
@@ -764,6 +781,8 @@ export const incomes = sqliteTable('incomes', {
   /** For foreign-currency income: amount in that currency and its rate. */
   foreignAmount: real('foreign_amount'),
   foreignRate: real('foreign_rate'),
+  /** ISO code of `foreignAmount`; null means USD (every row before it existed). */
+  foreignCurrency: text('foreign_currency'),
   icon: text('icon').notNull().default('cash-outline'),
   color: text('color').notNull().default('#0F8A4D'),
   isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
@@ -878,7 +897,7 @@ export const smsTemplates = sqliteTable(
     kind: text('kind').notNull(),
     currency: text('currency'),
     /** 'ai' learned on this device; 'crowd' pulled from the shared catalog. */
-    origin: text('origin', { enum: ['ai', 'crowd'] }).notNull().default('ai'),
+    origin: text('origin', { enum: ['ai', 'crowd', 'user'] }).notNull().default('ai'),
     status: text('status', { enum: ['provisional', 'trusted', 'disabled'] })
       .notNull()
       .default('provisional'),
@@ -937,6 +956,42 @@ export const meterReadings = sqliteTable(
 );
 
 /**
+ * A bill the biller says is owed — a utility statement's Total Due or a
+ * "PAYMENT REMINDER … outstanding amount of Rs. 9,583.81 … pay before
+ * 2026-12-16". Not money that moved: a notice of money that WILL move.
+ *
+ * Kept as its own record because a reminder used to land as "Couldn't read
+ * this message" and then vanish — the one message that says exactly what the
+ * electricity bill is and when it must be paid. Shown under "Bills due" and on
+ * the bill's own line until a payment on that line settles it.
+ *
+ * `id` is derived from the message fingerprint, so the same reminder seen on
+ * two phones is ONE row after sync rather than two.
+ */
+export const billNotices = sqliteTable('bill_notices', {
+  id: text('id').primaryKey(),
+  /** Which biller, as `statementBiller` names it ("CEB Electricity"). */
+  biller: text('biller').notNull(),
+  /** The utility account the notice is for — what links it to a line. */
+  accountNumber: text('account_number'),
+  amountMinor: integer('amount_minor').notNull(),
+  currency: text('currency'),
+  /** ISO "YYYY-MM-DD" it must be paid by, when the notice states one. */
+  dueOn: text('due_on'),
+  /** "YYYY-MM" the bill is for ("for the month of NOV 2026"), when stated. */
+  period: text('period'),
+  /** The bill line it belongs to — chosen by the user, or matched. */
+  subcategoryId: text('subcategory_id'),
+  /** 'sms' read by Smart Detect; 'user' told by the user on an unread message. */
+  source: text('source', { enum: ['sms', 'user'] }).notNull().default('sms'),
+  /** When it arrived — a payment on the line after this settles it. */
+  noticedAt: integer('noticed_at', { mode: 'timestamp_ms' }).notNull(),
+  /** Hidden by the user ("Paid / not mine"). */
+  dismissedAt: integer('dismissed_at', { mode: 'timestamp_ms' }),
+  ...timestamps,
+});
+
+/**
  * The durable queue of bank messages waiting to be reviewed.
  *
  * Drafts used to live only in React state, which made the drain lossy in a way
@@ -992,6 +1047,12 @@ export const smsInbox = sqliteTable(
     occurredOn: text('occurred_on'),
     /** 24-hour "HH:MM" the message referenced, or null. */
     occurredAt: text('occurred_at'),
+    /**
+     * Who sent it, when the Shortcuts action passed Sender: the bank's short
+     * code ("COMBANK"), or 'person'. Never a phone number — see smsSender.ts.
+     * Null for pasted messages and automations set up before the field.
+     */
+    sender: text('sender'),
     /** When the app took this out of the file — the queue's ordering key. */
     receivedAt: integer('received_at', { mode: 'timestamp_ms' })
       .notNull()
@@ -1045,6 +1106,76 @@ export const houses = sqliteTable('houses', {
   archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),
   ...timestamps,
 });
+
+/**
+ * A bill's own account — the electricity meter, the water connection, the
+ * phone line, the credit card being paid — named the way the USER knows it.
+ *
+ * A bank message only says "CEB A/C 4818257605". Which property that meter is
+ * on (the user's home, the parents' house, a rented annexe) is not in the
+ * message, so one row per account carries the answer once: a nickname
+ * ("Weligama electricity") and the house its payments belong to. Every later
+ * receipt, statement and reminder for the account then lands on that house
+ * without asking.
+ *
+ * One table for every biller rather than a column per kind, so a new utility
+ * (gas, internet, a school) needs no schema change. Which LINE the account is
+ * paid from stays in its `acct:` merchant rule — this row is identity only.
+ *
+ * id = `ba_<account key>` so two phones naming the same account make one row.
+ */
+export const billAccounts = sqliteTable(
+  'bill_accounts',
+  {
+    id: text('id').primaryKey(),
+    /** The normalised account key (`payeeAccountKey`) — unique. */
+    accountKey: text('account_key').notNull(),
+    /** The number as the bill printed it, for display. */
+    accountNumber: text('account_number').notNull(),
+    /** "CEB", "Water Board", "Dialog" — whoever bills it. */
+    biller: text('biller'),
+    /** What the user calls it — "Parents' house electricity". */
+    nickname: text('nickname'),
+    /** Which property its payments are for; null = not a property bill. */
+    houseId: text('house_id').references(() => houses.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex('bill_accounts_key_idx').on(t.accountKey)],
+);
+
+/**
+ * Shop and card offers read from promotion SMS — see features/offers.
+ *
+ * id = `of_<message fingerprint>`, so the same promo delivered twice (or on
+ * two phones) is one row. The promo text is kept: it is marketing, not the
+ * user's data, and it is what the detail sheet shows.
+ */
+export const offers = sqliteTable(
+  'offers',
+  {
+    id: text('id').primaryKey(),
+    merchant: text('merchant'),
+    headline: text('headline').notNull(),
+    discount: text('discount'),
+    /** YYYY-MM-DD. */
+    validFrom: text('valid_from'),
+    /** YYYY-MM-DD — what the reminder counts down to. */
+    validUntil: text('valid_until'),
+    /** BankBrand id of the card it is for, when named. */
+    bankId: text('bank_id'),
+    code: text('code'),
+    raw: text('raw').notNull(),
+    /** Whether it looked like it applies to this user when it arrived. */
+    forYou: integer('for_you', { mode: 'boolean' }).notNull().default(false),
+    /** "Remind me" — a notification the day before it ends. */
+    savedAt: integer('saved_at', { mode: 'timestamp_ms' }),
+    /** Hidden by the user. */
+    dismissedAt: integer('dismissed_at', { mode: 'timestamp_ms' }),
+    receivedAt: integer('received_at', { mode: 'timestamp_ms' }).notNull(),
+    ...timestamps,
+  },
+  (t) => [index('offers_until_idx').on(t.validUntil)],
+);
 
 /** Key/value app settings (currency, USD rate, onboarding marker). */
 /**
@@ -1785,6 +1916,12 @@ export const buddyLoans = sqliteTable(
     method: text('method', { enum: ['cash', 'transfer', 'other'] })
       .notNull()
       .default('cash'),
+    /** Account or wallet whose balance changed; null when it is not tracked. */
+    cardId: text('card_id').references(() => cards.id, { onDelete: 'set null' }),
+    /** 'foreign' when the movement was on a second-currency account leg. */
+    cardLeg: text('card_leg', { enum: ['foreign'] }),
+    /** Exact account-currency amount from a bank alert, when available. */
+    accountAmountMinor: integer('account_amount_minor'),
     lentOn: integer('lent_on', { mode: 'timestamp_ms' }).notNull(),
     /**
      * NULLABLE on purpose.
@@ -1836,6 +1973,12 @@ export const buddyRepayments = sqliteTable(
       .references(() => buddyLoans.id, { onDelete: 'cascade' }),
     amountMinor: integer('amount_minor').notNull(),
     paidOn: integer('paid_on', { mode: 'timestamp_ms' }).notNull(),
+    /** Account or wallet whose balance changed; null when it is not tracked. */
+    cardId: text('card_id').references(() => cards.id, { onDelete: 'set null' }),
+    /** 'foreign' when the movement was on a second-currency account leg. */
+    cardLeg: text('card_leg', { enum: ['foreign'] }),
+    /** Exact account-currency amount from a bank alert, when available. */
+    accountAmountMinor: integer('account_amount_minor'),
     /** A photo of the slip, same as the loan itself may carry. */
     imageUri: text('image_uri'),
     note: text('note'),
@@ -1856,6 +1999,10 @@ export type Card = typeof cards.$inferSelect;
 export type NewCard = typeof cards.$inferInsert;
 export type House = typeof houses.$inferSelect;
 export type NewHouse = typeof houses.$inferInsert;
+export type BillAccount = typeof billAccounts.$inferSelect;
+export type Offer = typeof offers.$inferSelect;
+export type NewOffer = typeof offers.$inferInsert;
+export type NewBillAccount = typeof billAccounts.$inferInsert;
 export type Category = typeof categories.$inferSelect;
 export type NewCategory = typeof categories.$inferInsert;
 export type Subcategory = typeof subcategories.$inferSelect;
@@ -2149,6 +2296,8 @@ export type NewSmsInboxRow = typeof smsInbox.$inferInsert;
 
 export type MeterReading = typeof meterReadings.$inferSelect;
 export type NewMeterReading = typeof meterReadings.$inferInsert;
+export type BillNotice = typeof billNotices.$inferSelect;
+export type NewBillNotice = typeof billNotices.$inferInsert;
 
 /** Where a queued message stands. See `smsInbox.status`. */
 export type SmsInboxStatus = SmsInboxRow['status'];

@@ -1,4 +1,4 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Pressable, SectionList, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,6 +19,7 @@ import {
   type LineInfo,
 } from '~/features/accounts/components/LedgerParts';
 import { accountLabel } from '~/shared/data/banks';
+import { AccountFormSheet } from '~/features/accounts/components/AccountFormSheet';
 import { selectAccountLedgers, useAppActions, useAppSelector } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
@@ -41,7 +42,8 @@ export default function AccountLedgerScreen() {
   const ledgers = useAppSelector(selectAccountLedgers);
   const [leg, setLeg] = useState<'home' | 'foreign'>(legParam === 'foreign' ? 'foreign' : 'home');
   const [filter, setFilter] = useState<Filter>('all');
-  const router = useRouter();
+  /** "Set balance" opens the account form over this statement, not on the Accounts tab. */
+  const [editing, setEditing] = useState(false);
   const { setAccountBalance } = useAppActions();
   const checkpoints = useAppSelector((s) => s.history.checkpoints);
 
@@ -175,7 +177,7 @@ export default function AccountLedgerScreen() {
             }),
           )
         }
-        onSetBalance={() => router.navigate(`/(tabs)/cards?edit=${card.id}&req=${Date.now()}`)}
+        onSetBalance={() => setEditing(true)}
       />
 
       <Row gap={space.sm} justify="center">
@@ -189,6 +191,9 @@ export default function AccountLedgerScreen() {
           <Chip key={key} label={text} selected={filter === key} onPress={() => setFilter(key)} />
         ))}
       </Row>
+      <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>
+        Tap a row to open it · hold to remove it
+      </Text>
     </View>
   );
 
@@ -253,6 +258,7 @@ export default function AccountLedgerScreen() {
         }
         contentContainerStyle={{ paddingBottom: insets.bottom + space.xxl }}
       />
+      {editing ? <AccountFormSheet editId={card.id} onClose={() => setEditing(false)} /> : null}
     </BottomSheet>
   );
 }

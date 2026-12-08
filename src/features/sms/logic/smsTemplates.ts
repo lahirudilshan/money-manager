@@ -75,7 +75,8 @@ export type TemplateStatus =
   /** Its drafts kept getting corrected or dismissed — no longer used. */
   | 'disabled';
 
-export type TemplateOrigin = 'ai' | 'crowd';
+/** 'user': built from what the user said a message is — trusted at once, never shared. */
+export type TemplateOrigin = 'ai' | 'crowd' | 'user';
 
 /** A stored template, as the parser consumes it. */
 export interface SmsTemplate {

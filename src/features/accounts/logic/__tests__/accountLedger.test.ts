@@ -58,12 +58,13 @@ describe('monthlyPlanOf', () => {
     expect(monthlyPlanOf(insurance, '2026-09')).toBe(1_200);
   });
 
-  it('never asks an account to fund income', () => {
+  it('counts planned account funding but never income', () => {
     const lines = [
       line({ id: 'rent', cardId: 'a', plannedMinor: 500 }),
       line({ id: 'pay', cardId: 'a', plannedMinor: 9_000, type: 'income' }),
+      line({ id: 'card-payment', cardId: 'a', plannedMinor: 4_000, paysCardId: 'visa' }),
     ];
-    expect(plannedForAccount(lines, 'a', '2026-09')).toBe(500);
+    expect(plannedForAccount(lines, 'a', '2026-09')).toBe(4_500);
   });
 });
 
@@ -94,6 +95,48 @@ describe('buildLedgers', () => {
     { id: 'pay', openingBalanceMinor: 1_000, startPeriod: '2026-09' },
     { id: 'usd', openingBalanceMinor: 50, startPeriod: '2026-09' },
   ];
+
+  it('counts linked buddy loans and repayments, but leaves untracked cash alone', () => {
+    const ledgers = buildLedgers(
+      input({
+        accounts: [{ id: 'pay', openingBalanceMinor: 10_000, startPeriod: '2026-09' }],
+        buddyLoans: [
+          {
+            id: 'lent',
+            personName: 'Chamara',
+            amountMinor: 2_000,
+            direction: 'lent',
+            lentOn: new Date('2026-09-10'),
+            cardId: 'pay',
+            accountAmountMinor: 2_000,
+          },
+          {
+            id: 'cash',
+            personName: 'Nuwan',
+            amountMinor: 500,
+            direction: 'lent',
+            lentOn: new Date('2026-09-11'),
+            cardId: null,
+          },
+        ],
+        buddyRepayments: [
+          {
+            loanId: 'lent',
+            amountMinor: 1_000,
+            paidOn: new Date('2026-10-01'),
+            cardId: 'pay',
+            accountAmountMinor: 1_000,
+          },
+        ],
+      }),
+    );
+
+    expect(ledgers.get('pay')!.balanceMinor).toBe(9_000);
+    expect(ledgers.get('pay')!.movements.map((movement) => movement.amountMinor)).toEqual([
+      1_000,
+      -2_000,
+    ]);
+  });
 
   it('converts plans into a foreign account’s own currency, and back out of the source', () => {
     // 1 USD = 300 home units.
@@ -196,6 +239,21 @@ describe('buildLedgers', () => {
     );
     expect(ledgers.get('pay')!.balanceMinor).toBe(1_500);
   });
+
+  it("does not book a salary tick again when next month's salary landed in that month", () => {
+    // 26 Oct salary is November's (budget period 2026-11); October was also ticked received.
+    const ledgers = buildLedgers(
+      input({
+        accounts,
+        lines: [line({ id: 'sal', name: 'Salary', cardId: 'pay', type: 'income', plannedMinor: 500 })],
+        transactions: [
+          { id: 't', subcategoryId: 'sal', period: '2026-11', name: 'SWIFT', amountMinor: 520, date: new Date(2026, 9, 26) },
+        ],
+        states: [{ subcategoryId: 'sal', period: '2026-10', status: 'paid', actualMinor: null }],
+      }),
+    );
+    expect(ledgers.get('pay')!.balanceMinor).toBe(1_000 + 520);
+  });
 });
 
 describe('periodFlow and openingForTarget', () => {
@@ -263,6 +321,28 @@ describe('bank-confirmed moves between own accounts', () => {
     );
     expect(ledgers.get('home')!.balanceMinor).toBe(350);
     expect(ledgers.get('pay')!.balanceMinor).toBe(650);
+  });
+
+  it("counts next month's tick confirmed by a move late in the month before once", () => {
+    const nextTick = { ...tick(320), period: '2026-11' };
+    const ledgers = buildLedgers(
+      input({ accounts, sourceCardId: 'pay', moves: [move(320)], transfers: [nextTick], currentPeriod: '2026-11' }),
+    );
+    expect(ledgers.get('home')!.balanceMinor).toBe(320);
+    expect(ledgers.get('pay')!.balanceMinor).toBe(680);
+  });
+
+  it('never lets one move confirm two months', () => {
+    const ledgers = buildLedgers(
+      input({
+        accounts,
+        sourceCardId: 'pay',
+        moves: [move(320)],
+        transfers: [tick(320), { ...tick(320), period: '2026-11' }],
+        currentPeriod: '2026-11',
+      }),
+    );
+    expect(ledgers.get('home')!.balanceMinor).toBe(620);
   });
 });
 

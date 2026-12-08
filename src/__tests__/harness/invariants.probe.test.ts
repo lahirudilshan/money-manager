@@ -16,8 +16,9 @@ describe.skipIf(!process.env.MM_TEST_DB)('invariants probe', () => {
       const views = m.selectCategoryViews(S());
       const totals = m.selectBoardTotals(S());
       const ins = computePlanInsights(views, period);
-      if (Math.abs(ins.unpaid.amountMinor - totals.outstandingMinor) > 1)
-        out.push(`${period}: still-to-pay ${ins.unpaid.amountMinor / 100} ≠ board outstanding ${totals.outstandingMinor / 100}`);
+      // Still to pay includes unpaid card payments, so it pairs with paidOut/plannedOut.
+      if (Math.abs(ins.unpaid.amountMinor + totals.paidOutMinor - totals.plannedOutMinor) > 1)
+        out.push(`${period}: still-to-pay ${ins.unpaid.amountMinor / 100} + paid ${totals.paidOutMinor / 100} ≠ planned ${totals.plannedOutMinor / 100}`);
       const r = m.selectRatios(S());
       if (m.selectTotalIncome(S()) > 0 && Math.abs(r.loanPct + r.livingPct + r.freePct - 100) > 0.1)
         out.push(`${period}: ratios sum ${r.loanPct + r.livingPct + r.freePct}`);

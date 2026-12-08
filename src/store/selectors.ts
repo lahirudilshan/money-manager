@@ -1,3 +1,6 @@
+import { openBillNotices, type OpenNotice } from '~/features/bills/logic/billNotices';
+import { billNumberOf } from '~/features/bills/logic/billAccounts';
+import { isWallet } from '~/features/accounts/logic/wallets';
 /**
  * Derived views over AppState.
  *
@@ -11,7 +14,8 @@
  */
 
 import { isIncomeCategory } from '~/features/budget/logic/incomeCategory';
-import { isDeclaredTwin, isForeignLine } from '~/features/budget/logic/foreignPlan';
+import { foreignLineRate, isDeclaredTwin, isForeignLine } from '~/features/budget/logic/foreignPlan';
+import type { IncomeRate } from '~/features/rates/logic/incomeRate';
 import {
   buildSchedule,
   paymentsElapsed,
@@ -24,8 +28,16 @@ import {
   type TrackerReminder,
 } from '~/features/refills/logic/refills';
 import { parseEnabled } from '~/shared/lib/miniApps';
+import { monthInsights, type InsightLine, type MonthInsights } from '~/features/budget/logic/monthInsights';
+import { budgetFit, type BudgetFit } from '~/features/budget/logic/budgetFit';
+import { rangeSpending, type DateSpan, type RangeSpending } from '~/features/budget/logic/rangeSpending';
+import { exploreTransactions, type ExploreResult, type TxnFilter } from '~/features/transactions/logic/explore';
+import { accountName, resolveBrand } from '~/shared/data/banks';
+import { fxCurrencies, fxHoldings, fxReport, type FxHolding, type FxReport } from '~/features/accounts/logic/conversions';
+import { legCurrency } from '~/features/rates/logic/standardRate';
 import type { BuddyLoan, BuddyRepayment as BuddyRepaymentRow } from '~/db/schema';
 import {
+  sumAsShown,
   sumMinor,
   type Minor,
 } from '~/shared/lib/money';
@@ -156,6 +168,7 @@ function toPlanned(
       actualMinor: total,
       status: total > 0 ? 'paid' : 'pending',
       type: subcategory.type,
+      paysCardId: subcategory.paysCardId ?? null,
       // Real money already spent this month — never spread across the year.
       frequency: 'ongoing',
       period: periodKey(subcategory.createdAt),
@@ -178,6 +191,7 @@ function toPlanned(
     status: billStatus(state?.status as SubcategoryStatus | undefined, transactionTotal),
     // Carried through so the summary can keep income out of planned spend.
     type: subcategory.type,
+    paysCardId: subcategory.paysCardId ?? null,
     /*
      * A yearly line is reported as yearly so the summary can spread it over the
      * months it is saved for — EXCEPT when it carries a saving plan, where
@@ -215,6 +229,27 @@ function toPlanned(
  * invalidates this automatically.
  */
 let categoryViewsCache: { deps: unknown[]; value: CategoryView[] } | null = null;
+
+/**
+ * A Cash wallet's books start at its first movement, not when its row was made.
+ *
+ * Every user gets a wallet automatically (ensureCashWallet), often the day an
+ * older ATM message is reviewed — a 30 Nov withdrawal filed on 1 Dec moved
+ * cash into a wallet "opened" in December, and the ledger dropped it. A wallet
+ * has no bank figure to anchor to, so nothing before its first move can clash.
+ */
+function walletStart(
+  card: Pick<Card, 'id' | 'kind' | 'bankId' | 'isCard' | 'createdAt'>,
+  history: { moves?: readonly { toCardId: string | null; fromCardId: string | null; period: string }[]; transactions: readonly { cardId?: string | null; period: string }[] },
+): string | null {
+  if (!isWallet(card)) return null;
+  let first = periodKey(new Date(card.createdAt));
+  for (const m of history.moves ?? []) {
+    if ((m.toCardId === card.id || m.fromCardId === card.id) && m.period < first) first = m.period;
+  }
+  for (const t of history.transactions) if (t.cardId === card.id && t.period < first) first = t.period;
+  return first;
+}
 
 export function selectCategoryViews(state: AppState): CategoryView[] {
   const deps = [
@@ -414,8 +449,47 @@ export function categoryNameOf(state: AppState, subcategoryId: string): string {
   return category?.name ?? '';
 }
 
-export function selectBoardTotals(state: AppState): BoardTotals {
-  return summariseBoard(selectCategoryViews(state).map((view) => view.summary));
+export interface BoardTotalsView extends BoardTotals {
+  /**
+   * Everything planned to LEAVE this month: the spending plan plus the lines
+   * that pay a credit card off.
+   *
+   * `plannedMinor` is spending only — a card payment moves money to the card,
+   * and the purchases are counted where they were made. But the month's money
+   * still has to cover that payment, and `selectRatios` counts it as debt. A
+   * screen showing INCOME, PLANNED and LEFT side by side needs this figure, or
+   * they don't add up: 820.4K − 617.7K read beside "left 166K", because LEFT
+   * had the 36,667 card payment in it and PLANNED did not.
+   *
+   * Always `income − selectRatios().disposableMinor`.
+   */
+  plannedOutMinor: Minor;
+  /** `paidMinor` plus the card payments already made — pairs with `plannedOutMinor`. */
+  paidOutMinor: Minor;
+}
+
+export function selectBoardTotals(state: AppState): BoardTotalsView {
+  const views = selectCategoryViews(state);
+  const totals = summariseBoard(views.map((view) => view.summary));
+
+  // The same card-payoff lines `selectRatios` counts as debt, counted the same way.
+  let payoffPlanned = 0;
+  let payoffPaid = 0;
+  for (const view of views) {
+    for (const line of view.subcategories) {
+      const raw = view.rawSubcategories.find((s) => s.id === line.id);
+      if (!raw?.paysCardId || isSpend(line) || line.type === 'income') continue;
+      const amount = monthlyAmount(line);
+      payoffPlanned += amount;
+      if (isObligationMet(line)) payoffPaid += amount;
+    }
+  }
+
+  return {
+    ...totals,
+    plannedOutMinor: totals.plannedMinor + payoffPlanned,
+    paidOutMinor: totals.paidMinor + payoffPaid,
+  };
 }
 
 /**
@@ -434,6 +508,22 @@ export function selectBoardTotals(state: AppState): BoardTotals {
 const TRANSFER_IN_LINE = /\btransfers?\b/i;
 
 export function selectTotalIncome(state: AppState): Minor {
+  return selectIncomeBreakdown(state).totalMinor;
+}
+
+/**
+ * The month's income, figure by figure — what the Income tab lists under its
+ * total, so the rows add up to it. `selectTotalIncome` is its `totalMinor`.
+ */
+export interface IncomeBreakdown {
+  totalMinor: Minor;
+  /** Per declared income: what it counts this month (the arrival when it beat the plan). */
+  declared: Map<string, Minor>;
+  /** Per board income line: received this month, after any arrival a declared income absorbed. */
+  received: Map<string, Minor>;
+}
+
+export function selectIncomeBreakdown(state: AppState): IncomeBreakdown {
   const incomeLines = selectCategoryViews(state).flatMap((view) =>
     view.rawSubcategories
       .filter((line) => line.type === 'income' && !TRANSFER_IN_LINE.test(line.name))
@@ -457,20 +547,34 @@ export function selectTotalIncome(state: AppState): Minor {
   );
   const used = new Set<string>();
   const absorbed = new Map<string, Minor>();
+  const perIncome = new Map<string, Minor>();
   const declared = sumMinor(
     state.incomes.map((income) => {
-      const foreignMinor = income.foreignAmount != null ? Math.round(income.foreignAmount * 100) : null;
-      const match = arrivals.find(
-        (t) =>
-          !used.has(t.id) &&
-          ((foreignMinor != null && t.foreignAmountMinor === foreignMinor) || t.amountMinor === income.amountMinor),
-      );
-      if (!match) return income.amountMinor;
-      used.add(match.id);
-      absorbed.set(match.subcategoryId, (absorbed.get(match.subcategoryId) ?? 0) + match.amountMinor);
-      return Math.max(income.amountMinor, match.amountMinor);
+      const counted = countDeclared(income);
+      perIncome.set(income.id, counted);
+      return counted;
     }),
   );
+  function countDeclared(income: AppState['incomes'][number]): Minor {
+    const foreignMinor = income.foreignAmount != null ? Math.round(income.foreignAmount * 100) : null;
+    const match = arrivals.find(
+      (t) =>
+        !used.has(t.id) &&
+        ((foreignMinor != null && t.foreignAmountMinor === foreignMinor) || t.amountMinor === income.amountMinor),
+    );
+    if (!match) return income.amountMinor;
+    used.add(match.id);
+    const valued = valuedArrival(match);
+    absorbed.set(match.subcategoryId, (absorbed.get(match.subcategoryId) ?? 0) + (valued ?? match.amountMinor));
+    // A valued foreign arrival IS the income's worth (converted + held), above or below the plan.
+    return valued ?? Math.max(income.amountMinor, match.amountMinor);
+  }
+  /** A foreign arrival's share of its line's valuation, when the line was valued. */
+  function valuedArrival(t: (typeof arrivals)[number]): Minor | null {
+    const value = t.subcategoryId ? state.foreignIncome?.get(t.subcategoryId) : undefined;
+    if (!value || !t.foreignAmountMinor || (t.foreignCurrency ?? '').toUpperCase() !== value.currency) return null;
+    return Math.round((value.totalHome * t.foreignAmountMinor) / value.receivedForeign);
+  }
 
   /*
    * Board income lines, minus any that the `incomes` table already declares.
@@ -491,11 +595,13 @@ export function selectTotalIncome(state: AppState): Minor {
    * keeps an expected salary counted before it lands, without adding it twice
    * once it has.
    */
+  const receivedBy = new Map<string, Minor>();
   const onBoard = sumMinor(
     incomeLines
       .filter(({ line }) => !state.incomes.some((income) => isDeclaredTwin(line, income)))
       .map(({ line, actual }) => {
         const received = actual - (absorbed.get(line.id) ?? 0);
+        receivedBy.set(line.id, received);
         /*
          * A foreign-currency line that has arrived IN FULL counts what landed.
          * Its plan is the foreign amount at TODAY's rate, so max(plan, arrival)
@@ -512,7 +618,7 @@ export function selectTotalIncome(state: AppState): Minor {
       }),
   );
 
-  return declared + onBoard;
+  return { totalMinor: declared + onBoard, declared: perIncome, received: receivedBy };
 }
 
 /**
@@ -536,8 +642,9 @@ export function selectRatios(state: AppState): Ratios {
   for (const view of views) {
     for (const line of view.subcategories) {
       // Income is not spend and belongs to neither bucket.
-      if (!isSpend(line)) continue;
       const raw = view.rawSubcategories.find((s) => s.id === line.id);
+      const cardPayoff = Boolean(raw?.paysCardId);
+      if (!isSpend(line) && !cardPayoff) continue;
       const amount = monthlyAmount(line);
       /*
        * Debt is a loan-linked line, or one that pays off a credit card — by its
@@ -556,6 +663,18 @@ export function selectRatios(state: AppState): Ratios {
   });
 }
 
+/** One line still to pay from an account this month. */
+export interface CommittedLine {
+  subcategoryId: string;
+  name: string;
+  categoryName: string;
+  amountMinor: Minor;
+  /** A running budget: the amount is what is left of it, not a bill. */
+  ongoing: boolean;
+  /** Day of the month a dated bill is due. Null for a running budget. */
+  dueDay: number | null;
+}
+
 /** Per-card view: what it holds and which categories draw from it. */
 export interface CardView {
   card: Card;
@@ -571,6 +690,11 @@ export interface CardView {
   spentMinor: Minor;
   /** Still to pay from this account in the viewed month. */
   committedMinor: Minor;
+  /**
+   * The lines that make up `committedMinor`, largest first, in the account's
+   * own currency — so "To pay from here" can say what it is for.
+   */
+  committedLines: CommittedLine[];
   /**
    * How much MORE this account needs to cover what is still due from it this
    * month: committed − balance, never negative. The overspent account with
@@ -664,6 +788,8 @@ export function selectAccountLedgers(state: AppState): Map<string, AccountLedger
     state.currency,
     state.rates,
     state.bankMatchOff,
+    state.buddyLoans,
+    state.buddyRepayments,
     today,
   ];
   if (
@@ -692,7 +818,7 @@ export function selectAccountLedgers(state: AppState): Map<string, AccountLedger
     accounts: state.cards.map((card) => ({
       id: card.id,
       openingBalanceMinor: card.openingBalanceMinor,
-      startPeriod: periodKey(new Date(card.createdAt)),
+      startPeriod: walletStart(card, history) ?? periodKey(new Date(card.createdAt)),
       currency: accountCurrency(card, state.currency),
       foreignCurrency: card.foreignCurrency ?? null,
     })),
@@ -713,6 +839,24 @@ export function selectAccountLedgers(state: AppState): Map<string, AccountLedger
     })),
     transactions: history.transactions.map(withForeignAmount),
     transfers: history.transfers,
+    buddyLoans: state.buddyLoans.map((loan) => ({
+      id: loan.id,
+      personName: loan.personName,
+      amountMinor: loan.amountMinor,
+      direction: loan.direction,
+      lentOn: loan.lentOn,
+      cardId: loan.cardId,
+      cardLeg: loan.cardLeg,
+      accountAmountMinor: loan.accountAmountMinor,
+    })),
+    buddyRepayments: state.buddyRepayments.map((repayment) => ({
+      loanId: repayment.loanId,
+      amountMinor: repayment.amountMinor,
+      paidOn: repayment.paidOn,
+      cardId: repayment.cardId,
+      cardLeg: repayment.cardLeg,
+      accountAmountMinor: repayment.accountAmountMinor,
+    })),
     moves: (history.moves ?? []).map((move) => ({
       id: move.id,
       fromCardId: move.fromCardId,
@@ -795,7 +939,18 @@ export function selectCardViews(state: AppState): CardView[] {
 
     // Committed is resolved per-leaf, since a subcategory can override its
     // category's default funding card.
-    let committed = 0;
+    const committedLines: CommittedLine[] = [];
+    const pushLine = (amount: number, ongoing: boolean, dueDay: number | null, sub: { id: string; name: string }, categoryName: string) => {
+      if (amount <= 0) return;
+      committedLines.push({
+        subcategoryId: sub.id,
+        name: sub.name,
+        categoryName,
+        amountMinor: fromHomeMinor(amount, card, state.currency, state.rates),
+        ongoing,
+        dueDay,
+      });
+    };
     for (const view of views) {
       for (const sub of view.rawSubcategories) {
         const resolved = resolveCardId(sub.cardId, view.category.cardId);
@@ -814,12 +969,20 @@ export function selectCardViews(state: AppState): CardView[] {
          * left of it. A dated bill is owed in full until it is paid.
          */
         if (isOngoing(sub.frequency)) {
-          committed += Math.max(0, planned.plannedMinor - (planned.actualMinor ?? 0));
+          pushLine(Math.max(0, planned.plannedMinor - (planned.actualMinor ?? 0)), true, null, sub, view.category.name);
           continue;
         }
-        if (planned.status !== 'paid') committed += monthlyAmount(planned);
+        if (planned.status !== 'paid')
+          pushLine(monthlyAmount(planned), false, sub.dueDay ?? view.category.dueDay ?? null, sub, view.category.name);
       }
     }
+    committedLines.sort((a, b) => b.amountMinor - a.amountMinor);
+    /*
+     * Summed from the converted lines rather than converting the home total,
+     * so the breakdown under "To pay from here" always adds up to the
+     * figure itself — per-line rounding can't leave a stray cent.
+     */
+    const committedHeld = committedLines.reduce((sum, l) => sum + l.amountMinor, 0);
 
     const ledger = ledgers.get(card.id) ?? { cardId: card.id, balanceMinor: card.openingBalanceMinor, movements: [] };
     const flow = periodFlow(ledger, state.period);
@@ -843,10 +1006,9 @@ export function selectCardViews(state: AppState): CardView[] {
       balanceMinor: ledger.balanceMinor,
       fundedInMinor: flow.inMinor,
       spentMinor: flow.outMinor,
-      committedMinor: fromHomeMinor(committed, card, state.currency, state.rates),
-      shortMinor: card.isCard
-        ? 0
-        : Math.max(0, fromHomeMinor(committed, card, state.currency, state.rates) - ledger.balanceMinor),
+      committedMinor: committedHeld,
+      committedLines,
+      shortMinor: card.isCard ? 0 : Math.max(0, committedHeld - ledger.balanceMinor),
       flow,
       categoryNames: [...categoryNames],
     };
@@ -892,6 +1054,16 @@ export interface AccountTransferView {
   plannedHomeMinor: Minor;
   /** Already moved (transferred or completed). */
   movedMinor: Minor;
+  /**
+   * What the tick RECORDED as moved, in the account's own currency — the
+   * bank's figure when a message confirmed it, else the plan frozen at the
+   * tap. Null while pending or for an old tick that stored no figure.
+   *
+   * The ticked row shows this rather than `plannedMinor`: the plan can be
+   * edited after the money moved, and the row then claimed a sum that never
+   * left the bank.
+   */
+  recordedMinor: Minor | null;
   /** Number of lines still awaiting a transfer. */
   pendingCount: number;
   /** Category names drawing from this card, for the row's subtitle. */
@@ -925,10 +1097,38 @@ export interface AccountTransferView {
   empty: boolean;
 }
 
+/**
+ * The "Money to move" header: the account rows below it, added up.
+ *
+ * It used to be its own sum — every expense line's plan — and so disagreed
+ * with the rows it sits over. A ticked row shows what the tick RECORDED (the
+ * bank's figure, or the plan frozen at the tap), and a plan edited after the
+ * money moved left the header at 621,880 over rows adding to 587,217. Summing
+ * the rows makes the two one number by construction:
+ *
+ *   - a moved account counts what was recorded, a pending one its plan;
+ *   - each row counts as printed (whole units, see `sumAsShown`), so cents on
+ *     a loan instalment cannot leave the header a rupee off its rows;
+ *   - a foreign account's row is converted back to the home currency.
+ *
+ * Still fixed for the month: neither a plan nor a recorded figure moves as
+ * spending is logged. The caption carries progress.
+ */
+export function selectMonthlyConversion(state: AppState): Minor {
+  return sumAsShown(
+    selectAccountTransfers(state).map((account) =>
+      account.recordedMinor != null
+        ? toHomeMinor(account.recordedMinor, account.card, state.currency, state.rates)
+        : account.plannedHomeMinor,
+    ),
+  );
+}
+
 export function selectAccountTransfers(state: AppState): AccountTransferView[] {
   const views = selectCategoryViews(state);
 
   return state.cards
+    .filter((card) => !card.isCard && !card.archivedAt)
     .map((card) => {
       let toTransfer = 0;
       let planned = 0;
@@ -1044,6 +1244,10 @@ export function selectAccountTransfers(state: AppState): AccountTransferView[] {
         plannedMinor: convert(planned),
         plannedHomeMinor: planned,
         movedMinor: convert(moved),
+        recordedMinor:
+          state.accountTransferStates?.get(card.id)?.status === 'transferred'
+            ? (state.accountTransferStates.get(card.id)?.amountMinor ?? null)
+            : null,
         pendingCount,
         categoryNames: [...categoryNames],
         currency: held,
@@ -1058,19 +1262,6 @@ export function selectAccountTransfers(state: AppState): AccountTransferView[] {
       };
     })
     /*
-     * EVERY account is listed, including ones nothing is planned against.
-     *
-     * Dropping the empty ones made the section quietly incomplete: an account
-     * the user had just added, or one whose bills all sit in another account,
-     * simply was not there — which reads as the account having failed to save
-     * rather than as having nothing to move. The dashboard is also where the
-     * user checks their setup, and "which of my accounts needs nothing this
-     * month" is only answerable if all of them are on screen.
-     *
-     * An empty row is rendered inert instead (see the dashboard), so the list
-     * stays a list of actions without hiding the accounts that have none.
-     */
-    /*
      * Ordered by what the account is FOR, not by what is left to move.
      *
      * Sorting on `toTransferMinor` re-ordered the list mid-task: ticking an
@@ -1082,6 +1273,7 @@ export function selectAccountTransfers(state: AppState): AccountTransferView[] {
      * stays put under their finger. Ticked rows are dimmed in place (see the
      * dashboard's `done`), which shows progress without moving anything.
      */
+    .filter((account) => !account.empty)
     .sort((a, b) => b.plannedMinor - a.plannedMinor || a.card.id.localeCompare(b.card.id));
 }
 
@@ -1156,7 +1348,7 @@ export function selectReminders(state: AppState, today = new Date()): ReminderVi
   for (const category of state.categories) {
     const subs = state.subcategories.filter((s) => s.categoryId === category.id);
     for (const sub of subs) {
-      if (sub.type === 'income') continue;
+      if (sub.type === 'income' || sub.paysCardId) continue;
 
       /*
        * A spending budget is never a reminder.
@@ -1432,9 +1624,7 @@ export interface UnknownAccount {
 
 /** The bill's own account a message names, or '' — see `UnknownAccount.bill`. */
 export function billAccountOf(sms: ParsedSms): string {
-  if (sms.kind === 'bill_payment') return sms.payeeAccount ?? '';
-  if (sms.kind === 'utility') return sms.account;
-  return '';
+  return billNumberOf(sms);
 }
 
 /**
@@ -1494,4 +1684,312 @@ export function selectUnknownAccounts(state: AppState): UnknownAccount[] {
     // A bill account already linked to a line is handled — nothing to ask.
     .filter((account) => !account.bill || !account.bill.accounts.every((a) => linked.has(payeeAccountKey(a))))
     .sort((a, b) => b.count - a.count);
+}
+
+/**
+ * The month in plain answers — what is still to pay (per line, so an
+ * overspend never hides a bill), budget pace, where money went, and last
+ * month's spending for comparison. Feeds Home's "This month" and the month
+ * detail screen.
+ */
+export function selectMonthInsights(
+  state: AppState,
+): MonthInsights & {
+  /** Budget (ongoing-line) spending logged this month up to today. */
+  budgetSpentToDateMinor: Minor;
+  /** Last month's budget spending, in full. */
+  lastMonthSpentMinor: Minor | null;
+  /** Last month's budget spending up to the same day of the month. */
+  lastMonthToDateMinor: Minor | null;
+} {
+  const views = selectCategoryViews(state);
+  const lines: InsightLine[] = views.flatMap((view) =>
+    view.subcategories.map((planned) => {
+      const raw = view.rawSubcategories.find((s) => s.id === planned.id);
+      return {
+        ...planned,
+        categoryName: view.category.name,
+        isDebt: Boolean(raw?.loanId || raw?.paysCardId),
+        dueDay: raw?.dueDay ?? null,
+      };
+    }),
+  );
+  const insights = monthInsights(lines, state.period, new Date());
+
+  /*
+   * Against last month — BUDGET spending only, both sides from the same
+   * logged entries, cut at the same day of the month.
+   *
+   * Bills are left out on purpose: rent on the 1st or a card paid on the 28th
+   * swings a to-date total by more than all the groceries put together, so a
+   * "28% more" early in the month only meant the rent was paid. And a bill
+   * ticked by hand has no entry, so mixing ticked actuals (this month) with
+   * entries (last month) compared two different things.
+   *
+   * Archived lines count too (history.lines): last month's fuel budget still
+   * spent money even if it was renamed or removed since.
+   */
+  const prev = shiftPeriod(state.period, -1);
+  const allLines = state.history?.lines?.length
+    ? state.history.lines
+    : views.flatMap((v) => v.rawSubcategories);
+  const budgetIds = new Set(
+    allLines.filter((s) => s.type !== 'income' && !s.paysCardId && isOngoing(s.frequency)).map((s) => s.id),
+  );
+  const txs = (state.history?.transactions ?? []).filter(
+    (t) => t.deletedAt == null && budgetIds.has(t.subcategoryId),
+  );
+  /** Spent in `period` up to (and including) day `day`, counted from the period's first day. */
+  const upTo = (period: string, day: number) => {
+    const [y, m] = period.split('-').map(Number);
+    const cutoff = new Date(y, m - 1, day + 1).getTime();
+    return txs
+      .filter((t) => t.period === period && new Date(t.date).getTime() < cutoff)
+      .reduce((sum, t) => sum + t.amountMinor, 0);
+  };
+  const prevTx = txs.filter((t) => t.period === prev);
+  const day = insights.dayOfMonth;
+  return {
+    ...insights,
+    budgetSpentToDateMinor: day > 0 ? upTo(state.period, day) : 0,
+    lastMonthSpentMinor: prevTx.length ? prevTx.reduce((sum, t) => sum + t.amountMinor, 0) : null,
+    lastMonthToDateMinor: prevTx.length ? upTo(prev, day) : null,
+  };
+}
+
+/**
+ * Budgets the last few finished months say are the wrong size — "raise
+ * Groceries to 43K, you went over in 3 of 3 months". Running budgets only:
+ * bills, loan installments and card payments are fixed by someone else.
+ * Reads the DB (split-aware `monthlyHistory`), so call it from a memo keyed
+ * to the period and the lines, not on every render.
+ */
+export function selectBudgetFit(state: AppState): BudgetFit[] {
+  const lines = selectCategoryViews(state).flatMap((view) =>
+    view.rawSubcategories
+      .filter(
+        (s) =>
+          s.type !== 'income' &&
+          !s.archivedAt &&
+          !s.paysCardId &&
+          !s.loanId &&
+          isOngoing(s.frequency),
+      )
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        categoryName: view.category.name,
+        plannedMinor: s.plannedMinor,
+        createdPeriod: s.createdAt ? periodKey(new Date(s.createdAt)) : null,
+        months: transactionRepo.monthlyHistory(s.id, 6),
+      })),
+  );
+  return budgetFit(lines, state.period);
+}
+
+/**
+ * Money in and out over any date range, optionally one category — the list
+ * tab's filterable top card. Reads every month on record (`history`), so
+ * "last year" works as well as "today". See `rangeSpending`.
+ */
+export function selectRangeSpending(
+  state: AppState,
+  span: DateSpan,
+  categoryIds: readonly string[],
+  today: Date = new Date(),
+): RangeSpending {
+  const from = span.from.getTime();
+  const to = span.to.getTime();
+  const transactions = state.history.transactions.filter((t) => {
+    const at = new Date(t.date).getTime();
+    return at >= from && at < to;
+  });
+  const splitsBy = transactionSplitRepo.byTransactions(transactions.map((t) => t.id));
+  return rangeSpending({
+    transactions,
+    splits: [...splitsBy.values()].flat(),
+    lines: state.history.lines.map((l) => ({
+      id: l.id,
+      name: l.name,
+      type: l.type,
+      categoryId: l.categoryId,
+      paysCardId: l.paysCardId,
+      transferIn: l.type === 'income' && TRANSFER_IN_LINE.test(l.name),
+    })),
+    categories: state.history.categories,
+    span,
+    categoryIds,
+    today,
+  });
+}
+
+/**
+ * The transaction explorer's figures and rows for one filter — see
+ * features/transactions/logic/explore. Reads the whole history (archived lines
+ * and categories too: their payments still happened).
+ */
+export function selectExplore(state: AppState, filter: TxnFilter, today: Date = new Date()): ExploreResult {
+  const from = filter.span.from.getTime();
+  const to = filter.span.to.getTime();
+  const transactions = state.history.transactions.filter((t) => {
+    const at = new Date(t.date).getTime();
+    return at >= from && at < to;
+  });
+  const splitsBy = transactionSplitRepo.byTransactions(transactions.map((t) => t.id));
+  return exploreTransactions({
+    transactions,
+    splits: [...splitsBy.values()].flat(),
+    lines: state.history.lines.map((l) => ({
+      id: l.id,
+      name: l.name,
+      type: l.type,
+      categoryId: l.categoryId,
+      cardId: l.cardId,
+      paysCardId: l.paysCardId,
+      transferIn: l.type === 'income' && TRANSFER_IN_LINE.test(l.name),
+    })),
+    moves: (state.history.moves ?? []).map((m) => ({
+      id: m.id,
+      fromCardId: m.fromCardId ?? null,
+      toCardId: m.toCardId,
+      amountMinor: m.amountMinor,
+      sentMinor: m.sentMinor ?? null,
+      fromLeg: m.fromLeg ?? null,
+      toLeg: m.toLeg ?? null,
+      date: m.date,
+      note: m.note ?? null,
+    })),
+    categories: state.history.categories,
+    accountNames: new Map(state.cards.map((c) => [c.id, accountName(c)])),
+    filter,
+    today,
+  });
+}
+
+/** How each end of a move is denominated: the account's currency, or its foreign leg's. */
+function fxLegCurrency(state: AppState) {
+  const home = (state.currency || 'LKR').toUpperCase();
+  const byId = new Map(state.cards.map((c) => [c.id, c]));
+  return (cardId: string | null, leg: string | null | undefined) =>
+    legCurrency(cardId ? byId.get(cardId) : undefined, leg ?? null, home);
+}
+
+function fxLineKind(state: AppState) {
+  const byId = new Map(state.history.lines.map((l) => [l.id, l]));
+  return (id: string) => {
+    const l = byId.get(id);
+    return l ? { type: l.type, transferIn: l.type === 'income' && TRANSFER_IN_LINE.test(l.name) } : null;
+  };
+}
+
+/** Foreign currencies with income or conversions — empty when the user is single-currency. */
+export function selectFxCurrencies(state: AppState): string[] {
+  return fxCurrencies({
+    transactions: state.history.transactions,
+    moves: state.history.moves ?? [],
+    currencyOfLeg: fxLegCurrency(state),
+    home: (state.currency || 'LKR').toUpperCase(),
+  });
+}
+
+/** Salary in a foreign currency and every conversion of it, over a date range. */
+export function selectFxReport(state: AppState, currency: string, from: Date, to: Date): FxReport {
+  return fxReport({
+    currency,
+    home: state.currency || 'LKR',
+    transactions: state.history.transactions,
+    moves: state.history.moves ?? [],
+    lineKind: fxLineKind(state),
+    currencyOfLeg: fxLegCurrency(state),
+    from,
+    to,
+  });
+}
+
+/**
+ * What is saved in a foreign currency right now — every account's balance in
+ * it — and its home-currency worth at today's rate (the TT buying rate of the
+ * bank holding the most, else the banks' average, else market).
+ */
+export function selectFxHoldings(
+  state: AppState,
+  currency: string,
+): { totalMinor: number; holdings: FxHolding[]; rate: IncomeRate | null; homeMinor: number | null } {
+  const home = (state.currency || 'LKR').toUpperCase();
+  const ledgers = selectAccountLedgers(state);
+  const { totalMinor, holdings } = fxHoldings({
+    currency,
+    home,
+    accounts: state.cards.map((c) => ({
+      id: c.id,
+      currency: accountCurrency(c, home),
+      foreignCurrency: c.foreignCurrency ?? null,
+      archived: c.archivedAt != null,
+    })),
+    balanceOf: (legId) => ledgers.get(legId)?.balanceMinor,
+  });
+  const top = holdings[0] ? state.cards.find((c) => c.id === holdings[0].cardId) : undefined;
+  const brand = top ? resolveBrand({ bankId: top.bankId, bankName: top.bankName }) : null;
+  const rate = foreignLineRate(currency, brand && brand.id !== 'other' ? brand.id : null, {
+    homeCurrency: home,
+    bankRatesByCurrency: state.bankRatesByCurrency,
+    rates: state.rates,
+    savedUsdRate: state.usdRate,
+  });
+  return { totalMinor, holdings, rate, homeMinor: rate && rate.rate > 0 ? Math.round(totalMinor * rate.rate) : null };
+}
+
+/**
+ * The same filter, month by month — the bars under Stats. `months` whole
+ * calendar months ending with the one `end` falls in, oldest first.
+ */
+export function selectExploreTrend(
+  state: AppState,
+  filter: Omit<TxnFilter, 'span'>,
+  end: Date,
+  months = 6,
+): { from: Date; expenseMinor: number; incomeMinor: number }[] {
+  const out: { from: Date; expenseMinor: number; incomeMinor: number }[] = [];
+  for (let i = months - 1; i >= 0; i -= 1) {
+    const from = new Date(end.getFullYear(), end.getMonth() - i, 1);
+    const to = new Date(end.getFullYear(), end.getMonth() - i + 1, 1);
+    const r = selectExplore(state, { ...filter, span: { from, to } });
+    out.push({ from, expenseMinor: r.expenseMinor, incomeMinor: r.incomeMinor });
+  }
+  return out;
+}
+
+/**
+ * Bills still owed per a reminder or statement, soonest due first — see
+ * features/bills/logic/billNotices. Cached on the inputs it reads, like the
+ * other whole-history selectors.
+ */
+let billNoticeCache: { deps: unknown[]; value: OpenNotice[] } | null = null;
+export function selectOpenBillNotices(state: AppState): OpenNotice[] {
+  const today = periodDay(new Date());
+  const deps = [state.billNotices, state.subcategories, state.categories, state.merchantRules, state.history, today];
+  if (billNoticeCache && billNoticeCache.deps.every((d, i) => d === deps[i])) return billNoticeCache.value;
+  const categoryName = new Map(state.categories.map((c) => [c.id, c.name]));
+  const paid = new Set(
+    (state.history?.states ?? []).filter((s) => s.status === 'paid').map((s) => `${s.subcategoryId}|${s.period}`),
+  );
+  const value = openBillNotices({
+    notices: state.billNotices ?? [],
+    lines: state.subcategories.map((s) => ({
+      id: s.id,
+      name: s.name,
+      categoryName: categoryName.get(s.categoryId) ?? '',
+      type: s.type,
+    })),
+    rules: state.merchantRules,
+    payments: (state.history?.transactions ?? []).map((t) => ({ subcategoryId: t.subcategoryId, date: t.date })),
+    paidIn: (lineId, period) => paid.has(`${lineId}|${period}`),
+    today: new Date(),
+  });
+  billNoticeCache = { deps, value };
+  return value;
+}
+
+function periodDay(date: Date): string {
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }

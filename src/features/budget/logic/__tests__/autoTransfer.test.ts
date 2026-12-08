@@ -190,3 +190,30 @@ describe('bank charges', () => {
     expect(matchTransferToAccount(credit(28_253_359 - 25_00), [owed])).toBeNull();
   });
 });
+
+/**
+ * Round-number transfers. Asked for 108,500, people send 110,000 — the next
+ * 1,000 or 5,000 up. Allowed only within 5% over, so a round number cannot
+ * swallow a genuinely different transfer.
+ */
+describe('round-number transfers', () => {
+  const owed: PendingAccount = { cardId: 'card-r', toTransferMinor: 10_850_000, last4: '5891' };
+  const credit = (amountMinor: number) => ({ account: 'XXXXXXXX5891', amountMinor, isCredit: true });
+
+  it('accepts the next thousand up', () => {
+    expect(matchTransferToAccount(credit(10_900_000), [owed])?.cardId).toBe('card-r');
+  });
+
+  it('accepts the next five thousand up', () => {
+    expect(matchTransferToAccount(credit(11_000_000), [owed])?.cardId).toBe('card-r');
+  });
+
+  it('rejects a round figure that is not the NEXT one up', () => {
+    expect(matchTransferToAccount(credit(11_200_000), [owed])).toBeNull();
+  });
+
+  it('rejects a round figure more than 5% over', () => {
+    const small: PendingAccount = { ...owed, toTransferMinor: 120_000 }; // 1,200 → 5,000 is 300% over
+    expect(matchTransferToAccount(credit(500_000), [small])).toBeNull();
+  });
+});

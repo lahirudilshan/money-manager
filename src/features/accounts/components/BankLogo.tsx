@@ -119,6 +119,35 @@ export function BankLogo({
   onBrand?: boolean;
 }) {
   const { source, onError } = useBrandArtwork(brand);
+  const { colors } = useTheme();
+
+  /*
+   * A cash wallet has no bank, so no logo and no monogram: it is the wallet
+   * glyph on a pale green wash, everywhere — the same tile the Accounts tab's
+   * WalletCard and the wallet's own screen use. One look for "Cash" in every
+   * picker, list and row, rather than a grey "Cash" lettermark in some places.
+   */
+  if (brand.id === 'cash') {
+    return (
+      <View
+        accessible
+        accessibilityLabel={brand.name}
+        style={[
+          {
+            width: size,
+            height: size,
+            borderRadius: size / 3.4,
+            backgroundColor: onBrand ? '#FFFFFF' : colors.completedSoft,
+            alignItems: 'center',
+            justifyContent: 'center',
+          },
+          style,
+        ]}
+      >
+        <Ionicons name="wallet-outline" size={Math.round(size * 0.5)} color={colors.completed} />
+      </View>
+    );
+  }
 
   /*
    * A logo sits on WHITE, not on the brand colour.

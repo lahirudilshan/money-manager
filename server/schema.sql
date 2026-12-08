@@ -203,3 +203,20 @@ CREATE TABLE IF NOT EXISTS app_config (
 INSERT INTO app_config (key, value)
 VALUES ('sms_shortcut_url', 'https://www.icloud.com/shortcuts/d95ccb33eadc41988a6b2fab7ca16a42')
 ON CONFLICT (key) DO NOTHING;
+
+-- Which KINDS of spending people track without a budget (bank charges, tax).
+--
+-- One vote per device per hint: "I track bank_charge without a budget" (true)
+-- or "I budget it" (false). The hint is one of the fixed HINTS buckets — the
+-- user's own category name is never sent, so this table says nothing about
+-- anyone beyond which of ~20 public buckets they budget. A hint is served as
+-- "most people track this" only once MIN_BUDGET_STYLE_DEVICES devices voted
+-- and a clear majority said track-only (see budgetStyles in repository.ts).
+CREATE TABLE IF NOT EXISTS budget_style_votes (
+  device_id   UUID NOT NULL,
+  hint        TEXT NOT NULL,
+  track_only  BOOLEAN NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (device_id, hint)
+);

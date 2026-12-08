@@ -82,3 +82,55 @@ describe('life and combining', () => {
     expect(askInstruction('global', ['health', 'money'])).toMatch(/emergency[\s\S]*investment/);
   });
 });
+
+describe('money answers real questions', () => {
+  it('masks account numbers and references in descriptions', async () => {
+    const { maskDigits } = await import('~/features/ask/logic/askScope');
+    expect(maskDigits('CEFTS Outward 0012345678')).toBe('CEFTS Outward ••5678');
+    expect(maskDigits('Keells 2024')).toBe('Keells 2024');
+  });
+
+  it('lists what is due soon, the line history, shops and recent payments', () => {
+    const text = buildMoneyContext({
+      today: new Date(2026, 10, 12),
+      period: '2026-11',
+      currency: 'LKR',
+      incomeMinor: 50_000_000,
+      plannedMinor: 30_000_000,
+      paidMinor: 10_000_000,
+      outstandingMinor: 20_000_000,
+      categories: [
+        {
+          name: 'Home',
+          plannedMinor: 20_000_000,
+          actualMinor: 10_000_000,
+          lines: [
+            { name: 'Rent', plannedMinor: 10_000_000, actualMinor: 10_000_000, status: 'paid', dueDay: 5, type: 'expense' },
+            { name: 'Power', plannedMinor: 1_000_000, actualMinor: null, status: 'pending', dueDay: 20, type: 'expense' },
+            { name: 'Water', plannedMinor: 300_000, actualMinor: null, status: 'pending', dueDay: 10, type: 'expense' },
+            { name: 'Insurance', plannedMinor: 500_000, actualMinor: null, status: 'pending', dueDay: 30, type: 'expense' },
+          ],
+        },
+      ],
+      accounts: [
+        { label: 'BOC · Salary', balanceMinor: 12_345_600, currency: 'LKR', toPayMinor: 1_300_000, shortMinor: 0 },
+        { label: 'HNB · Visa', balanceMinor: -4_000_000, currency: 'LKR', creditCard: true },
+      ],
+      monthly: [{ period: '2026-11', spentMinor: 25_000_000, incomeMinor: 50_000_000 }],
+      lineMonths: [{ line: 'Groceries', category: 'Food', months: [{ period: '2026-11', minor: 4_000_000 }] }],
+      topPayees: [{ name: 'Keells', count: 6, totalMinor: 3_000_000 }],
+      recent: [{ date: new Date(2026, 10, 11), name: 'Keells', amountMinor: 500_000, line: 'Groceries', income: false }],
+      loans: [],
+      buddy: null,
+    });
+    expect(text).toContain('Today: 2026-11-12');
+    expect(text).toMatch(/Power \(Home\).*due on the 20/);
+    expect(text).toMatch(/Water \(Home\).*late/);
+    expect(text).not.toMatch(/Insurance \(Home\)/); // 18 days away
+    expect(text).not.toMatch(/Rent \(Home\)/); // paid
+    expect(text).toMatch(/HNB · Visa: owes .*credit card/);
+    expect(text).toMatch(/Groceries \(Food\): 2026-11/);
+    expect(text).toMatch(/Keells ×6/);
+    expect(text).toMatch(/2026-11-11 Keells .* → Groceries/);
+  });
+});

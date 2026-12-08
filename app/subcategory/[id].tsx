@@ -1,16 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
+import { BillNoticeBanner } from '~/features/bills/components/BillReminders';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { AccountPickerSheet } from '~/features/accounts/components/AccountPicker';
+import { isWallet } from '~/features/accounts/logic/wallets';
 import { Field, FrequencyPicker, IconPicker, NameWithIconField, ClearTextButton } from '~/shared/components/forms';
-import { BottomSheet, Button, Divider, FundingBar, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
+import { BottomSheet, Button, DetailRow, Divider, FundingBar, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { DayPicker } from '~/features/budget/components/DayPicker';
 import { ForeignEstimateNote, LineCurrencyChoice, useForeignEstimate } from '~/features/budget/components/ForeignAmount';
 import { isForeignLine } from '~/features/budget/logic/foreignPlan';
+import { formatRate } from '~/features/rates/logic/bankRates';
+import { ForeignIncomeBreakdown } from '~/features/budget/components/ForeignIncomeBreakdown';
 import { DueDateCalendar } from '~/features/budget/components/DueDateCalendar';
 import { ImageUploader } from '~/shared/components/ImageUploader';
 import { formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
@@ -18,6 +22,7 @@ import { SplitEditor } from '~/features/budget/components/SplitEditor';
 import { CategoryGridPicker } from '~/features/budget/components/CategoryGridPicker';
 import { toSavedParts, validateSplit, type SplitPart } from '~/features/budget/logic/splits';
 import { fuelEntryRepo, transactionRepo, transactionSplitRepo } from '~/db/repositories';
+import { EditTransactionSheet } from '~/features/transactions/components/EditTransactionSheet';
 import { FuelChargeFields, useFuelDraft } from '~/features/fuel/components/FuelChargeFields';
 import { fuelShare, isFuelLine, namesFuel } from '~/features/fuel/logic/fuelCharge';
 import type { FuelChoice } from '~/features/fuel/services/fuelCharges';
@@ -33,11 +38,12 @@ import {
 import {
   supportsSavingPlan,
   isOngoing,
+  FREQUENCY_LABEL,
   type SubcategoryFrequency,
   type House,
   type Transaction,
 } from '../../src/db/schema';
-import { accountLabel, accountName, resolveBrand } from '~/shared/data/banks';
+import { accountBankAndNumber, accountLabel, accountName, resolveBrand } from '~/shared/data/banks';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import {
   savingPlanDraftFrom,
@@ -105,6 +111,14 @@ export default function SubcategoryScreen() {
   }, [state.cards, cardId, subcategory?.cardId, category?.cardId]);
   const creditCards = useMemo(() => state.cards.filter((c) => c.isCard), [state.cards]);
   const paysCard = creditCards.find((c) => c.id === subcategory?.paysCardId);
+  const offersCardPayoff = useMemo(() => {
+    if (!subcategory) return false;
+    if (subcategory.paysCardId || subcategory.loanId) return Boolean(subcategory.paysCardId);
+    if (/card|credit/i.test(subcategory.name)) return true;
+    return state.subcategories.some(
+      (s) => s.categoryId === subcategory.categoryId && s.id !== subcategory.id && (s.loanId || s.paysCardId),
+    );
+  }, [subcategory, state.subcategories]);
 
   // Progress comes from the shared selector so the figure matches everywhere.
   const savedMinor = useMemo(() => {
@@ -142,6 +156,14 @@ export default function SubcategoryScreen() {
     savedForeign ? savedForeign.foreignCurrency.toUpperCase() : state.currency || 'LKR',
   );
   const foreignPlan = useForeignEstimate(lineCurrency, fundingCard?.id ?? null, parseAmount(planned) ?? 0);
+  // The SAVED foreign figure at today's rate — what the read-only views show.
+  const savedForeignToday = useForeignEstimate(
+    savedForeign?.foreignCurrency ?? (state.currency || 'LKR'),
+    fundingCard?.id ?? null,
+    savedForeign?.foreignAmountMinor ?? 0,
+  );
+  const foreignFigure = (minor: number, code: string) =>
+    formatMoney(minor, { currency: code.toUpperCase(), showDecimals: minor % 100 !== 0 });
   const [note, setNote] = useState(stateRow?.note ?? '');
   /*
    * What a DATED bill actually cost, as one figure.
@@ -203,6 +225,11 @@ export default function SubcategoryScreen() {
   );
   /** The entry being edited in the inline sheet, or null when none is open. */
   // `?txn=` (e.g. from Fuel's to-complete list) opens that entry straight away.
+  /**
+   * The bill's settings are SHOWN, not laid open as a form: a summary with an
+   * Edit button, so opening a bill to look at it never feels like editing it.
+   */
+  const [editingDetails, setEditingDetails] = useState(false);
   const [editingTxn, setEditingTxn] = useState<Transaction | null>(() =>
     openTxnId ? transactionRepo.byId(openTxnId) : null,
   );
@@ -266,6 +293,20 @@ export default function SubcategoryScreen() {
     () => (id ? selectTransactionEntries(state, id) : []),
     [state, id],
   );
+
+  const [paidFromOpen, setPaidFromOpen] = useState(false);
+  const paidFrom = useMemo(() => {
+    const by = new Map<string | null, number>();
+    for (const entry of transactions) {
+      const key = entry.txn.cardId ?? fundingCard?.id ?? null;
+      by.set(key, (by.get(key) ?? 0) + entry.shareMinor);
+    }
+    const rows = [...by.entries()]
+      .map(([cid, minor]) => ({ card: state.cards.find((c) => c.id === cid) ?? null, minor }))
+      .sort((a, b) => b.minor - a.minor);
+    const mixed = rows.length > 1 || (rows.length === 1 && rows[0].card?.id !== fundingCard?.id);
+    return { rows, mixed };
+  }, [transactions, fundingCard?.id, state.cards]);
 
   /*
    * Month-by-month history for the chart at the bottom.
@@ -502,12 +543,15 @@ export default function SubcategoryScreen() {
       iconColor={category?.color ?? colors.accent}
       scroll
       footer={
-        <GradientButton
-          label="Save changes"
-          icon="checkmark"
-          onPress={handleSave}
-          disabled={!name.trim() || !isDirty}
-        />
+        // Only while there is something to save: a bill opened to look at shows no Save.
+        isDirty || editingDetails ? (
+          <GradientButton
+            label="Save changes"
+            icon="checkmark"
+            onPress={handleSave}
+            disabled={!name.trim() || !isDirty}
+          />
+        ) : undefined
       }
     >
         {/*
@@ -519,6 +563,8 @@ export default function SubcategoryScreen() {
           pushing the figure the user opened the screen to see below the fold.
           The header is the identity; this card is the money.
         */}
+        {/* What the biller's own reminder says is owed on this bill. */}
+        <BillNoticeBanner lineId={subcategory.id} />
         <Surface style={{ gap: space.md }}>
           {/* The cadence, which the header does not say. Monthly is the
               default and goes without saying. */}
@@ -591,12 +637,41 @@ export default function SubcategoryScreen() {
             </View>
           ) : (
             <>
-              <Row justify="space-between">
-                <Text variant="small" tone="secondary">
-                  Planned
-                </Text>
-                <Text variant="figureLarge">{formatMoney(subcategory.plannedMinor)}</Text>
-              </Row>
+              {savedForeign ? (
+                /*
+                  A foreign line leads with the REAL figure — "USD 2,500", what
+                  the payslip says — and states the home value beside it at
+                  today's rate of the paid-into bank. The home figure is an
+                  estimate that moves with the rate; the foreign one is the fact.
+                */
+                <View style={{ gap: 2 }}>
+                  <Row justify="space-between" align="flex-end">
+                    <Text variant="small" tone="secondary">
+                      {isIncome ? 'Expected' : 'Planned'}
+                    </Text>
+                    <Text variant="figureLarge">
+                      {foreignFigure(savedForeign.foreignAmountMinor, savedForeign.foreignCurrency)}
+                    </Text>
+                  </Row>
+                  <Row justify="space-between" align="flex-start" gap={space.md}>
+                    <Text variant="caption" tone="muted" style={{ flex: 1 }}>
+                      {savedForeignToday.rate
+                        ? `${savedForeignToday.rateLabel} · ${formatRate(savedForeignToday.rate.rate)}`
+                        : `No ${savedForeign.foreignCurrency.toUpperCase()} rate yet`}
+                    </Text>
+                    <Text variant="bodyStrong" tone="secondary" style={{ fontVariant: ['tabular-nums'] }}>
+                      {`≈ ${formatMoney(savedForeignToday.estimate ?? subcategory.plannedMinor)}`}
+                    </Text>
+                  </Row>
+                </View>
+              ) : (
+                <Row justify="space-between">
+                  <Text variant="small" tone="secondary">
+                    Planned
+                  </Text>
+                  <Text variant="figureLarge">{formatMoney(subcategory.plannedMinor)}</Text>
+                </Row>
+              )}
               {stateRow?.actualMinor != null ? (
                 <Row justify="space-between">
                   <Text variant="small" tone="secondary">
@@ -609,6 +684,9 @@ export default function SubcategoryScreen() {
               ) : null}
             </>
           )}
+
+          {/* A foreign income: converted at the rate got, the rest at today's rate. */}
+          {isIncome ? <ForeignIncomeBreakdown lineId={subcategory.id} cardId={fundingCard?.id ?? null} /> : null}
 
           {/*
             The funding account, now CHANGEABLE from here.
@@ -686,10 +764,9 @@ export default function SubcategoryScreen() {
                 </Text>
                 {/* The bank underneath, when the headline is a nickname — a row
                     of nicknames alone cannot be checked against a banking app. */}
-                {fundingCard && accountLabel(fundingCard).secondary ? (
+                {fundingCard ? (
                   <Text variant="caption" tone="muted" numberOfLines={1}>
-                    {accountLabel(fundingCard).secondary}
-                    {fundingCard.last4 ? ` ·  ••${fundingCard.last4}` : ''}
+                    {accountBankAndNumber(fundingCard)}
                   </Text>
                 ) : null}
               </View>
@@ -700,9 +777,65 @@ export default function SubcategoryScreen() {
             </Row>
           </Pressable>
 
+          {/*
+            Where this month's payments ACTUALLY came from.
+
+            The row above is the line's usual account; a payment can be paid
+            from somewhere else (cash from the wallet, the credit card) without
+            changing it. When any did, this lists each account and its share,
+            so the line answers "paid from what?" truthfully — folded to one
+            line until tapped.
+          */}
+          {paidFrom.mixed ? (
+            <View style={{ gap: space.xs }}>
+              <Pressable
+                onPress={() => setPaidFromOpen((v) => !v)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: paidFromOpen }}
+                style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+              >
+                <Row gap={space.xs} style={{ paddingLeft: 52 }}>
+                  <Text variant="caption" tone="secondary" style={{ flex: 1 }} numberOfLines={1}>
+                    {`This month: paid from ${paidFrom.rows.length} accounts`}
+                  </Text>
+                  <Ionicons name={paidFromOpen ? 'chevron-up' : 'chevron-down'} size={14} color={colors.inkMuted} />
+                </Row>
+              </Pressable>
+              {paidFromOpen
+                ? paidFrom.rows.map((r) => (
+                    <Pressable
+                      key={r.card?.id ?? 'none'}
+                      disabled={!r.card}
+                      onPress={() => r.card && router.push(`/account/${r.card.id}`)}
+                      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+                    >
+                      <Row gap={space.sm} style={{ paddingLeft: 52 }}>
+                        <Ionicons
+                          name={r.card && isWallet(r.card) ? 'wallet-outline' : r.card?.isCard ? 'card-outline' : 'business-outline'}
+                          size={14}
+                          color={r.card && isWallet(r.card) ? colors.completed : colors.inkMuted}
+                        />
+                        <Text variant="small" style={{ flex: 1 }} numberOfLines={1}>
+                          {r.card ? accountLabel(r.card).primary : 'No account'}
+                          {r.card?.id === fundingCard?.id ? <Text variant="caption" tone="muted">  usual</Text> : null}
+                        </Text>
+                        <Text variant="small" style={{ fontWeight: '700' }}>
+                          {formatMoney(r.minor, { compact: true })}
+                        </Text>
+                      </Row>
+                    </Pressable>
+                  ))
+                : null}
+            </View>
+          ) : null}
+
           {/* A line that pays off a CREDIT CARD: each payment also lands on
-              the card, so what it owes drops by exactly what was paid. */}
-          {subcategory.type === 'expense' && creditCards.length > 0 ? (
+              the card, so what it owes drops by exactly what was paid.
+              Asked only where it can apply — a line that already pays a card,
+              or a DEBT line (its category holds loans or card payments, or its
+              name says card). Groceries or Rent never pay off a card, and
+              offering it on every line made it look like something to fill in. */}
+          {subcategory.type === 'expense' && creditCards.length > 0 && offersCardPayoff ? (
             <>
               <Divider />
               <Pressable
@@ -852,9 +985,120 @@ export default function SubcategoryScreen() {
           />
         ) : null}
 
-        {/* Editable plan. */}
-        <View style={{ gap: space.md }}>
-          <Label>DETAILS</Label>
+        {/* Details: read first; Edit opens the fields. */}
+        {!editingDetails ? (
+          <View style={{ gap: space.sm }}>
+            <Row justify="space-between" align="center">
+              <Label>DETAILS</Label>
+              <Pressable
+                onPress={() => setEditingDetails(true)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Edit bill details"
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  paddingVertical: 5,
+                  paddingHorizontal: space.md,
+                  borderRadius: 999,
+                  backgroundColor: colors.accentSoft,
+                  opacity: pressed ? 0.6 : 1,
+                })}
+              >
+                <Ionicons name="create-outline" size={14} color={colors.accentInk} />
+                <Text variant="small" color={colors.accentInk} style={{ fontWeight: '700' }}>
+                  Edit
+                </Text>
+              </Pressable>
+            </Row>
+            <Surface padded={false}>
+              <DetailRow dense label="Name" value={name} />
+              <Divider style={{ marginHorizontal: space.lg }} />
+              <DetailRow dense label="Category" value={category?.name ?? 'Not set'} muted={!category} />
+              <Divider style={{ marginHorizontal: space.lg }} />
+              <DetailRow
+                dense
+                label={ongoing ? 'Monthly budget' : isIncome ? 'Expected' : 'Planned'}
+                value={
+                  savedForeign
+                    ? foreignFigure(savedForeign.foreignAmountMinor, savedForeign.foreignCurrency)
+                    : formatMoney(subcategory.plannedMinor)
+                }
+              />
+              {savedForeign ? (
+                <>
+                  <Divider style={{ marginHorizontal: space.lg }} />
+                  <DetailRow
+                    dense
+                    label="Rate today"
+                    value={
+                      savedForeignToday.rate
+                        ? `${formatRate(savedForeignToday.rate.rate)} · ${savedForeignToday.rate.source === 'bank' && fundingCard ? (brand?.shortName ?? 'bank') : savedForeignToday.rate.source === 'average' ? 'bank average' : savedForeignToday.rate.source}`
+                        : 'Not fetched yet'
+                    }
+                    muted={!savedForeignToday.rate}
+                  />
+                  <Divider style={{ marginHorizontal: space.lg }} />
+                  <DetailRow
+                    dense
+                    label={`In ${(state.currency || 'LKR').toUpperCase()} today`}
+                    value={`≈ ${formatMoney(savedForeignToday.estimate ?? subcategory.plannedMinor)}`}
+                  />
+                </>
+              ) : null}
+              <Divider style={{ marginHorizontal: space.lg }} />
+              <DetailRow dense label="Repeats" value={FREQUENCY_LABEL[subcategory.frequency]} />
+              {!ongoing ? (
+                <>
+                  <Divider style={{ marginHorizontal: space.lg }} />
+                  <DetailRow
+                    dense
+                    label={isIncome ? 'Arrives' : 'Due'}
+                    value={
+                      subcategory.dueDay == null || isFlexibleDueDay(subcategory.dueDay)
+                        ? 'Any day'
+                        : `Day ${subcategory.dueDay} of the month`
+                    }
+                  />
+                </>
+              ) : null}
+              <Divider style={{ marginHorizontal: space.lg }} />
+              <DetailRow
+                dense
+                label={isIncome ? 'Paid into' : 'Paid from'}
+                value={fundingCard ? accountBankAndNumber(fundingCard) : 'Not set'}
+                muted={!fundingCard}
+              />
+              {stateRow?.note ? (
+                <>
+                  <Divider style={{ marginHorizontal: space.lg }} />
+                  <DetailRow dense label="Note" value={stateRow.note} />
+                </>
+              ) : null}
+            </Surface>
+          </View>
+        ) : (
+        // Every edit field sits in one tinted panel, so the open editor reads
+        // as a single group apart from the history and cards around it.
+        <View
+          style={{
+            gap: space.md,
+            padding: space.md,
+            borderRadius: radius.lg,
+            borderWidth: 1,
+            borderColor: colors.hairline,
+            backgroundColor: colors.surfaceSunken,
+          }}
+        >
+          <Row justify="space-between" align="center">
+            <Label>EDIT DETAILS</Label>
+            <Pressable onPress={() => setEditingDetails(false)} hitSlop={8} accessibilityRole="button">
+              <Text variant="small" color={colors.accent} style={{ fontWeight: '700' }}>
+                Close
+              </Text>
+            </Pressable>
+          </Row>
 
           {/*
             Read-only on a loan line: the name is DERIVED from the loan, and
@@ -1089,6 +1333,7 @@ export default function SubcategoryScreen() {
             />
           ) : null}
         </View>
+        )}
 
         {/*
           History: the chart and the payment list in ONE card. The chart is the
@@ -1524,364 +1769,6 @@ function OngoingTransactions({
         })
       )}
     </Surface>
-  );
-}
-
-/**
- * Edit one existing entry: what it was, how much, and when.
- *
- * Deliberately the same three fields as the add sheet, so correcting an entry
- * and creating one are the same task. Seeded per open from the row being edited,
- * and it writes through `updateTransaction` — which re-derives the period from
- * the date, so moving an entry into another month files it there.
- */
-function EditTransactionSheet({
-  txn,
-  onClose,
-  onSave,
-  onDelete,
-}: {
-  txn: Transaction;
-  onClose: () => void;
-  onSave: (patch: {
-    name: string;
-    amountMinor: number;
-    date: Date;
-    note: string | null;
-    imageUri: string | null;
-    /**
-     * The entry's splits, when it has any — an empty array removes them.
-     *
-     * Undefined means "untouched", so an edit that never opened the split
-     * editor cannot silently clear an existing split.
-     */
-    splits?: { subcategoryId: string; amountMinor: number; note: string | null }[];
-    /** The vehicle choice, when it was changed. */
-    fuel?: FuelChoice;
-  }) => void;
-  onDelete: () => void;
-}) {
-  const { colors, space } = useTheme();
-  const [name, setName] = useState(txn.name);
-  // Through the field's own formatter, like every other seeded money value in
-  // the app — `Field money` reshapes typing only, so a raw string opened
-  // ungrouped and gained its separators on the first keystroke.
-  const [amount, setAmount] = useState(formatAmountInput(String(txn.amountMinor / 100)));
-  const [date, setDate] = useState(() => new Date(txn.date));
-  const [note, setNote] = useState(txn.note ?? '');
-  const [imageUri, setImageUri] = useState<string | null>(txn.imageUri ?? null);
-
-  /*
-   * The optional split — see the disclosure below.
-   *
-   * Seeded from the stored splits when the entry already has them, so opening
-   * an already-split entry shows what it is rather than starting over.
-   */
-  const state = useAppStore();
-  const storedSplits = useMemo(
-    () => transactionSplitRepo.byTransaction(txn.id),
-    [txn.id],
-  );
-  const [splitting, setSplitting] = useState(storedSplits.length > 0);
-  const fuelForm = useFuelDraft(txn.vehicleId ?? null);
-  const linkedFill = useMemo(() => fuelEntryRepo.byTransaction(txn.id), [txn.id]);
-  /** Which part's line picker is open — see the sheet at the end of this file. */
-  const [pickingPartKey, setPickingPartKey] = useState<string | null>(null);
-  const [splitParts, setSplitParts] = useState<SplitPart[]>(() =>
-    storedSplits.map((split, index) => ({
-      key: `stored-${index}`,
-      subcategoryId: split.subcategoryId,
-      amountMinor: split.amountMinor,
-      amountText: formatAmountInput(String(split.amountMinor / 100)),
-      note: split.note ?? null,
-    })),
-  );
-
-  /** Every line the split can point at, with the labels the editor renders. */
-  /*
-   * The grid's two inputs, shaped exactly as the review screen shapes them.
-   *
-   * `splitDestinations` above is the flat list the SplitEditor renders inside
-   * each part row (its name and colour); these are what the picker sheet needs.
-   * Both derive from the same lines, so they cannot disagree about what is
-   * selectable.
-   */
-  const splitGridDestinations = useMemo(
-    () =>
-      state.subcategories
-        .filter((sub) => sub.type === 'expense')
-        .map((sub) => ({
-          id: sub.id,
-          name: sub.name,
-          categoryId: sub.categoryId,
-          plannedMinor: sub.plannedMinor,
-          icon: sub.icon,
-        })),
-    [state.subcategories],
-  );
-
-  // Only categories that actually hold an eligible bill — the grid hides
-  // empties itself, but this keeps the array it diffs against small.
-  const splitGridCategories = useMemo(() => {
-    const ids = new Set(splitGridDestinations.map((d) => d.categoryId));
-    return state.categories
-      .filter((category) => ids.has(category.id))
-      .map((category) => ({
-        id: category.id,
-        name: category.name,
-        color: category.color,
-        icon: category.icon,
-      }));
-  }, [splitGridDestinations, state.categories]);
-
-  const splitDestinations = useMemo(
-    () =>
-      state.subcategories
-        .filter((sub) => sub.type === 'expense')
-        .map((sub) => {
-          const parent = state.categories.find((c) => c.id === sub.categoryId);
-          return {
-            id: sub.id,
-            name: sub.name,
-            categoryName: parent?.name ?? '',
-            categoryColor: parent?.color ?? colors.accent,
-            icon: sub.icon,
-          };
-        }),
-    [state.subcategories, state.categories, colors.accent],
-  );
-  const splitCurrency = state.currency;
-
-  const amountMinor = parseAmount(amount) ?? 0;
-  const splitValidation = validateSplit(splitParts, amountMinor);
-  /*
-   * A half-finished split blocks saving.
-   *
-   * The alternative — saving it as one line — is exactly the silent discard
-   * that made a LKR 73,000 split vanish on the review screen. Better to hold
-   * Save until the parts add up, with the editor's own remainder line saying
-   * what is missing.
-   */
-  const fuelLineIds = new Set(state.subcategories.filter(isFuelLine).map((line) => line.id));
-  const askVehicle =
-    txn.amountMinor > 0 &&
-    parseEnabled(state.miniApps).has('fuel') &&
-    (Boolean(txn.vehicleId || linkedFill) ||
-      (splitting
-        ? splitParts.some((part) => part.subcategoryId !== null && fuelLineIds.has(part.subcategoryId))
-        : fuelLineIds.has(txn.subcategoryId) || namesFuel(txn.name)));
-  const canSave =
-    !(askVehicle && fuelForm.error) &&
-    name.trim().length > 0 && amountMinor > 0 && (!splitting || splitValidation.valid);
-
-  return (
-    <BottomSheet
-      visible
-      onClose={onClose}
-      title="Edit entry"
-      eyebrow={txn.name}
-      icon="create-outline"
-      iconColor={colors.accent}
-      scroll
-      footer={
-        <View style={{ gap: space.sm }}>
-          {/* Why Save is off — the same dead-button problem the review screen
-              had: a disabled button above a settled remainder reads as broken
-              rather than as waiting for something. */}
-          {splitting && !canSave && name.trim() && amountMinor > 0 ? (
-            <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>
-              {splitValidation.incompleteCount > 0
-                ? 'Finish every line you started — each needs a category and an amount.'
-                : splitValidation.remainderMinor !== 0
-                  ? `${formatMoney(Math.abs(splitValidation.remainderMinor), { showDecimals: true })} ${splitValidation.remainderMinor > 0 ? 'still to allocate' : 'over the payment'}.`
-                  : 'Add a second line, or cancel the split.'}
-            </Text>
-          ) : null}
-        <GradientButton
-          label="Save entry"
-          icon="checkmark"
-          disabled={!canSave}
-          onPress={() =>
-            onSave({
-              name: name.trim(),
-              amountMinor,
-              date,
-              note: note.trim() || null,
-              fuel: askVehicle && !linkedFill ? fuelForm.choice : undefined,
-              imageUri,
-              // Only when the editor was actually used: `undefined` leaves any
-              // stored split alone, `[]` deliberately removes it.
-              splits: splitting
-                ? toSavedParts(splitParts)
-                : storedSplits.length > 0
-                  ? []
-                  : undefined,
-            })
-          }
-        />
-        </View>
-      }
-    >
-      <Field label="What was it?" value={name} onChangeText={setName} />
-      <Field
-        label="Amount"
-        value={amount}
-        onChangeText={setAmount}
-        money
-        placeholder="0"
-      />
-      <DatePickerField label="Date" value={date} onChange={setDate} />
-      {askVehicle ? (
-        <FuelChargeFields
-          form={fuelForm}
-          amountMinor={splitting ? fuelShare(amountMinor, splitParts, fuelLineIds) : amountMinor}
-          date={date}
-          linked={linkedFill}
-        />
-      ) : null}
-      <Field
-        label="Note (optional)"
-        value={note}
-        onChangeText={setNote}
-        placeholder="Anything worth remembering?"
-        multiline
-      />
-
-      {/* `deleteOnReplace={false}` — the stored row still points at the old
-          file until Save, so removing it here would break that record if the
-          user backed out. */}
-      <ImageUploader
-        label="Slip / receipt"
-        value={imageUri}
-        onChange={setImageUri}
-        deleteOnReplace={false}
-        size={140}
-      />
-
-      {/*
-        Splitting an entry AFTER the fact — optional, and folded away.
-
-        A split is normally decided when a bank message is confirmed, which is
-        the worst moment to know: the receipt is in the other hand and the
-        categories only become obvious later. Offering it here means the
-        decision can be made, or corrected, once the answer is actually known.
-
-        Behind a disclosure because most entries are one thing. An open editor
-        on every entry would make a simple edit look like a form.
-      */}
-      {splitting ? (
-        <View style={{ gap: space.sm }}>
-          <Row justify="space-between" align="center">
-            <Label>SPLIT ACROSS CATEGORIES</Label>
-            <Pressable
-              onPress={() => {
-                setSplitting(false);
-                setSplitParts([]);
-              }}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="Cancel the split and keep this as one entry"
-              accessible
-              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-            >
-              <Text variant="caption" color={colors.accent} style={{ fontWeight: '700' }}>
-                It was just one
-              </Text>
-            </Pressable>
-          </Row>
-
-          <SplitEditor
-            totalMinor={amountMinor}
-            parts={splitParts}
-            onChange={setSplitParts}
-            currency={splitCurrency}
-            destinations={splitDestinations}
-            onPickLine={setPickingPartKey}
-          />
-        </View>
-      ) : (
-        <Button
-          label="Split across categories"
-          icon="git-branch-outline"
-          variant="ghost"
-          size="sm"
-          onPress={() => {
-            // Seeded with this entry's own line carrying the whole amount, and
-            // an empty second part — the shape of the correction being made.
-            setSplitParts([
-              {
-                key: 'part-1',
-                subcategoryId: txn.subcategoryId,
-                amountMinor,
-                amountText: formatAmountInput(String(amountMinor / 100)),
-                note: null,
-              },
-              { key: 'part-2', subcategoryId: null, amountMinor: null, amountText: '', note: null },
-            ]);
-            setSplitting(true);
-          }}
-        />
-      )}
-
-      <Pressable
-        onPress={onDelete}
-        accessibilityRole="button"
-        style={({ pressed }) => ({
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 6,
-          paddingVertical: space.md,
-          opacity: pressed ? 0.6 : 1,
-        })}
-      >
-        <Ionicons name="trash-outline" size={16} color={colors.danger} />
-        <Text variant="small" color={colors.danger} style={{ fontWeight: '600' }}>
-          Delete this entry
-        </Text>
-      </Pressable>
-      {/*
-        Choosing the line for ONE part — the SAME grid the review screen uses.
-
-        A flat list of every bill was unusable at real length: a category near
-        the bottom sat a thousand points down, so picking one meant scrolling
-        through everything. The grid collapses that to a screen of categories
-        that open into their bills, and — more to the point — it is the control
-        the user already knows from confirming a message. Two different pickers
-        for one decision is one too many.
-      */}
-      <BottomSheet
-        visible={pickingPartKey !== null}
-        /*
-          NOT `asRoute`. That flag renders the chrome bare, for a sheet that IS
-          already the native modal (an expo-router 'modal' screen). This one is
-          nested inside Edit entry, so without its own `<Modal>` it laid out
-          inline at the bottom of the page — the grid appeared a thousand points
-          down the scroll rather than over it.
-        */
-        onClose={() => setPickingPartKey(null)}
-        title="Which line?"
-        icon="git-branch-outline"
-        iconColor={colors.accent}
-        scroll
-      >
-        <CategoryGridPicker
-          categories={splitGridCategories}
-          destinations={splitGridDestinations}
-          selectedId={
-            splitParts.find((part) => part.key === pickingPartKey)?.subcategoryId ?? null
-          }
-          onSelect={(destinationId) => {
-            setSplitParts((current) =>
-              current.map((part) =>
-                part.key === pickingPartKey ? { ...part, subcategoryId: destinationId } : part,
-              ),
-            );
-            setPickingPartKey(null);
-          }}
-        />
-      </BottomSheet>
-    </BottomSheet>
   );
 }
 

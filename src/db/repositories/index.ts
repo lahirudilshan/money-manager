@@ -20,3 +20,4 @@ export * from './links';
 export * from './trips';
 export * from './cycle';
 export * from './reminders';
+export * from './offers';

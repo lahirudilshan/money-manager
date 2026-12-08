@@ -16,6 +16,8 @@
  * full of something that is not a bank message.
  */
 
+import { acceptOtpText, drainOtpQueue } from '~/features/sms/services/otpVault';
+import { isOneTimeCode } from './smsClassifier';
 import { Directory, File, Paths } from 'expo-file-system';
 import {
   INBOX_FILENAME,
@@ -353,7 +355,11 @@ export function inboxDiagnostics(): InboxDiagnostics {
  * file does not exist and an appending Shortcut would fail.
  */
 export function drainInbox(
-  commit: (messages: string[]) => string[] | void,
+  /**
+   * `senderOf` answers who sent a message, when the Shortcuts action passed
+   * Sender (see smsSender.ts); null for the legacy file and older automations.
+   */
+  commit: (messages: string[], senderOf: (raw: string) => string | null) => string[] | void,
 ): DrainPlan & { ok: boolean } {
   const empty = { messages: [], remainder: '', deferred: 0, ok: false };
 
@@ -365,13 +371,23 @@ export function drainInbox(
      * The text file below is the older Shortcuts path, still drained so an
      * automation set up before the action existed keeps working.
      */
+    // One-time codes: their own protected folder, memory only — see otpVault.
+    drainOtpQueue();
     const queued = readIntentQueue();
     const plan = file.exists ? planDrain(file.textSync()) : { ...empty };
     if (plan.messages.length === 0 && queued.length === 0) return { ...empty, ok: true };
 
     // Durably stored first — see above. A throw here leaves both queues intact.
-    const messages = [...queued.map((entry) => entry.text), ...plan.messages];
-    const unconsumed = commit(messages) ?? [];
+    // A code that came in by an older path is lifted out here, so it never
+    // reaches the store, the log or the parked-message file.
+    const messages: string[] = [];
+    for (const text of [...queued.map((entry) => entry.text), ...plan.messages]) {
+      if (isOneTimeCode(text)) acceptOtpText(text);
+      else messages.push(text);
+    }
+    const senders = new Map<string, string>();
+    for (const entry of queued) if (entry.sender) senders.set(entry.text, entry.sender);
+    const unconsumed = commit(messages, (raw) => senders.get(raw) ?? null) ?? [];
     clearIntentMessages(queued);
 
     // Nothing to rewrite: no legacy file, and every message was stored.
@@ -421,6 +437,33 @@ export function drainInbox(
       // Never let diagnostics themselves break the drain.
     }
     return empty;
+  }
+}
+
+/**
+ * Take one parked message out of the inbox file — the user said it is not a
+ * transaction, so it must stop being retried and shown as "reading".
+ *
+ * Matched on the trimmed text, the same text the drain handed to the parser.
+ * Rewritten in place like the drain does, never deleted (see `drainInbox`).
+ * Returns whether anything was removed. Never throws.
+ */
+export function dropParkedMessage(raw: string): boolean {
+  try {
+    const file = inboxFile();
+    if (!file.exists) return false;
+    const all = planDrain(file.textSync(), Number.MAX_SAFE_INTEGER).messages;
+    const target = raw.trim();
+    const kept = all.filter((message) => message.trim() !== target);
+    if (kept.length === all.length) return false;
+    file.write(
+      kept.length > 0
+        ? `${SEED_HEADER}${RECORD_SEPARATOR}\n${kept.join(`\n${RECORD_SEPARATOR}\n`)}\n`
+        : SEED_HEADER,
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 

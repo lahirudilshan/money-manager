@@ -152,6 +152,14 @@ const VOCABULARY: [SpendCategory, RegExp[]][] = [
     /\blab(?:orator)?(?:y|ies)\b/i, /\bmedi[-\s]?care\b/i, /\bnursing\b/i,
     /\bchemist/i, /\bdrug\s*store\b/i, /\bsurgery\b/i, /\bdoctor\b/i, /\bchannel/i,
   ]],
+  // Car care before groceries — see smsCategoryHints: "AUTO CARE SUPER CENTER".
+  ['vehicle', [
+      /\bauto\s*(?:care|parts?|spares?|mobiles?|service|centre|center|zone|world|mart|tec)\b/i,
+      /\bautomobiles?\b/i, /\bautomotive\b/i, /\bmotors\b/i, /\bmotor\s*(?:works|spares?|parts?)\b/i,
+      /\btyres?\b/i, /\btires\b/i, /\bspare\s*parts?\b/i, /\bgarage\b/i,
+      /\bservice\s*(?:centre|center|station)\b/i, /\bcar\s*(?:care|wash|service|spa)\b/i,
+      /\blube\b/i, /\blubricants?\b/i, /\bvehicle\s*(?:service|repair|parts?)\b/i,
+  ]],
   ['groceries', [
     /\bsupermarket\b/i, /\bsuper\b/i, /\bgrocer/i,
     /*
@@ -499,6 +507,7 @@ export const CATEGORY_SELF_WORDS: Record<SpendCategory, RegExp[]> = {
   household: [/\bhousehold\b/i, /\bhome\b(?!\s*food)/i, /\bfurniture\b/i, /\brepairs?\b/i, /\bmaintenance\b/i],
   insurance: [/\binsurance\b/i, /\bassurance\b/i, /\bpolicy\b/i, /\bpremium\b/i],
   pet: [/\bpets?\b/i, /\bvet\b/i, /\banimal\b/i, /\bpaw\b/i],
+  vehicle: [/\bvehicle\b/i, /\bservice\b/i, /\brepairs?\b/i, /\bcar\b/i, /\bbike\b/i, /\bspare/i, /\btyres?\b/i],
 };
 
 /** Whether a budget line plausibly belongs to a guessed category. */

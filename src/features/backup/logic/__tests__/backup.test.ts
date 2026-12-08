@@ -458,7 +458,8 @@ describe('summariseSnapshot table breakdown', () => {
      * accounts — and `account_moves` and `balance_checkpoints`, the bank-confirmed
      * moves between them and the balances the bank reported.
      */
-    expect(history?.tables).toHaveLength(10);
+    // Eleven with `bill_notices` — bills owed, from reminders and statements.
+    expect(history?.tables).toHaveLength(11);
     expect(history?.tables.every((table) => table.count === 0)).toBe(true);
   });
 });

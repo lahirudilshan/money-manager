@@ -22,7 +22,7 @@ beforeAll(async () => {
   INBOX = `file:///app/Documents/${(await import('~/features/sms/logic/smsInbox')).INBOX_FILENAME}`;
   S().refresh();
   S().addCard({ nickname: 'Online', bankId: 'ndb', bankName: 'National Development Bank', isCard: false, accountNumber: '106001916796', last4: '6796', sortOrder: 0, createdAt: new Date('2026-10-01T08:00:00') } as never);
-  const card = S().cards[0].id;
+  const card = S().cards.find((c) => c.nickname === 'Online')!.id;
   const income = S().addCategory({ name: 'Income', cardId: card, icon: 'albums-outline', dueDay: 1 } as never).id;
   S().addSubcategory({ name: 'Interest / dividends', categoryId: income, plannedMinor: 0, frequency: 'ongoing', type: 'income' } as never);
   const fees = S().addCategory({ name: 'Bank & fees', cardId: card, icon: 'albums-outline', dueDay: 1 } as never).id;
@@ -31,7 +31,7 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('NDB "Debit Arrangement" — tax on interest', () => {
-  it('interest, then its tax in the same minute: the tax logs itself on the interest line', { timeout: 60_000 }, () => {
+  it('interest and its tax stay in Smart Detect until confirmed', { timeout: 60_000 }, () => {
     vi.setSystemTime(new Date('2026-11-30T21:30:00'));
     S().setPeriod('2026-11');
     const files = (globalThis as Record<string, unknown>).__mockFiles as Map<string, string>;
@@ -43,18 +43,20 @@ describe('NDB "Debit Arrangement" — tax on interest', () => {
       ].join('\n---\n') + '\n',
     );
     S().syncSmsNow();
-    // The interest is confirmed by the user (it is income, which waits).
-    const interest = S().smsDrafts.find((d) => d.parsed.raw.includes('258.29'));
-    if (interest) S().confirmDraft(interest.id, { subcategoryId: S().subcategories.find((s) => s.name === 'Interest / dividends')!.id });
-    S().syncSmsNow();
-    expect(S().smsDrafts.filter((d) => d.parsed.raw.includes('25.83'))).toHaveLength(0);
-
     const line = S().subcategories.find((s) => s.name === 'Interest / dividends')!.id;
+    const interest = S().smsDrafts.find((d) => d.parsed.raw.includes('258.29'));
+    expect(interest).toBeDefined();
+    S().confirmDraft(interest!.id, { subcategoryId: line });
+    const tax = S().smsDrafts.find((d) => d.parsed.raw.includes('25.83'));
+    expect(tax).toBeDefined();
+    S().confirmDraft(tax!.id, { subcategoryId: line });
+    expect(S().smsDrafts).toHaveLength(0);
+
     const net = S()
       .history.transactions.filter((t) => t.subcategoryId === line && t.period === '2026-11' && t.deletedAt == null)
       .reduce((sum, t) => sum + t.amountMinor, 0);
     expect(net).toBe(rs(232.46));
     expect(selectors.selectBoardTotals(S()).paidMinor).toBe(0);
-    expect(selectors.selectCardViews(S())[0].balanceMinor).toBe(rs(295_606.23));
+    expect(selectors.selectCardViews(S()).find((v) => v.card.nickname === 'Online')!.balanceMinor).toBe(rs(295_606.23));
   });
 });

@@ -6,6 +6,7 @@ import type { Card } from '~/db/schema';
 import { useAppStore } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { BankLogo } from './BankLogo';
+import { groupBySection, isWallet, SECTION_LABELS } from '~/features/accounts/logic/wallets';
 import { Field } from '~/shared/components/forms';
 import { BottomSheet, GradientButton, Row, Text } from '~/shared/components/ui';
 
@@ -22,6 +23,8 @@ export function AccountField({
   selectedId,
   onSelect,
   allowNone = false,
+  noneLabel,
+  noneDetail,
 }: {
   label?: string;
   cards: readonly Card[];
@@ -29,6 +32,9 @@ export function AccountField({
   onSelect: (id: string | null) => void;
   /** Offer a "No account" choice at the top of the picker. */
   allowNone?: boolean;
+  /** What "no account" MEANS here — e.g. "Cash in hand (pocket money)". */
+  noneLabel?: string;
+  noneDetail?: string;
 }) {
   const { colors, radius, space } = useTheme();
   const [open, setOpen] = React.useState(false);
@@ -79,7 +85,7 @@ export function AccountField({
                 "Choose an account" on an empty list is an instruction the user
                 cannot follow. */}
             <Text variant="body" tone="muted" style={{ flex: 1 }}>
-              {cards.length === 0 ? 'Add an account' : 'Choose an account'}
+              {allowNone && noneLabel ? noneLabel : cards.length === 0 ? 'Add an account' : 'Choose an account'}
             </Text>
           </>
         )}
@@ -91,6 +97,8 @@ export function AccountField({
         cards={cards}
         selectedId={selectedId}
         allowNone={allowNone}
+        noneLabel={noneLabel}
+        noneDetail={noneDetail}
         onSelect={(id) => {
           onSelect(id);
           setOpen(false);
@@ -109,6 +117,8 @@ export function AccountPickerSheet({
   onSelect,
   onClose,
   allowNone = false,
+  noneLabel = 'No account',
+  noneDetail = 'Not funded from anywhere',
 }: {
   visible: boolean;
   cards: readonly Card[];
@@ -116,6 +126,8 @@ export function AccountPickerSheet({
   onSelect: (id: string | null) => void;
   onClose: () => void;
   allowNone?: boolean;
+  noneLabel?: string;
+  noneDetail?: string;
 }) {
   const { colors, radius, space } = useTheme();
 
@@ -125,6 +137,10 @@ export function AccountPickerSheet({
    * `null` closed, `'new'` adding, otherwise the id of the card being renamed.
    */
   const [editing, setEditing] = React.useState<string | null>(null);
+  const addCashWallet = useAppStore((s) => s.addCashWallet);
+  const groups = groupBySection(cards);
+  // Offered wherever accounts (not only cards) are the choice and none is a wallet.
+  const offerWallet = !cards.some((c) => isWallet(c)) && (cards.length === 0 || cards.some((c) => !c.isCard));
 
   const row = (
     id: string | null,
@@ -241,11 +257,65 @@ export function AccountPickerSheet({
   return (
     <BottomSheet bare visible={visible} onClose={onClose} title="Choose account">
       <ScrollView contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: space.md }}>
-        {allowNone ? row(null, 'No account', 'Not funded from anywhere', null) : null}
-        {cards.map((card) => {
-          const lbl = accountLabel(card);
-          return row(card.id, lbl.primary, lbl.secondary, card);
-        })}
+        {allowNone ? row(null, noneLabel, noneDetail, null) : null}
+        {/*
+          Banks, wallets and cards apart, so "paid from" reads as a real
+          choice — the bank, the cash in hand, or the credit card — rather
+          than one long list. Headings only when there is more than one kind.
+        */}
+        {groups.map((group) => (
+          <View key={group.section}>
+            {groups.length > 1 || group.section === 'wallets' ? (
+              <Text variant="label" tone="muted" style={{ marginTop: space.md, marginBottom: space.xs, marginLeft: space.md }}>
+                {SECTION_LABELS[group.section]}
+              </Text>
+            ) : null}
+            {group.cards.map((card) => {
+              const lbl = accountLabel(card);
+              return row(card.id, lbl.primary, isWallet(card) ? 'Cash in hand' : lbl.secondary, card);
+            })}
+          </View>
+        ))}
+        {offerWallet ? (
+          <Pressable
+            onPress={() => {
+              const created = addCashWallet();
+              onSelect(created.id);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Add a cash wallet"
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: space.md,
+              paddingVertical: space.md,
+              paddingHorizontal: space.md,
+              borderRadius: radius.md,
+              backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
+            })}
+          >
+            <View
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 10,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: colors.accentSoft,
+              }}
+            >
+              <Ionicons name="cash-outline" size={18} color={colors.accent} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text variant="bodyStrong" color={colors.accent}>
+                Add a cash wallet
+              </Text>
+              <Text variant="caption" tone="muted">
+                For money in hand — ATM cash goes in, purchases come out
+              </Text>
+            </View>
+          </Pressable>
+        ) : null}
 
         {/*
           Adding an account, from the place you discover you need one.
@@ -365,7 +435,7 @@ function AccountEditorSheet({
     const created = state.addCard({
       // The bank IS the fallback identity — `accountLabel` leads with it when
       // no nickname is given, so there is nothing to copy into a second field.
-      kind: 'bank',
+      kind: brand.id === 'cash' ? 'wallet' : 'bank',
       bankId: brand.id,
       bankName: brand.name,
       nickname: cleanNickname,

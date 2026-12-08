@@ -56,7 +56,12 @@ export type CategoryHint =
   | 'household'
   | 'insurance'
   /** A vet, a pet shop, pet food — "PET CARE ANIMAL HOSPITA…" had no tag at all. */
-  | 'pet';
+  | 'pet'
+  /**
+   * Car care: a service centre, spare parts, tyres. "AUTO CARE SUPER CENTER"
+   * had no tag of its own, so the generic "super" read it as a supermarket.
+   */
+  | 'vehicle';
 
 /**
  * Human label + icon for each hint, for chips and the filter UI.
@@ -95,6 +100,7 @@ export const HINT_META: Record<CategoryHint, { label: string; icon: string }> = 
   // The word a policy actually uses for its payment.
   insurance: { label: 'Insurance premium', icon: 'shield-checkmark-outline' },
   pet: { label: 'Pet care', icon: 'paw-outline' },
+  vehicle: { label: 'Vehicle service', icon: 'build-outline' },
 };
 
 /**
@@ -188,6 +194,22 @@ const HINT_KEYWORDS: [CategoryHint, RegExp[]][] = [
       /\btake\s*away\b/i,
       /\bfood\s*delivery\b/i,
       /\bshort\s*eats?\b/i,
+    ],
+  ],
+  /*
+   * Car care BEFORE groceries: "AUTO CARE SUPER CENTER" holds the grocery word
+   * "super", and a service centre is not a supermarket. Every pattern names a
+   * trade ("auto care", "spare parts"), never a bare "auto", which banks use
+   * for "AUTO DEBIT".
+   */
+  [
+    'vehicle',
+    [
+      /\bauto\s*(?:care|parts?|spares?|mobiles?|service|centre|center|zone|world|mart|tec)\b/i,
+      /\bautomobiles?\b/i, /\bautomotive\b/i, /\bmotors\b/i, /\bmotor\s*(?:works|spares?|parts?)\b/i,
+      /\btyres?\b/i, /\btires\b/i, /\bspare\s*parts?\b/i, /\bgarage\b/i,
+      /\bservice\s*(?:centre|center|station)\b/i, /\bcar\s*(?:care|wash|service|spa)\b/i,
+      /\blube\b/i, /\blubricants?\b/i, /\bvehicle\s*(?:service|repair|parts?)\b/i,
     ],
   ],
   [
@@ -492,7 +514,7 @@ export function inferCategoryHints(text: string): CategoryHint[] {
 const HINT_SELF_WORDS: Record<CategoryHint, RegExp[]> = {
   water: [/\bwater\b/i],
   electricity: [/\belectric(?:ity)?\b/i, /\bpower\b/i],
-  telecom: [/\bphone\b/i, /\bmobile\b/i, /\binternet\b/i, /\bbroadband\b/i, /\btelecom\b/i],
+  telecom: [/\bphone\b/i, /\bmobile\b/i, /\binternet\b/i, /\bbroadband\b/i, /\btelecom\b/i, /\bwi-?fi\b/i],
   /*
    * "food" here must mean the AT-HOME kind.
    *
@@ -544,6 +566,7 @@ const HINT_SELF_WORDS: Record<CategoryHint, RegExp[]> = {
   household: [/\bhousehold\b/i, /\bhome\b(?!\s*food)/i, /\bfurniture\b/i, /\bappliance/i],
   insurance: [/\binsurance\b/i, /\bassurance\b/i, /\bpremium\b/i],
   pet: [/\bpets?\b/i, /\bvet\b/i, /\banimal\b/i, /\bpaw\b/i],
+  vehicle: [/\bvehicle\b/i, /\bservice\b/i, /\brepairs?\b/i, /\bcar\b/i, /\bbike\b/i, /\bspare/i, /\btyres?\b/i],
 };
 
 /**

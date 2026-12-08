@@ -67,7 +67,8 @@ describe('a late salary that is clearly last month’s is NOT asked about', () =
     const files = (globalThis as Record<string, unknown>).__mockFiles as Map<string, string>;
     files.set(INBOX, 'LKR 300,000.00 credited to AC XXXXXXXX6796 on 01 Jul 2026 09:12 as Inward SWIFT Payment. Avl Bal 310,000.00 Call 94112448888 for info\n');
     S().syncSmsNow();
-    expect(S().smsDrafts).toHaveLength(0);
+    const salaryDraft = draft('01 Jul 2026');
+    S().confirmDraft(salaryDraft.id, { subcategoryId: ids.salary, period: '2026-07' });
     expect(counted(ids.salary, '2026-07')).toBe(rs(300_000));
     expect(questions()).toHaveLength(0);
   });
@@ -77,6 +78,8 @@ describe('a late salary that is clearly last month’s is NOT asked about', () =
     const files = (globalThis as Record<string, unknown>).__mockFiles as Map<string, string>;
     files.set(INBOX, 'LKR 300,000.00 credited to AC XXXXXXXX6796 on 31 Jul 2026 09:12 as Inward SWIFT Payment. Avl Bal 610,000.00 Call 94112448888 for info\n');
     S().syncSmsNow();
+    const salaryDraft = draft('31 Jul 2026');
+    S().confirmDraft(salaryDraft.id, { subcategoryId: ids.salary, period: '2026-08' });
     expect(counted(ids.salary, '2026-08')).toBe(rs(300_000));
     expect(questions()).toHaveLength(0);
   });

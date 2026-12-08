@@ -25,6 +25,7 @@ import {
 import { createId, now } from './internal';
 // A message skipped as "not one of your accounts" is NOT settled: it comes back when the account is added.
 import { FOREIGN_SKIP_REASON } from '~/features/sms/logic/accountMasks';
+import { isOneTimeCode } from '~/features/sms/logic/smsClassifier';
 
 /**
  * The learned merchant → line map (see core/merchantRules.ts for the matching
@@ -643,6 +644,8 @@ export const smsLogRepo = {
     kind?: string | null;
     occurredOn?: string | null;
   }): void {
+    // A one-time code is never written down — see `isOneTimeCode`.
+    if (isOneTimeCode(entry.raw)) return;
     try {
       /*
        * Keyed by fingerprint, so a message re-delivered by the automation
@@ -689,6 +692,28 @@ export const smsLogRepo = {
        */
       console.warn('[sms] log write failed', error);
     }
+  },
+
+  /**
+   * Delete every stored one-time-code message — from the log and the queue.
+   * Runs at launch, so codes kept by older versions are gone too. Returns how
+   * many rows went.
+   */
+  purgeOneTimeCodes(): number {
+    let removed = 0;
+    try {
+      for (const table of ['sms_log', 'sms_inbox'] as const) {
+        const rows = expoDb.getAllSync(`SELECT id, raw FROM ${table}`) as { id: string; raw: string }[];
+        for (const row of rows) {
+          if (!isOneTimeCode(row.raw)) continue;
+          expoDb.runSync(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
+          removed += 1;
+        }
+      }
+    } catch (error) {
+      console.warn('[sms] one-time code purge failed', error);
+    }
+    return removed;
   },
 
   /** Change one entry's outcome and reason, leaving what it recorded intact. */

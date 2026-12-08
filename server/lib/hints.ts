@@ -100,6 +100,17 @@ const HINT_KEYWORDS: [Hint, RegExp[]][] = [
       /\bshort\s*eats?\b/i,
     ],
   ],
+  // Car care before groceries: "AUTO CARE SUPER CENTER" is not a supermarket.
+  [
+    'vehicle',
+    [
+      /\bauto\s*(?:care|parts?|spares?|mobiles?|service|centre|center|zone|world|mart|tec)\b/i,
+      /\bautomobiles?\b/i, /\bautomotive\b/i, /\bmotors\b/i, /\bmotor\s*(?:works|spares?|parts?)\b/i,
+      /\btyres?\b/i, /\btires\b/i, /\bspare\s*parts?\b/i, /\bgarage\b/i,
+      /\bservice\s*(?:centre|center|station)\b/i, /\bcar\s*(?:care|wash|service|spa)\b/i,
+      /\blube\b/i, /\blubricants?\b/i, /\bvehicle\s*(?:service|repair|parts?)\b/i,
+    ],
+  ],
   [
     'groceries',
     [
@@ -276,7 +287,7 @@ export function inferHint(text: string): Hint | null {
 const HINT_SELF_WORDS: Record<Hint, RegExp[]> = {
   water: [/\bwater\b/i],
   electricity: [/\belectric(?:ity)?\b/i, /\bpower\b/i],
-  telecom: [/\bphone\b/i, /\bmobile\b/i, /\binternet\b/i, /\bbroadband\b/i, /\btelecom\b/i],
+  telecom: [/\bphone\b/i, /\bmobile\b/i, /\binternet\b/i, /\bbroadband\b/i, /\btelecom\b/i, /\bwi-?fi\b/i],
   /*
    * "food" here must mean the AT-HOME kind — mirrors the client.
    *
@@ -314,6 +325,7 @@ const HINT_SELF_WORDS: Record<Hint, RegExp[]> = {
   household: [/\bhousehold\b/i, /\bhome\b(?!\s*food)/i, /\bfurniture\b/i, /\bappliance/i],
   insurance: [/\binsurance\b/i, /\bassurance\b/i, /\bpremium\b/i],
   pet: [/\bpets?\b/i, /\bvet\b/i, /\banimal\b/i, /\bpaw\b/i],
+  vehicle: [/\bvehicle\b/i, /\bservice\b/i, /\brepairs?\b/i, /\bcar\b/i, /\bbike\b/i, /\bspare/i, /\btyres?\b/i],
 };
 
 /**

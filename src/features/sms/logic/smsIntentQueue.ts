@@ -21,6 +21,7 @@
  */
 
 import { Directory, File, Paths } from 'expo-file-system';
+import { parseQueueFile } from '~/features/sms/logic/smsSender';
 
 /** Shared with `DaylyMessageQueue.folderName` in the Swift intent. */
 export const INTENT_QUEUE_DIR = '.sms-intake';
@@ -28,6 +29,12 @@ export const INTENT_QUEUE_DIR = '.sms-intake';
 /** One message waiting in the queue, with the file to delete once it is stored. */
 export interface QueuedIntentMessage {
   text: string;
+  /**
+   * Who sent it, when the automation passes Sender: a bank's short code, or
+   * `'person'` (the native side never writes a phone number). Null from an
+   * automation set up before the Sender field existed.
+   */
+  sender: string | null;
   file: File;
 }
 
@@ -52,14 +59,17 @@ export function readIntentQueue(): QueuedIntentMessage[] {
 
     const files = dir
       .list()
-      .filter((entry): entry is File => entry instanceof File && entry.name.endsWith('.txt'))
+      .filter(
+        (entry): entry is File =>
+          entry instanceof File && (entry.name.endsWith('.txt') || entry.name.endsWith('.json')),
+      )
       .sort((a, b) => intentFileOrder(a.name) - intentFileOrder(b.name));
 
     const messages: QueuedIntentMessage[] = [];
     for (const file of files) {
       try {
-        const text = file.textSync().trim();
-        if (text.length > 0) messages.push({ text, file });
+        const entry = parseQueueFile(file.name, file.textSync());
+        if (entry) messages.push({ ...entry, file });
         else file.delete(); // an empty run of the action carries nothing
       } catch {
         // Unreadable right now (mid-write); the next poll picks it up.

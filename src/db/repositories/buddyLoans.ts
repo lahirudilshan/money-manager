@@ -91,6 +91,15 @@ export const buddyRepaymentRepo = {
       .get();
   },
 
+  update(id: string, patch: Partial<NewBuddyRepayment>): BuddyRepayment | undefined {
+    return db
+      .update(buddyRepayments)
+      .set({ ...patch, updatedAt: now() })
+      .where(eq(buddyRepayments.id, id))
+      .returning()
+      .get();
+  },
+
   remove(id: string): void {
     db.delete(buddyRepayments).where(eq(buddyRepayments.id, id)).run();
   },

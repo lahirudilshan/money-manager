@@ -16,6 +16,7 @@ import {
   selectBoardTotals,
   selectCardViews,
   selectCategoryViews,
+  selectMonthlyConversion,
   selectRatios,
   selectReminders,
   selectTotalIncome,
@@ -153,6 +154,8 @@ function buildState(): AppState {
     fundingTotals: new Map(),
     incomes: [{ id: 'inc', name: 'Salary', amountMinor: 750_000_00, cardId: 'card-salary', isActive: true }],
     loans: [],
+    buddyLoans: [],
+    buddyRepayments: [],
     smsDrafts: [],
   } as unknown as AppState;
 }
@@ -181,6 +184,40 @@ describe('board figures reconcile across screens', () => {
     expect(boardTotal).toBe(123_000_00);
   });
 
+  /**
+   * The "Money to move" header is its rows added up, as printed.
+   *
+   * It summed every line's PLAN while a ticked row shows what the tick
+   * RECORDED, so a plan edited after the move left the header 34,667 above
+   * its rows; and a plan with cents rounded per row, leaving it a rupee off.
+   */
+  it('money-to-move header equals the rows it sits over', () => {
+    const [moved] = selectAccountTransfers(state);
+    const withCents = {
+      ...state,
+      subcategories: state.subcategories.map((s, i) => (i === 0 ? { ...s, plannedMinor: s.plannedMinor + 59 } : s)),
+      accountTransferStates: new Map([[moved.card.id, { status: 'transferred', amountMinor: 1_234_500 }]]),
+    } as unknown as AppState;
+
+    const rows = selectAccountTransfers(withCents).map((a) =>
+      Math.round((a.recordedMinor ?? a.plannedMinor) / 100) * 100,
+    );
+    expect(selectMonthlyConversion(withCents)).toBe(rows.reduce((sum, v) => sum + v, 0));
+    expect(rows).toContain(1_234_500);
+  });
+
+  /** The home hero: INCOME − PLANNED is LEFT AFTER PLAN, card payments included. */
+  it('planned out and left after plan add up to income', () => {
+    const withPayoff = {
+      ...state,
+      cards: [...state.cards, { ...state.cards[0], id: 'card-cc', nickname: 'CC', isCard: true }],
+      subcategories: state.subcategories.map((s, i) => (i === 0 ? { ...s, paysCardId: 'card-cc' } : s)),
+    } as unknown as AppState;
+    const totals = selectBoardTotals(withPayoff);
+    expect(totals.plannedOutMinor).toBeGreaterThan(totals.plannedMinor);
+    expect(selectTotalIncome(withPayoff) - totals.plannedOutMinor).toBe(selectRatios(withPayoff).disposableMinor);
+  });
+
   /** Every line must be funded by exactly one account — none lost, none doubled. */
   it('assigns every line to exactly one account', () => {
     const transfers = selectAccountTransfers(state);
@@ -202,13 +239,11 @@ describe('board figures reconcile across screens', () => {
     expect(household.empty).toBe(false);
   });
 
-  /** An account nothing resolves to is listed, but marked empty rather than moved. */
-  it('marks a genuinely unfunded account empty, not moved', () => {
+  /** Accounts without planned funding are omitted from this action list. */
+  it('omits a genuinely unfunded account', () => {
     const unused = byName(selectAccountTransfers(state), 'Unused');
 
-    expect(unused.plannedMinor).toBe(0);
-    expect(unused.empty).toBe(true);
-    expect(unused.toTransferMinor).toBe(0);
+    expect(unused).toBeUndefined();
   });
 
   /**
@@ -272,11 +307,11 @@ describe('board figures reconcile across screens', () => {
   });
 
   /** The card list's committed figure resolves per leaf, like the transfers do. */
-  it('card view commitments match the account transfer totals', () => {
+  it('card commitments match transfer rows and empty accounts show zero', () => {
     const transfers = selectAccountTransfers(state);
     for (const view of selectCardViews(state)) {
-      const match = transfers.find((t) => t.card.id === view.card.id)!;
-      expect(view.committedMinor).toBe(match.plannedMinor);
+      const match = transfers.find((t) => t.card.id === view.card.id);
+      expect(view.committedMinor).toBe(match?.plannedMinor ?? 0);
     }
   });
 

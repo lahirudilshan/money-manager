@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useFocusEffect, useRouter, useScrollToTop } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BottomSheet, Button, Divider, Glyph, GradientButton, Label, ListRow, Row, Section, Surface, Text } from '~/shared/components/ui';
@@ -31,6 +31,7 @@ import {
   useAppStore,
 } from '../../src/store/useAppStore';
 import { settingsRepo, SETTINGS_KEYS } from '../../src/db/repositories';
+import { HERO_GRADIENTS, ON_GRADIENT } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 import { CURRENCIES } from '~/features/rates/logic/currencies';
 import { ClearDataSheet } from '~/features/backup/components/ClearDataSheet';
@@ -63,6 +64,9 @@ const hue = (label: string) => CATEGORY_COLORS.find((c) => c.label === label)?.v
  */
 
 export default function SettingsScreen() {
+  const tabScrollRef = useRef<ScrollView>(null);
+  // Tapping this tab again while on it scrolls back to the top.
+  useScrollToTop(tabScrollRef);
   const { colors, space, radius } = useTheme();
   const tabClearance = useTabBarClearance();
   const insets = useSafeAreaInsets();
@@ -275,6 +279,7 @@ export default function SettingsScreen() {
       </View>
 
       <ScrollView
+        ref={tabScrollRef}
         style={{ flex: 1, backgroundColor: colors.canvas }}
         contentContainerStyle={{
           paddingTop: space.md,
@@ -314,6 +319,15 @@ export default function SettingsScreen() {
             subtitle="Turn incoming bank SMS into drafts"
             valueLabel={canUse(state.plan, 'smartDetect') ? undefined : 'Premium'}
             onPress={() => router.push('/settings/sms-automation')}
+          />
+          <Divider />
+          <SettingRow
+            icon="pricetag-outline"
+            color={colors.pending}
+            title="Offers"
+            subtitle="Promotions from your messages, with reminders before they end"
+            valueLabel={state.offers.length > 0 ? String(state.offers.length) : undefined}
+            onPress={() => router.push('/offers')}
           />
           <Divider />
           <SettingRow
@@ -1388,80 +1402,134 @@ function PinSetupBody({
  * so the upgrade is one obvious tap rather than a row among rows.
  */
 function PlanCard({ plan, onPress }: { plan: PlanId; onPress: () => void }) {
-  const { colors, radius, space, shadow } = useTheme();
+  const { radius, space, shadow, mode } = useTheme();
   const def = planById(plan);
   const premium = plan === 'premium';
-
-  if (premium) {
-    return (
-      <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${def.name} plan, active`}>
-        <LinearGradient
-          colors={[colors.gradientStart, colors.gradientEnd]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={[{ borderRadius: radius.xl, padding: space.xl, gap: space.sm }, shadow.lifted]}
-        >
-          <Row justify="space-between" align="center">
-            <Text variant="label" color="rgba(255,255,255,0.85)">YOUR PLAN</Text>
-            <CurrentPill onDark />
-          </Row>
-          <Row gap={space.md} align="center">
-            <View
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: radius.md,
-                backgroundColor: 'rgba(255,255,255,0.22)',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Ionicons name="diamond" size={22} color="#FFFFFF" />
-            </View>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text variant="title" color="#FFFFFF">{def.name}</Text>
-              <Text variant="small" color="rgba(255,255,255,0.88)">{def.tagline}</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color="rgba(255,255,255,0.85)" />
-          </Row>
-        </LinearGradient>
-      </Pressable>
-    );
-  }
-
   const premiumDef = planById('premium');
+  const gradient = HERO_GRADIENTS.settings[mode];
+
+  // A perk line on the gradient: a small glass check, the perk's label.
+  const perk = (p: Perk, icon: 'checkmark' | 'sparkles') => (
+    <Row key={p.label} gap={space.sm} align="center">
+      <View
+        style={{
+          width: 20,
+          height: 20,
+          borderRadius: radius.pill,
+          backgroundColor: ON_GRADIENT.glass,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Ionicons name={icon} size={11} color={ON_GRADIENT.ink} />
+      </View>
+      <Text variant="small" color={ON_GRADIENT.ink} style={{ flex: 1 }} numberOfLines={1}>
+        {p.label}
+      </Text>
+    </Row>
+  );
+
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${def.name} plan. See ${premiumDef.name}`}>
-      <Surface style={{ borderColor: colors.accent, gap: space.md }}>
-        <Row justify="space-between" align="center">
-          <Label>YOUR PLAN</Label>
-          <CurrentPill />
-        </Row>
-        <Row gap={space.md} align="center">
-          <Glyph icon="person" color={colors.accent} size={44} />
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text variant="heading">{def.name}</Text>
-            <Text variant="caption" tone="muted">{def.tagline}</Text>
-          </View>
-        </Row>
-        <LinearGradient
-          colors={[colors.gradientStart, colors.gradientEnd]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ borderRadius: radius.md, paddingVertical: space.md, paddingHorizontal: space.lg }}
-        >
-          <Row justify="space-between" align="center">
-            <Row gap={space.sm} align="center" style={{ flex: 1 }}>
-              <Ionicons name="diamond" size={16} color="#FFFFFF" />
-              <View style={{ flex: 1 }}>
-                <Text variant="bodyStrong" color="#FFFFFF">See {premiumDef.name}</Text>
-                <Text variant="caption" color="rgba(255,255,255,0.88)">{premiumDef.tagline}</Text>
-              </View>
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={premium ? `${def.name} plan, active. Manage plan` : `${def.name} plan. See ${premiumDef.name}`}
+    >
+      {({ pressed }) => (
+        <View style={[{ borderRadius: radius.lg, opacity: pressed ? 0.92 : 1 }, shadow.lifted]}>
+          <LinearGradient
+            colors={gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={{ borderRadius: radius.lg, padding: space.xl, gap: space.lg }}
+          >
+            <Row justify="space-between" align="center">
+              <Label color={ON_GRADIENT.soft}>YOUR PLAN</Label>
+              <Row
+                gap={4}
+                align="center"
+                style={{
+                  paddingVertical: 3,
+                  paddingHorizontal: space.sm,
+                  borderRadius: radius.pill,
+                  backgroundColor: ON_GRADIENT.glass,
+                }}
+              >
+                <Ionicons name="checkmark-circle" size={12} color={ON_GRADIENT.ink} />
+                <Text variant="caption" color={ON_GRADIENT.ink} style={{ fontWeight: '800' }}>
+                  {premium ? 'Active' : 'Current'}
+                </Text>
+              </Row>
             </Row>
-            <Ionicons name="chevron-forward" size={18} color="#FFFFFF" />
-          </Row>
-        </LinearGradient>
-      </Surface>
+
+            <Row gap={space.md} align="center">
+              <View
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: radius.md,
+                  backgroundColor: ON_GRADIENT.glassPressed,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Ionicons name={premium ? 'diamond' : 'person'} size={22} color={ON_GRADIENT.ink} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="title" color={ON_GRADIENT.ink}>
+                  {def.name}
+                </Text>
+                <Text variant="small" color={ON_GRADIENT.soft} numberOfLines={1}>
+                  {def.tagline}
+                </Text>
+              </View>
+              {premium ? <Ionicons name="chevron-forward" size={18} color={ON_GRADIENT.soft} /> : null}
+            </Row>
+
+            {premium ? (
+              <View style={{ gap: space.sm }}>{def.perks.map((p) => perk(p, 'checkmark'))}</View>
+            ) : (
+              <View
+                style={{
+                  gap: space.md,
+                  padding: space.md,
+                  borderRadius: radius.md,
+                  backgroundColor: ON_GRADIENT.glass,
+                }}
+              >
+                <Row justify="space-between" align="center">
+                  <Row gap={6} align="center">
+                    <Ionicons name="diamond" size={14} color={ON_GRADIENT.ink} />
+                    <Text variant="bodyStrong" color={ON_GRADIENT.ink}>
+                      {premiumDef.name}
+                    </Text>
+                  </Row>
+                  <Text variant="small" color={ON_GRADIENT.soft} style={{ fontVariant: ['tabular-nums'] }}>
+                    {`${premiumDef.price} ${premiumDef.period}`}
+                  </Text>
+                </Row>
+                <View style={{ gap: space.sm }}>{premiumDef.perks.map((p) => perk(p, 'sparkles'))}</View>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    paddingVertical: space.md,
+                    borderRadius: radius.pill,
+                    backgroundColor: ON_GRADIENT.ink,
+                  }}
+                >
+                  <Text variant="bodyStrong" color={gradient[0]}>
+                    {`See ${premiumDef.name}`}
+                  </Text>
+                  <Ionicons name="arrow-forward" size={16} color={gradient[0]} />
+                </View>
+              </View>
+            )}
+          </LinearGradient>
+        </View>
+      )}
     </Pressable>
   );
 }

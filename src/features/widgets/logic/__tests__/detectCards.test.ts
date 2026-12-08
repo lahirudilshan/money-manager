@@ -77,19 +77,19 @@ describe('toDetectCard', () => {
 });
 
 describe('buildDetectFeed', () => {
-  it('newest first, skips Later and auto-confirmable drafts, caps the cards', () => {
+  it('newest first, skips Later and includes every other draft, caps the cards', () => {
     const drafts = [
       draft({ id: 'old', createdAt: 1 }),
       draft({ id: 'later', createdAt: 5 }),
-      draft({ id: 'auto', createdAt: 6, autoConfirm: true }),
+      draft({ id: 'known', createdAt: 6 }),
       ...Array.from({ length: FEED_CARDS + 2 }, (_, i) => draft({ id: `n${i}`, createdAt: 10 + i })),
     ];
     const feed = buildDetectFeed(drafts, { ...ctx, later: new Set(['later']), lockScreen: true, now: 99 });
     expect(feed.cards).toHaveLength(FEED_CARDS);
     expect(feed.cards[0].id).toBe(`n${FEED_CARDS + 1}`);
     expect(feed.cards.map((c) => c.id)).not.toContain('later');
-    expect(feed.cards.map((c) => c.id)).not.toContain('auto');
-    expect(feed.total).toBe(FEED_CARDS + 3);
+    expect(feed.cards.map((c) => c.id)).not.toContain('known');
+    expect(feed.total).toBe(FEED_CARDS + 4);
     expect(feed.updatedAt).toBe(99);
   });
 });

@@ -3,6 +3,7 @@ import React from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { Label, Segmented, Text } from '~/shared/components/ui';
 import { AmountField, Field, NameWithIconField } from '~/shared/components/forms';
+import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { DatePickerField } from '~/shared/components/DatePickerField';
 import { ImageUploader } from '~/shared/components/ImageUploader';
 import {
@@ -93,6 +94,8 @@ export interface LoanDraft {
   setDirection: (next: LoanDirection) => void;
   method: LoanMethod;
   setMethod: (next: LoanMethod) => void;
+  accountId: string | null;
+  setAccountId: (next: string | null) => void;
   lentOn: Date;
   setLentOn: (next: Date) => void;
   hasDueDate: boolean;
@@ -118,6 +121,9 @@ export interface LoanDraft {
     amountMinor: Minor;
     direction: LoanDirection;
     method: LoanMethod;
+    cardId: string | null;
+    cardLeg: 'foreign' | null;
+    accountAmountMinor: Minor | null;
     lentOn: Date;
     dueOn: Date | null;
     imageUri: string | null;
@@ -134,9 +140,11 @@ export function useLoanDraft({
   seedLentOn,
   seedNote,
   seedPersonName,
+  seedCardId,
 }: {
   existing?: BuddyLoan;
   seedPersonName?: string;
+  seedCardId?: string | null;
   seedAmountMinor?: Minor;
   seedDirection?: LoanDirection;
   seedMethod?: LoanMethod;
@@ -160,6 +168,9 @@ export function useLoanDraft({
   );
   const [method, setMethod] = React.useState<LoanMethod>(
     existing?.method ?? seedMethod ?? 'cash',
+  );
+  const [accountId, setAccountId] = React.useState<string | null>(
+    existing?.cardId ?? seedCardId ?? null,
   );
   const [lentOn, setLentOn] = React.useState<Date>(
     existing?.lentOn ?? seedLentOn ?? new Date(),
@@ -205,6 +216,8 @@ export function useLoanDraft({
     setDirection,
     method,
     setMethod,
+    accountId,
+    setAccountId,
     lentOn,
     setLentOn,
     hasDueDate,
@@ -235,6 +248,12 @@ export function useLoanDraft({
       amountMinor: parseAmount(amount)!,
       direction,
       method,
+      cardId: accountId,
+      cardLeg: accountId === existing?.cardId ? (existing?.cardLeg ?? null) : null,
+      accountAmountMinor:
+        existing && accountId === existing.cardId && parseAmount(amount) === existing.amountMinor
+          ? (existing.accountAmountMinor ?? null)
+          : null,
       lentOn,
       dueOn: hasDueDate ? dueOn : null,
       imageUri,
@@ -255,6 +274,8 @@ export function LoanFields({
    * it came from.
    */
   hideAmount,
+  hideAccount,
+  hideMethod,
   /** Shown above the fields — the SMS path explains why this is not spending. */
   intro,
   /**
@@ -269,6 +290,8 @@ export function LoanFields({
   draft: LoanDraft;
   existing?: BuddyLoan;
   hideAmount?: boolean;
+  hideAccount?: boolean;
+  hideMethod?: boolean;
   intro?: string;
   repayMode?: boolean;
   notice?: React.ReactNode;
@@ -276,6 +299,11 @@ export function LoanFields({
   const { colors, radius, space } = useTheme();
   const loans = useAppStore((s) => s.buddyLoans);
   const allRepayments = useAppStore((s) => s.buddyRepayments);
+  const allCards = useAppStore((s) => s.cards);
+  const accounts = React.useMemo(
+    () => allCards.filter((card) => !card.isCard && !card.archivedAt),
+    [allCards],
+  );
 
   /*
    * Recent people, each with what they still owe.
@@ -638,18 +666,37 @@ export function LoanFields({
 
       {detailsOpen ? (
         <>
-          <View style={{ gap: space.sm }}>
-            <Label>HOW</Label>
-            <Segmented
-              options={[
-                { key: 'cash', label: 'Cash', icon: 'cash-outline' },
-                { key: 'transfer', label: 'Transfer', icon: 'swap-horizontal-outline' },
-                { key: 'other', label: 'Other', icon: 'ellipsis-horizontal' },
-              ]}
-              selectedKey={draft.method}
-              onSelect={(key) => draft.setMethod(key as LoanMethod)}
-            />
-          </View>
+          {!hideMethod ? (
+            <View style={{ gap: space.sm }}>
+              <Label>HOW</Label>
+              <Segmented
+                options={[
+                  { key: 'cash', label: 'Cash', icon: 'cash-outline' },
+                  { key: 'transfer', label: 'Transfer', icon: 'swap-horizontal-outline' },
+                  { key: 'other', label: 'Other', icon: 'ellipsis-horizontal' },
+                ]}
+                selectedKey={draft.method}
+                onSelect={(key) => draft.setMethod(key as LoanMethod)}
+              />
+            </View>
+          ) : null}
+
+          {!hideAccount ? (
+            <View style={{ gap: space.sm }}>
+              <AccountField
+                label="Which account?"
+                cards={accounts}
+                selectedId={draft.accountId}
+                onSelect={draft.setAccountId}
+                allowNone
+                noneLabel="Cash in hand (pocket money)"
+                noneDetail="Not tracked — no account balance changes"
+              />
+              <Text variant="caption" tone="muted">
+                Choose one to keep its balance up to date. Leave it empty for untracked cash.
+              </Text>
+            </View>
+          ) : null}
 
           <DatePickerField
             label={draft.direction === 'lent' ? 'I gave it on' : 'I took it on'}

@@ -61,3 +61,4 @@ backups/
 
 # Dev-build DB snapshots pulled by scripts/dev-db.sh (plain, real data)
 .dev-db/
+.claude/handoff.md

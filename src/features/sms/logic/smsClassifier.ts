@@ -346,6 +346,19 @@ const ADVISORY_WORDING =
  * transaction-shaped but scored short is NOT — that is the parser's gap to
  * close, and the text is the only evidence of it.
  */
+/**
+ * A one-time password / verification code message.
+ *
+ * Never stored anywhere — not the queue, not the message log, not the
+ * diagnostics panel. A code is a live credential for a few minutes and is of
+ * no use to a money app afterwards; keeping its text only creates something
+ * worth stealing. Same tight wording as the OTP vetoes above, so a real HNB
+ * alert's "DO NOT SHARE … /OTP" footer is not mistaken for one.
+ */
+export function isOneTimeCode(input: string): boolean {
+  return DISQUALIFIERS.some(([name, pattern]) => name.startsWith('otp-') && pattern.test(input));
+}
+
 export function isDiscardableNoise(input: string): boolean {
   const result = classifySms(input);
   if (result.isTransaction) return false;

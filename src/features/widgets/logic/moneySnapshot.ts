@@ -60,7 +60,7 @@ export interface MoneyInputs {
   healthLabel: string;
   disposableMinor: number;
   incomeMinor: number;
-  totals: BoardTotals;
+  totals: BoardTotals & { plannedOutMinor?: number; paidOutMinor?: number };
   views: readonly CategoryView[];
   reminders: readonly ReminderView[];
   cardViews: readonly CardView[];
@@ -96,8 +96,14 @@ export function buildMoneySnapshot(input: MoneyInputs): MoneySnapshot {
     billsTotal += view.summary.subcategoryCount;
   }
 
-  const planned = input.totals.plannedMinor;
-  const paidRatio = planned > 0 ? Math.min(1, Math.max(0, input.totals.paidMinor / planned)) : billsTotal > 0 ? billsPaid / billsTotal : 0;
+  /*
+   * Planned and spent OUT — card payments included — exactly as Home shows
+   * them, so the widget's INCOME − PLANNED is its LEFT AFTER PLAN. Spending
+   * only (plannedMinor) left a card payment inside LEFT but outside PLANNED.
+   */
+  const planned = input.totals.plannedOutMinor ?? input.totals.plannedMinor;
+  const paid = input.totals.paidOutMinor ?? input.totals.paidMinor;
+  const paidRatio = planned > 0 ? Math.min(1, Math.max(0, paid / planned)) : billsTotal > 0 ? billsPaid / billsTotal : 0;
 
   const bills: MoneyBill[] = input.reminders.slice(0, BILLS).map((r) => ({
     id: r.subcategory.id,
@@ -135,8 +141,8 @@ export function buildMoneySnapshot(input: MoneyInputs): MoneySnapshot {
     leftNegative: input.disposableMinor < 0,
     income: compact(input.incomeMinor),
     planned: compact(planned),
-    spent: compact(input.totals.paidMinor),
-    toPay: compact(input.totals.outstandingMinor),
+    spent: compact(paid),
+    toPay: compact(Math.max(0, planned - paid)),
     paidRatio,
     billsPaid,
     billsTotal,

@@ -91,7 +91,7 @@ describe('rent paid early', () => {
 });
 
 describe('a salary that funds next month', () => {
-  it('lands on 26 Nov, is ticked as December’s without asking', () => {
+  it('lands on 26 Nov, and the user confirms it for December', () => {
     S().addSubcategory({
       name: 'Contract pay',
       type: 'income',
@@ -106,7 +106,8 @@ describe('a salary that funds next month', () => {
     const files = (globalThis as Record<string, unknown>).__mockFiles as Map<string, string>;
     files.set(INBOX, 'LKR 123,456.00 credited to AC XXXXXXXX6796 on 26 Nov 2026 09:30 as Inward SWIFT Payment. Avl Bal 697,456.00 Call 94112448888 for info\n');
     S().syncSmsNow();
-    expect(S().smsDrafts.find((d) => d.parsed.raw.includes('123,456.00'))).toBeUndefined();
+    const salaryDraft = draft('123,456.00');
+    S().confirmDraft(salaryDraft.id, { subcategoryId: line, period: '2026-12' });
     expect(periodsOf(line)).toEqual(['2026-12']);
   });
 

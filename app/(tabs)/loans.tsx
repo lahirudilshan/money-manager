@@ -1,5 +1,5 @@
-import { useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import { useRouter, useScrollToTop } from 'expo-router';
+import React, { useMemo, useState, useRef } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -21,13 +21,17 @@ import { useBrand } from '~/shared/hooks/useBrand';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { selectLoanViews, selectTotalIncome, useAppStore, type LoanView } from '~/store/useAppStore';
 import { loanLoad, LOAN_LOAD_THRESHOLDS } from '~/features/loans/logic/loanLoad';
-import { LOAN_LOAD_VISUALS, readableOn, shadeHex, type HealthVisual } from '~/shared/theme';
+import { HERO_GRADIENTS, LOAN_LOAD_VISUALS, readableOn, shadeHex, type HealthVisual } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 export default function LoansScreen() {
-  const { colors, radius, space } = useTheme();
+  const tabScrollRef = useRef<ScrollView>(null);
+  // Tapping this tab again while on it scrolls back to the top.
+  useScrollToTop(tabScrollRef);
+  const { colors, radius, space, mode } = useTheme();
   const tabClearance = useTabBarClearance();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const state = useAppStore();
 
   const views = useMemo(() => selectLoanViews(state), [state]);
@@ -135,10 +139,22 @@ export default function LoansScreen() {
         }}
       >
         <Row justify="space-between" align="center">
-          <View style={{ gap: 1 }}>
-            <Label>DEBT</Label>
-            <Text variant="title">Loans</Text>
-          </View>
+          <Row gap={space.sm} align="center">
+            {/* Off the dock now (reached from Accounts), so it needs a way back. */}
+            <Pressable
+              onPress={() => (router.canGoBack() ? router.back() : router.navigate('/(tabs)/cards'))}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Back"
+              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+            >
+              <Ionicons name="chevron-back" size={24} color={colors.ink} />
+            </Pressable>
+            <View style={{ gap: 1 }}>
+              <Label>DEBT</Label>
+              <Text variant="title">Loans</Text>
+            </View>
+          </Row>
           {views.length > 0 ? (
             <Pressable
               onPress={openNewLoan}
@@ -152,7 +168,7 @@ export default function LoansScreen() {
                 paddingHorizontal: space.md,
                 borderRadius: 999,
                 // The same colour as the hero directly beneath it.
-                backgroundColor: loadVisual.gradient[0],
+                backgroundColor: HERO_GRADIENTS.loans[mode][0],
                 opacity: pressed ? 0.85 : 1,
               })}
             >
@@ -166,6 +182,7 @@ export default function LoansScreen() {
       </View>
 
       <ScrollView
+        ref={tabScrollRef}
         style={{ flex: 1, backgroundColor: colors.canvas }}
         contentContainerStyle={{
           paddingTop: space.md,
@@ -181,7 +198,8 @@ export default function LoansScreen() {
           <>
             {/*
               Summary hero focused on what you still owe (the headline) and what
-              leaves your account each month. A deep warm gradient reads as debt
+              leaves your account each month. The Loans wine gradient reads as debt;
+              the load meter below carries the comfortable/heavy word
               — a different kind of number from the app's own money — while still
               feeling premium rather than a flat warning panel.
             */}
@@ -189,7 +207,7 @@ export default function LoansScreen() {
               style={{ borderRadius: radius.xl, overflow: 'hidden' }}
             >
               <LinearGradient
-                colors={loadVisual.gradient}
+                colors={HERO_GRADIENTS.loans[mode]}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 1 }}
                 style={{ padding: space.xl, gap: space.lg }}

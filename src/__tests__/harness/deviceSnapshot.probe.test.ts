@@ -14,7 +14,7 @@ import { writeFileSync } from 'node:fs';
  *     node_modules/.bin/vitest run deviceSnapshot
  */
 describe.skipIf(!process.env.MM_TEST_DB)('device snapshot', () => {
-  it('reports balances', async () => {
+  it('reports balances', { timeout: 300_000 }, async () => {
     const client = await import('~/db/client');
     client.initialiseDatabase();
     const { useAppStore } = await import('~/store/useAppStore');
@@ -43,12 +43,23 @@ describe.skipIf(!process.env.MM_TEST_DB)('device snapshot', () => {
           out: v.flow.outMinor / 100,
           close: v.flow.closingMinor / 100,
           toPay: v.committedMinor / 100,
+          short: v.shortMinor / 100,
+          toPayLines: v.committedLines.map((l) => [l.name, l.categoryName, l.ongoing ? 'budget' : `due ${l.dueDay}`, l.amountMinor / 100]),
           foreignLeg: v.foreignLeg
             ? { currency: v.foreignLeg.currency, balance: v.foreignLeg.balanceMinor / 100, estimated: v.foreignLeg.estimated, movements: v.foreignLeg.flow.movements.map((m) => [m.kind, m.label, m.amountMinor / 100]) }
             : null,
         })),
       });
     }
+    out.push({
+      billReminders: selectors.selectOpenBillNotices(S()).map((o) => ({
+        biller: o.notice.biller,
+        amount: o.notice.amountMinor / 100,
+        dueOn: o.notice.dueOn,
+        daysLeft: o.daysLeft,
+        line: S().subcategories.find((l) => l.id === o.lineId)?.name ?? null,
+      })),
+    });
     const ledgers = selectors.selectAccountLedgers(S());
     const unattributed = S().history.transactions.filter((t) => {
       const line = S().subcategories.find((s) => s.id === t.subcategoryId);

@@ -1,31 +1,38 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Alert, Pressable, View } from 'react-native';
+import { ArrangeList, ArrangeToggle, useArrangeMode } from '~/shared/components/ArrangeList';
 import { ColorPicker, IconPicker, NameWithIconField } from '~/shared/components/forms';
 import { DEFAULT_CATEGORY_COLOR, suggestCategoryColor } from '~/shared/data/categoryColors';
 import { DEFAULT_CATEGORY_ICON, suggestCategoryIcon } from '~/shared/data/categoryIcons';
 import { BottomSheet, Button, GradientButton, Label, Row, Text } from '~/shared/components/ui';
 import { formatMoney } from '~/shared/lib/money';
+import { AddBillSheet } from '~/features/budget/components/AddBillSheet';
 import { FREQUENCY_LABEL } from '../../../src/db/schema';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 export default function EditCategoryScreen() {
-  const { colors, space } = useTheme();
+  const { colors, space, radius } = useTheme();
   const closeModal = useModalClose();
   const { id } = useLocalSearchParams<{ id: string }>();
   const state = useAppStore();
 
   const router = useRouter();
+  const [arranging, startArranging, stopArranging] = useArrangeMode();
+  const [addingBill, setAddingBill] = useState(false);
   const category = useMemo(() => state.categories.find((c) => c.id === id), [state.categories, id]);
 
   // The bills inside this category. Frequency lives on the bill, not the
   // category, so this list is the route to it — without it a single-line
   // category (e.g. a one-off "Down Payment") had no reachable frequency at all.
   const bills = useMemo(
-    () => state.subcategories.filter((s) => s.categoryId === id),
+    () =>
+      state.subcategories
+        .filter((s) => s.categoryId === id)
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)),
     [state.subcategories, id],
   );
 
@@ -72,6 +79,35 @@ export default function EditCategoryScreen() {
     );
   }
 
+  /** The Income group is built in — every board keeps one. */
+  const isIncome = bills.length > 0 && bills.every((b) => b.type === 'income');
+
+  function confirmDelete() {
+    Alert.alert(
+      `Delete ${category!.name}?`,
+      bills.length > 0
+        ? `This also removes its ${bills.length} ${bills.length === 1 ? 'bill' : 'bills'} and their logged history.`
+        : 'This category has no bills yet.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            // The store refuses when the category holds a loan installment.
+            const result = state.deleteCategory(category!.id);
+            if (!result.ok) {
+              Alert.alert('Remove the loan first', result.reason);
+              return;
+            }
+            // Its detail page is behind this sheet and now shows nothing: go to the board.
+            router.dismissTo('/(tabs)/list');
+          },
+        },
+      ],
+    );
+  }
+
   function handleSave() {
     const trimmed = name.trim();
     if (!trimmed) return;
@@ -98,6 +134,19 @@ export default function EditCategoryScreen() {
         />
       }
     >
+          {/* Identity editors (name, icon, colour) sit in one tinted panel so
+              they read as a single "how this category looks" group, apart from
+              the bills list below. */}
+          <View
+            style={{
+              gap: space.lg,
+              padding: space.md,
+              borderRadius: radius.lg,
+              borderWidth: 1,
+              borderColor: colors.hairline,
+              backgroundColor: colors.surfaceSunken,
+            }}
+          >
           {/* Name + a live preview of the chosen icon, so the identity reads at
               a glance and the auto-suggested icon is visible as you type. */}
           <NameWithIconField
@@ -119,6 +168,7 @@ export default function EditCategoryScreen() {
           />
 
           <ColorPicker value={color} onChange={(next) => { setColor(next); setColorTouched(true); }} />
+          </View>
 
           {/*
             No account and no due day here.
@@ -134,12 +184,26 @@ export default function EditCategoryScreen() {
               cannot live on the category itself. */}
           {bills.length > 0 ? (
             <View style={{ gap: space.sm }}>
-              <Label>BILLS IN THIS CATEGORY</Label>
+              <Row justify="space-between" align="center">
+                <Label>BILLS IN THIS CATEGORY</Label>
+                <ArrangeToggle arranging={arranging} count={bills.length} onStart={startArranging} onDone={stopArranging} />
+              </Row>
+              {arranging ? (
+                <ArrangeList
+                  items={bills}
+                  onReorder={(orderedIds) => state.reorderSubcategories(category.id, orderedIds)}
+                  row={(bill) => ({
+                    leading: <Ionicons name={(bill.icon ?? 'pricetag-outline') as never} size={18} color={color} />,
+                    title: bill.name,
+                  })}
+                />
+              ) : (
               <View style={{ gap: 6 }}>
                 {bills.map((bill) => (
                   <Pressable
                     key={bill.id}
                     onPress={() => router.push(`/subcategory/${bill.id}`)}
+                    onLongPress={bills.length > 1 ? startArranging : undefined}
                     accessibilityRole="button"
                     accessibilityLabel={`${bill.name}, ${FREQUENCY_LABEL[bill.frequency]}. Edit.`}
                     style={({ pressed }) => ({
@@ -171,11 +235,31 @@ export default function EditCategoryScreen() {
                   </Pressable>
                 ))}
               </View>
+              )}
               <Text variant="caption" tone="muted">
                 Tap a bill to change how often it repeats — use One-time for a cost you paid once,
                 so it stops counting in later months.
               </Text>
             </View>
+          ) : null}
+
+          {arranging ? null : (
+            <Button
+              label={isIncome ? 'Add income line' : 'Add sub category'}
+              variant="secondary"
+              icon="add"
+              onPress={() => setAddingBill(true)}
+            />
+          )}
+
+          {isIncome ? null : (
+            <Button label="Delete category" variant="danger" icon="trash-outline" onPress={confirmDelete} />
+          )}
+
+          {/* Mounted only while open: iOS refuses a second pageSheet while one
+              is up, so an invisible one left mounted would block the next. */}
+          {addingBill ? (
+            <AddBillSheet category={category} income={isIncome} onClose={() => setAddingBill(false)} />
           ) : null}
     </BottomSheet>
   );

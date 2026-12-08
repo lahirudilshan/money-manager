@@ -59,7 +59,11 @@ export function DragGrid<T extends { id: string }>({
   wiggle?: boolean;
 }) {
   const [width, setWidth] = useState(0);
-  const cellWidth = useSharedValue(0);
+  /*
+   * A plain number, not a shared value: a JS-thread write to a shared value in
+   * onLayout could leave the UI thread reading 0, drawing every cell 0pt wide.
+   */
+  const cellWidth = width / columns;
   const slots = useSharedValue<Record<string, number>>({});
 
   const idsKey = items.map((item) => item.id).join(',');
@@ -78,11 +82,9 @@ export function DragGrid<T extends { id: string }>({
 
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      const w = event.nativeEvent.layout.width;
-      setWidth(w);
-      cellWidth.value = w / columns;
+      setWidth(event.nativeEvent.layout.width);
     },
-    [cellWidth, columns],
+    [],
   );
 
   const rows = Math.max(1, Math.ceil(items.length / columns));
@@ -152,7 +154,7 @@ function Cell({
   cellHeight: number;
   editing: boolean;
   slots: SharedValue<Record<string, number>>;
-  cellWidth: SharedValue<number>;
+  cellWidth: number;
   wiggle: boolean;
   onTap: () => void;
   onStart: () => void;
@@ -160,7 +162,7 @@ function Cell({
   label: string;
   children: React.ReactNode;
 }) {
-  const x = useSharedValue((initialSlot % columns) * cellWidth.value);
+  const x = useSharedValue((initialSlot % columns) * cellWidth);
   const y = useSharedValue(Math.floor(initialSlot / columns) * cellHeight);
   const active = useSharedValue(false);
   const startX = useSharedValue(0);
@@ -169,7 +171,7 @@ function Cell({
 
   /* Glide to the slot whenever it changes — unless this is the held cell. */
   useAnimatedReaction(
-    () => ({ slot: slots.value[id] ?? initialSlot, w: cellWidth.value }),
+    () => ({ slot: slots.value[id] ?? initialSlot, w: cellWidth }),
     (now, before) => {
       if (active.value) return;
       const tx = (now.slot % columns) * now.w;
@@ -183,6 +185,7 @@ function Cell({
         y.value = withSpring(ty, SPRING);
       }
     },
+    [cellWidth, columns, cellHeight, initialSlot, id],
   );
 
   /* The arranging wiggle, offset per cell so they don't rock in unison. */
@@ -214,7 +217,7 @@ function Cell({
       runOnJS(onStart)();
     })
     .onUpdate((event) => {
-      const w = cellWidth.value;
+      const w = cellWidth;
       const nx = startX.value + event.translationX;
       const ny = startY.value + event.translationY;
       x.value = nx;
@@ -236,7 +239,7 @@ function Cell({
       if (!active.value) return;
       active.value = false;
       const slot = slots.value[id] ?? initialSlot;
-      x.value = withSpring((slot % columns) * cellWidth.value, SPRING);
+      x.value = withSpring((slot % columns) * cellWidth, SPRING);
       y.value = withSpring(Math.floor(slot / columns) * cellHeight, SPRING);
 
       runOnJS(onCommit)(orderFromSlots(slots.value));
@@ -252,7 +255,7 @@ function Cell({
     position: 'absolute',
     left: 0,
     top: 0,
-    width: cellWidth.value,
+    width: cellWidth,
     height: cellHeight,
     zIndex: active.value ? 10 : 0,
     transform: [

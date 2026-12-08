@@ -92,7 +92,10 @@ const BANK_FEES_MINOR = [0, 5_00, 25_00, 30_00, 50_00] as const;
  *   - it rounded UP to the next whole unit, because the board asks for
  *     282,533.59 and nobody types the cents;
  *   - either of those plus one of the fixed bank fees above, since the charge
- *     rides along with the transfer.
+ *     rides along with the transfer;
+ *   - a ROUND figure people actually send — the next 1,000 or 5,000 above
+ *     what is owed (108,500 asked, 110,000 sent) — but only within 5% over,
+ *     so a round number can never absorb a genuinely different transfer.
  *
  * Never LESS than what is owed. A short transfer has not settled the account,
  * and saying it has would hide a shortfall the user has no reason to look for
@@ -100,9 +103,17 @@ const BANK_FEES_MINOR = [0, 5_00, 25_00, 30_00, 50_00] as const;
  */
 function amountSettles(owedMinor: number, paidMinor: number): boolean {
   const roundedUp = Math.ceil(owedMinor / 100) * 100;
-
-  return BANK_FEES_MINOR.some(
-    (fee) => paidMinor === owedMinor + fee || paidMinor === roundedUp + fee,
+  if (
+    BANK_FEES_MINOR.some(
+      (fee) => paidMinor === owedMinor + fee || paidMinor === roundedUp + fee,
+    )
+  ) {
+    return true;
+  }
+  // Round-number transfers: the next 1,000 or 5,000 up, at most 5% over.
+  if (paidMinor < owedMinor || paidMinor > owedMinor * 1.05) return false;
+  return [1_000_00, 5_000_00].some((step) =>
+    BANK_FEES_MINOR.some((fee) => paidMinor === Math.ceil(owedMinor / step) * step + fee),
   );
 }
 

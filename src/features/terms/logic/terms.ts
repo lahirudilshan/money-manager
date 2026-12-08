@@ -7,7 +7,7 @@
  * welcome / "What's new" screen again: one "I agree" is enough, and the
  * current terms stay readable in Settings → Terms.
  */
-export const TERMS_VERSION = 14;
+export const TERMS_VERSION = 15;
 
 export const TERMS_SETTING = 'terms_accepted';
 
@@ -53,6 +53,7 @@ export const TERMS: TermsSection[] = [
     summary: 'Everything is saved on this phone. We cannot see it.',
     points: [
       'Dayly has no account for you and no server holding your data.',
+      'To get better for everyone, Dayly shares a little with other users, with no name or account attached: a shop\'s name with the kind of spending you filed it under (like "fuel"), and which kinds of spending you track without a budget (like bank charges). Never your category names, amounts, balances or messages.',
       'Everything on this phone is stored encrypted. If you connect Google Drive, backups and photos go to your own Drive, encrypted with your backup password first.',
       'When you save a link, Dayly opens that page once to get its title and picture — the site sees the visit, as if you had opened it. TikTok and YouTube links also ask TikTok or YouTube for the video title.',
       'Trip-plan places are looked up on OpenStreetMap, which also draws the map and works out the drive between stops; their photos come from Wikipedia and Wikimedia Commons. Only place names and their map points are sent.',
@@ -64,15 +65,15 @@ export const TERMS: TermsSection[] = [
     title: 'AI is your choice',
     summary: 'Google Gemini can explain your lab reports, fill in forms from a photo (garage bills, fill-ups) and answer your questions. Only when you ask, with only what you allow.',
     points: [
-      'When you ask a question, only the parts you allowed are sent with it: health records, money totals, or vehicles, trackers and documents. Each has its own switch.',
-      'Money is sent as totals only — never account or card numbers, SMS text or notes.',
+      'When you ask a question, only the parts you allowed are sent with it: health records, money, or vehicles, trackers and documents. Each has its own switch.',
+      'Money sends your plan, balances by bank, spending per line, the shops you pay most and your last few weeks of payments — never account or card numbers, SMS text or notes.',
       'A garage invoice or fill-up photo is sent only when AI is on and you attach one, to fill in the form, with your vehicle type and its maintenance list.',
       'Matching the maintenance schedule to your model sends only the make, model, year and engine you typed, with the maintenance list.',
       'A trip plan is made only when you ask, in the Trip planner. It sends the trip\'s place, dates, how many are going and how you like to travel, and the titles, captions, addresses and your notes of the links in the collections you add to it.',
       'In Periods & best days, Ask AI sends only cycle numbers — lengths, days and test results — never a name or notes. Adding past periods with AI sends only the text you paste, to read the dates. It takes no images or files. Cycle lengths and predictions are worked out on your phone.',
       'Asking AI to suggest add-ons sends only the sentence you typed and the list of add-ons.',
       'Asking AI what an unknown account is sends only the few SMS messages about that account, with long numbers hidden, and the names of your bill lines. Only when you tap Ask AI.',
-      'When AI is on, Smart Detect can learn: a bank SMS your phone could not read is sent once with every number hidden, and an unknown shop is sent by name only. The phone then reads them by itself. Message formats confirmed on several phones are shared, with no numbers or names. Turn it off in Settings → AI features.',
+      'When AI is on, Smart Detect can learn: a bank SMS your phone could not read is sent once with every number hidden, and an unknown shop is sent by name only. The phone then reads them by itself. Message formats confirmed on several phones are shared, with no numbers or names. A message you teach yourself (“Tell Dayly what it is”) is learned on your phone and never sent. Turn it off in Settings → AI features.',
       'Some questions are also searched on Google.',
       'It is free. Dayly never turns on billing.',
       'You can get your own free Gemini with your Google email.',

@@ -1,9 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrangeList, ArrangeToggle, useArrangeMode } from '~/shared/components/ArrangeList';
 import { Button, Divider, Glyph, Label, ListRow, Row, SegmentBar, Surface, Text } from '~/shared/components/ui';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { CategoryHistory } from '~/features/budget/components/CategoryHistory';
@@ -29,7 +28,6 @@ export default function CategoryDetailScreen() {
 
   const state = useAppStore();
   const view = useMemo(() => selectCategoryView(state, id!), [state, id]);
-  const [arranging, startArranging, stopArranging] = useArrangeMode();
 
   if (!view) {
     return (
@@ -116,35 +114,6 @@ export default function CategoryDetailScreen() {
     : undefined;
   const nextCard = nextExpected?.cardId ? cards.find((c) => c.id === nextExpected.cardId) : undefined;
 
-  function confirmDelete() {
-    const billCount = view!.rawSubcategories.length;
-
-    Alert.alert(
-      `Delete ${category.name}?`,
-      billCount > 0
-        ? `This also removes its ${billCount} ${billCount === 1 ? 'bill' : 'bills'} and their logged history.`
-        : 'This category has no bills yet.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            // The store refuses when the category holds a loan installment.
-            // Say so and stay put — popping the screen on a refused delete is
-            // what made this look like "delete doesn't work".
-            const result = state.deleteCategory(category.id);
-            if (!result.ok) {
-              Alert.alert('Remove the loan first', result.reason);
-              return;
-            }
-            router.back();
-          },
-        },
-      ],
-    );
-  }
-
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
       {/*
@@ -178,14 +147,27 @@ export default function CategoryDetailScreen() {
           >
             <Ionicons name="chevron-back" size={26} color={colors.ink} />
           </Pressable>
+          {/* This page only SHOWS the category; every change happens in Edit. */}
           <Pressable
             onPress={() => router.push(`/category/edit/${category.id}`)}
-            hitSlop={12}
+            hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel="Edit category"
-            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              paddingVertical: 6,
+              paddingHorizontal: space.md,
+              borderRadius: radius.pill,
+              backgroundColor: colors.accentSoft,
+              opacity: pressed ? 0.6 : 1,
+            })}
           >
-            <Ionicons name="create-outline" size={22} color={colors.inkSecondary} />
+            <Ionicons name="create-outline" size={16} color={colors.accentInk} />
+            <Text variant="small" color={colors.accentInk} style={{ fontWeight: '700' }}>
+              Edit
+            </Text>
           </Pressable>
         </Row>
       </View>
@@ -390,46 +372,13 @@ export default function CategoryDetailScreen() {
         )}
 
         {/*
-          THE BILLS, in the order the user arranged them.
-
-          The board already lets a line be dragged within its category, but the
-          board is where you go to work through the month — filtered, searched,
-          and with every other category in the way. This page is the one place
-          that shows this category and nothing else, which makes it the natural
-          place to settle the order, and the two write the same `sortOrder`
-          through the same action so an arrangement made here is the one the
-          board shows.
-
-          No filter or search exists on this screen, so the visible rows are
-          always the whole category in its real order — the condition the board
-          has to check for before it dares enable the gesture.
+          THE BILLS, in the order the user arranged them. Read-only: tap one to
+          open it. Arranging (and every other change) lives in Edit, so this
+          page only ever shows the category.
         */}
         {view.subcategories.length > 0 ? (
           <View style={{ gap: space.sm }}>
-            <Row justify="space-between" align="center">
-              <Label>{income ? 'INCOMES' : 'BILLS'}</Label>
-              <ArrangeToggle
-                arranging={arranging}
-                count={view.subcategories.length}
-                onStart={startArranging}
-                onDone={stopArranging}
-              />
-            </Row>
-            {arranging ? (
-              <ArrangeList
-                items={view.subcategories}
-                onReorder={(orderedIds) => state.reorderSubcategories(category.id, orderedIds)}
-                row={(line) => {
-                  const raw = view!.rawSubcategories.find((sub) => sub.id === line.id);
-                  return {
-                    leading: (
-                      <Ionicons name={(raw?.icon ?? 'pricetag-outline') as never} size={18} color={category.color} />
-                    ),
-                    title: line.name,
-                  };
-                }}
-              />
-            ) : (
+            <Label>{income ? 'INCOMES' : 'BILLS'}</Label>
             <Surface padded={false} style={{ overflow: 'hidden' }}>
               {view.subcategories.map((line, index) => {
                   const raw = view!.rawSubcategories.find((sub) => sub.id === line.id);
@@ -447,7 +396,6 @@ export default function CategoryDetailScreen() {
                       {index === 0 ? null : <Divider style={{ marginLeft: space.lg }} />}
                       <Pressable
                         onPress={() => router.push(`/subcategory/${line.id}`)}
-                        onLongPress={view!.subcategories.length > 1 ? startArranging : undefined}
                         accessibilityRole="button"
                         accessibilityLabel={`${line.name}, ${formatMoney(amount)}. Open detail.`}
                         style={({ pressed }) => ({
@@ -487,7 +435,6 @@ export default function CategoryDetailScreen() {
                   );
                 })}
             </Surface>
-            )}
           </View>
         ) : null}
 
@@ -555,17 +502,22 @@ export default function CategoryDetailScreen() {
           Last on the page (above only Delete): it grows without end, so it
           sits below the fixed-size sections instead of pushing them away.
         */}
+        <Button
+          variant="secondary"
+          icon="options-outline"
+          label={income ? 'See what came in here' : 'See transactions in this category'}
+          onPress={() => router.push({ pathname: '/transactions', params: { cats: category.id } })}
+        />
+        {income && state.cards.some((c) => c.foreignCurrency) ? (
+          <Button
+            variant="secondary"
+            icon="swap-horizontal"
+            label="Foreign salary & conversions"
+            onPress={() => router.push('/conversions')}
+          />
+        ) : null}
         <CategoryHistory categoryId={category.id} income={income} planMinor={planMinor} />
 
-        {/* The Income group is built in — every board keeps one. */}
-        {income ? null : (
-          <Button
-            label="Delete category"
-            variant="danger"
-            icon="trash-outline"
-            onPress={confirmDelete}
-          />
-        )}
       </ScrollView>
     </View>
   );

@@ -56,8 +56,30 @@ export function savingPlanDraftFrom(sub: {
     // Grouped on the way in, so an existing target opens formatted rather than
     // gaining its separators only once the field is touched.
     totalAmount: formatAmountInput(String(sub.planTargetMinor / 100)),
-    dueDate: sub.planDueDate,
+    dueDate: nextDueDate(sub.planDueDate),
   };
+}
+
+/**
+ * A due date that has already passed, moved on a year at a time until it is
+ * this month or later.
+ *
+ * A yearly bill's plan outlives its first deadline: "Service & repairs" saved
+ * with a due date of 30 Nov, re-saved on 2 Dec, was a ONE-month plan, so it
+ * asked for the whole 40,000 every month. Reopening a lapsed plan now offers
+ * the next cycle instead of the one already gone.
+ */
+export function nextDueDate(due: Date, today = new Date()): Date {
+  const next = new Date(due);
+  while (isBeforeThisMonth(next, today)) next.setFullYear(next.getFullYear() + 1);
+  return next;
+}
+
+function isBeforeThisMonth(date: Date, today: Date): boolean {
+  return (
+    date.getFullYear() < today.getFullYear() ||
+    (date.getFullYear() === today.getFullYear() && date.getMonth() < today.getMonth())
+  );
 }
 
 /** Months from now, as a date — used by the 'monthly' mode. */
@@ -92,6 +114,8 @@ export function toSavingPlanPatch(draft: SavingPlanDraft): {
   if (draft.mode === 'total') {
     const target = parseAmount(draft.totalAmount);
     if (!target || target <= 0 || !draft.dueDate) return null;
+    // A deadline already gone is one month to save the lot — every month.
+    if (isBeforeThisMonth(draft.dueDate, new Date())) return null;
     const months = Math.max(1, monthsBetween(new Date(), draft.dueDate));
     return {
       planTargetMinor: target,
@@ -112,6 +136,7 @@ export function toSavingPlanPatch(draft: SavingPlanDraft): {
    */
   const monthly = parseAmount(draft.monthlyAmount);
   if (!monthly || monthly <= 0 || !draft.dueDate) return null;
+  if (isBeforeThisMonth(draft.dueDate, new Date())) return null;
 
   const months = Math.max(1, monthsBetween(new Date(), draft.dueDate));
 

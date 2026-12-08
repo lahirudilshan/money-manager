@@ -308,3 +308,35 @@ export async function publishedTemplates(): Promise<TemplateRow[]> {
      LIMIT 2000
   `) as TemplateRow[];
 }
+
+/* ------------------------------------------------------------------------- */
+/* Budget styles                                                             */
+/* ------------------------------------------------------------------------- */
+
+/** Devices that must have voted on a hint before it is served either way. */
+export const MIN_BUDGET_STYLE_DEVICES = 2;
+/** Share of those devices that must say "track only". */
+const TRACK_ONLY_SHARE = 0.6;
+
+/** Record (or change) a device's answer for one kind of spending. */
+export async function castBudgetStyleVote(deviceId: string, hint: Hint, trackOnly: boolean): Promise<void> {
+  await sql`
+    INSERT INTO budget_style_votes (device_id, hint, track_only)
+    VALUES (${deviceId}, ${hint}, ${trackOnly})
+    ON CONFLICT (device_id, hint) DO UPDATE
+      SET track_only = EXCLUDED.track_only, updated_at = now()
+  `;
+}
+
+/** Hints enough devices agree are tracked without a budget. */
+export async function trackOnlyHints(): Promise<string[]> {
+  const rows = (await sql`
+    SELECT hint
+      FROM budget_style_votes
+     GROUP BY hint
+    HAVING count(*) >= ${MIN_BUDGET_STYLE_DEVICES}
+       AND avg(CASE WHEN track_only THEN 1.0 ELSE 0.0 END) >= ${TRACK_ONLY_SHARE}
+     ORDER BY hint
+  `) as { hint: string }[];
+  return rows.map((r) => r.hint);
+}

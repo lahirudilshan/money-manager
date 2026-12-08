@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATEGORY_CATALOG } from '~/shared/data/categoryCatalog';
 import {
+  draftCanCreateLine,
   findGroupForProposal,
   findLineForHint,
   proposalForHint,
@@ -133,5 +134,37 @@ describe('findGroupForProposal', () => {
     const proposal = proposalForHint('fuel')!;
     const groups: ExistingGroup[] = [{ id: 'g3', name: 'Housing' }];
     expect(findGroupForProposal(proposal, groups)).toBeNull();
+  });
+});
+
+describe('draftCanCreateLine', () => {
+  const ceftCredit = {
+    hint: 'transfer' as CategoryHint,
+    parsed: {
+      direction: 'credit',
+      merchant: 'CEFT-KG BURGERS',
+      raw: 'LKR 240.00 credited to Ac No:13802XXXXX26 on 02/12/26 15:10:40 Reason:CEFT-KG BURGERS Bal:LKR 19,037.17',
+    },
+  };
+
+  it('offers one-tap logging for a transfer in while its line is live', () => {
+    expect(draftCanCreateLine(ceftCredit, [])).toBe(true);
+  });
+
+  it('does not once the user archived "Bank transfers in" — the tap would only open the picker', () => {
+    const archived: ExistingLine = {
+      id: 'x',
+      name: 'Bank transfers in',
+      type: 'income',
+      categoryId: 'income',
+      archivedAt: 1,
+    };
+    expect(draftCanCreateLine(ceftCredit, [archived])).toBe(false);
+  });
+
+  it('does not for a draft with no hint and no guess', () => {
+    expect(
+      draftCanCreateLine({ hint: null, parsed: { direction: 'debit', merchant: 'X', raw: 'LKR 1.00 debited' } }, []),
+    ).toBe(false);
   });
 });

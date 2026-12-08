@@ -194,13 +194,14 @@ export const FORMAT_SCHEMA = {
 export const FORMAT_INSTRUCTION = [
   'You read Sri Lankan bank and utility SMS alerts so a phone app can learn the format.',
   'Every number in each message has been replaced by a token like <n1>, <n2>. You never see digits; answer with the tokens.',
-  'For each message say whether it reports money that actually moved (or a bill that was issued). Promotions, OTPs, offers, balance-only messages and reminders are NOT transactions.',
-  'For a transaction, give: direction (debit = money left the account, credit = money arrived, bill = a bill was issued), kind, the ISO currency code it states (LKR when it writes Rs.), and copy EXACTLY from the message:',
+  'For each message say whether it reports money that actually moved, or a bill the customer owes (a bill issued, or a PAYMENT REMINDER stating an amount owed and a date to pay by). Promotions, OTPs, offers, balance-only messages and reminders with no amount are NOT.',
+  'For one, give: direction (debit = money left the account, credit = money arrived, bill = a bill or payment reminder — money owed, not yet paid), kind (utility for a bill or payment reminder), the ISO currency code it states (LKR when it writes Rs.), and copy EXACTLY from the message:',
   '  amount — the token of the amount that moved (e.g. "<n2>"), never the balance;',
   '  merchant — the shop or payee text, exactly as written, without the words around it; empty if none;',
   '  account — the account or card text of the customer (e.g. "XXXX<n1>"); payee — the account money was sent TO, if any;',
-  '  date, time, balance — the exact text spans, if present;',
-  '  variable — any other words that would change from one message to the next (a branch, a location). Not numbers.',
+  '  date, time, balance — the exact text spans, if present; for a bill or reminder, date is the date to PAY BY;',
+  '  for a bill or reminder, amount is the amount OWED — never a late fee, interest or penalty it also mentions;',
+  '  variable — any other words that would change from one message to the next (a branch, a location, a month name). Not numbers.',
   'Every span must be copied character for character from the message. Leave a field empty rather than guess.',
 ].join('\n');
 

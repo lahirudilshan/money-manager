@@ -77,6 +77,8 @@ export interface Movement {
   transactionId?: string;
   /** The hand-recorded or bank-confirmed move this came from, so it can be undone. */
   moveId?: string;
+  /** The buddy loan behind it (the loan itself, or a repayment on it). */
+  buddyLoanId?: string;
 }
 
 export interface LedgerAccount {
@@ -101,6 +103,11 @@ export interface LedgerAccount {
  * this. Its movements are in the leg's own currency and anchored to the
  * "Your bal is USD…" the bank reports for that number.
  */
+/** A move's note as a label. ATM moves filed before 2026-12-04 read "Cash · HNB ATM Withdrawal"; the bank's words alone say it. */
+function moveLabel(note: string | null | undefined): string {
+  return (note ?? '').replace(/^Cash · /, '');
+}
+
 export function foreignLegId(cardId: string): string {
   return `${cardId}::foreign`;
 }
@@ -220,6 +227,26 @@ export interface LedgerIncome {
   isActive: boolean;
 }
 
+export interface LedgerBuddyLoan {
+  id: string;
+  personName: string;
+  amountMinor: Minor;
+  direction: 'lent' | 'borrowed';
+  lentOn: Date;
+  cardId: string | null;
+  cardLeg?: string | null;
+  accountAmountMinor?: Minor | null;
+}
+
+export interface LedgerBuddyRepayment {
+  loanId: string;
+  amountMinor: Minor;
+  paidOn: Date;
+  cardId: string | null;
+  cardLeg?: string | null;
+  accountAmountMinor?: Minor | null;
+}
+
 export interface LedgerInput {
   accounts: readonly LedgerAccount[];
   lines: readonly LedgerLine[];
@@ -237,6 +264,9 @@ export interface LedgerInput {
    */
   alwaysMatchBank?: ReadonlySet<string>;
   incomes: readonly LedgerIncome[];
+  /** Tracked account movements attached to buddy loans and repayments. */
+  buddyLoans?: readonly LedgerBuddyLoan[];
+  buddyRepayments?: readonly LedgerBuddyRepayment[];
   /** Where moved money comes FROM — usually the salary account. */
   sourceCardId: string | null;
   /** The month "now" falls in. Nothing after it has happened yet. */
@@ -422,6 +452,62 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     movements.push(m);
   };
 
+  const accountMovement = (
+    cardId: string | null,
+    cardLeg: string | null | undefined,
+    exactMinor: Minor | null | undefined,
+    homeMinor: Minor,
+  ): { cardId: string; amountMinor: Minor } | null => {
+    if (!cardId) return null;
+    const ledgerCardId = cardLeg === 'foreign' ? foreignLegId(cardId) : cardId;
+    const amountMinor =
+      exactMinor ?? (cardLeg === 'foreign' ? null : input.toAccount(homeMinor, ledgerCardId));
+    return amountMinor == null ? null : { cardId: ledgerCardId, amountMinor: Math.abs(amountMinor) };
+  };
+
+  const loanById = new Map((input.buddyLoans ?? []).map((loan) => [loan.id, loan]));
+  for (const loan of input.buddyLoans ?? []) {
+    const movement = accountMovement(
+      loan.cardId,
+      loan.cardLeg,
+      loan.accountAmountMinor,
+      loan.amountMinor,
+    );
+    if (!movement) continue;
+    const amountMinor = (loan.direction === 'lent' ? -1 : 1) * movement.amountMinor;
+    push({
+      cardId: movement.cardId,
+      period: calendarPeriod(loan.lentOn),
+      kind: amountMinor > 0 ? 'transfer_in' : 'transfer_out',
+      amountMinor,
+      label: loan.direction === 'lent' ? `Loan to ${loan.personName}` : `Loan from ${loan.personName}`,
+      date: loan.lentOn,
+      buddyLoanId: loan.id,
+    });
+  }
+
+  for (const repayment of input.buddyRepayments ?? []) {
+    const loan = loanById.get(repayment.loanId);
+    if (!loan) continue;
+    const movement = accountMovement(
+      repayment.cardId,
+      repayment.cardLeg,
+      repayment.accountAmountMinor,
+      repayment.amountMinor,
+    );
+    if (!movement) continue;
+    const amountMinor = (loan.direction === 'lent' ? 1 : -1) * movement.amountMinor;
+    push({
+      cardId: movement.cardId,
+      period: calendarPeriod(repayment.paidOn),
+      kind: amountMinor > 0 ? 'transfer_in' : 'transfer_out',
+      amountMinor,
+      label: loan.direction === 'lent' ? `Repayment from ${loan.personName}` : `Repayment to ${loan.personName}`,
+      date: repayment.paidOn,
+      buddyLoanId: loan.id,
+    });
+  }
+
   // ── Entries: each logged payment moves money on the day it happened ──────
   const entriesByLinePeriod = new Map<string, LedgerTransaction[]>();
   for (const txn of transactions) {
@@ -429,6 +515,19 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     const list = entriesByLinePeriod.get(key);
     if (list) list.push(txn);
     else entriesByLinePeriod.set(key, [txn]);
+  }
+  /*
+   * Income that LANDED in a calendar month, whatever budget month it is for.
+   * The 26 Nov salary is December's (`paymentMonth`), so November's "received"
+   * tick found no November entry and booked the plan (820,625) on the rupee
+   * leg — on top of the USD 2,500 the SWIFT entry had already put on the
+   * dollar leg. The salary was counted twice in the account's money in.
+   */
+  const incomeLandedIn = new Set<string>();
+  for (const txn of transactions) {
+    if (!txn.date || txn.amountMinor <= 0) continue;
+    if (lineById.get(txn.subcategoryId)?.type !== 'income') continue;
+    incomeLandedIn.add(`${txn.subcategoryId}|${calendarPeriod(txn.date)}`);
   }
 
   for (const txn of transactions) {
@@ -512,6 +611,7 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
     const entries = entriesByLinePeriod.get(`${line.id}|${state.period}`) ?? [];
     const entryTotal = entries.reduce((sum, t) => sum + t.amountMinor, 0);
     if (entryTotal > 0) continue;
+    if (line.type === 'income' && incomeLandedIn.has(`${line.id}|${state.period}`)) continue;
 
     const paid = state.status !== 'pending';
     if (!paid) continue;
@@ -559,11 +659,8 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
 
   // ── Moves the bank confirmed between the user's own accounts ─────────────
   const movedThisMonth = new Set<string>();
-  /** "cardId|period|amount" of every confirmed move, to find a tick it confirmed. */
-  const confirmedInto = new Set<string>();
   for (const move of input.moves ?? []) {
     movedThisMonth.add(move.period);
-    confirmedInto.add(`${move.toCardId}|${move.period}|${move.amountMinor}`);
     // Each end on its own currency leg: a USD→LKR conversion leaves the USD leg.
     const toId = move.toLeg === 'foreign' ? foreignLegId(move.toCardId) : move.toCardId;
     const fromId = move.fromCardId
@@ -576,7 +673,7 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
       period: move.period,
       kind: 'transfer_in',
       amountMinor: move.amountMinor,
-      label: move.note || 'Money moved in',
+      label: moveLabel(move.note) || 'Money moved in',
       date: move.date,
       moveId: move.id,
     });
@@ -589,11 +686,39 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
         period: move.period,
         kind: 'transfer_out',
         amountMinor: -sent,
-        label: move.note || 'Money moved out',
+        label: moveLabel(move.note) || 'Money moved out',
         date: move.date,
         moveId: move.id,
       });
     }
+  }
+
+  /*
+   * Which ticks a bank move already accounts for. Same month first; then the
+   * month before, because money for a month is moved once the salary lands —
+   * late in the PREVIOUS month (Savings' LKR 74,333 moved on 30 Nov was
+   * December's). Each move confirms one tick only, so a move that funded its
+   * own month's tick is never reused for the next.
+   */
+  const unusedMoves = new Map<string, number>();
+  for (const move of input.moves ?? []) {
+    const key = `${move.toCardId}|${move.period}|${move.amountMinor}`;
+    unusedMoves.set(key, (unusedMoves.get(key) ?? 0) + 1);
+  }
+  const confirmedTicks = new Set<LedgerTransfer>();
+  const claim = (key: string) => {
+    const left = unusedMoves.get(key) ?? 0;
+    if (left <= 0) return false;
+    unusedMoves.set(key, left - 1);
+    return true;
+  };
+  const matchable = transfers.filter((t) => t.status === 'transferred' && t.matchedAmountMinor != null);
+  for (const t of matchable) {
+    if (claim(`${t.cardId}|${t.period}|${t.matchedAmountMinor}`)) confirmedTicks.add(t);
+  }
+  for (const t of matchable) {
+    if (confirmedTicks.has(t)) continue;
+    if (claim(`${t.cardId}|${shiftPeriod(t.period, -1)}|${t.matchedAmountMinor}`)) confirmedTicks.add(t);
   }
 
   // ── Transfers: the dashboard tick, in to the account and out of the source ─
@@ -617,12 +742,7 @@ export function buildLedgers(input: LedgerInput): Map<string, AccountLedger> {
      * the tick too would move it twice. A smaller top-up later in the month
      * confirms nothing and is counted beside the tick, not instead of it.
      */
-    if (
-      transfer.matchedAmountMinor != null &&
-      confirmedInto.has(`${transfer.cardId}|${transfer.period}|${transfer.matchedAmountMinor}`)
-    ) {
-      continue;
-    }
+    if (confirmedTicks.has(transfer)) continue;
     const arrived =
       transfer.amountMinor ??
       transfer.matchedAmountMinor ??

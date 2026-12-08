@@ -52,7 +52,7 @@ const GENERAL =
 
 /** Asks for reasoning, not a lookup. */
 const DEEP =
-  /\b(why|explain|compare|comparison|difference|plan|should i|risk|dangerous|serious|worried|worry|improve|reduce|lower|increase|raise|over time|trend|better|worse|all my|overall|summary|summari[sz]e|what does it mean)\b/i;
+  /\b(why|explain|compare|comparison|difference|plan|should i|risk|dangerous|serious|worried|worry|improve|reduce|lower|increase|raise|over time|trend|better|worse|all my|overall|summary|summari[sz]e|what does it mean|afford|enough|budget|save|saving|cut|spend(ing)? (more|most|less)|where did|biggest|average|usual|forecast|predict|next month|until|cover|how long|run out)\b/i;
 
 export function routeQuestion(question: string): QuestionRoute {
   const q = question.trim();

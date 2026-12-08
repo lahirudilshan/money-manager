@@ -73,9 +73,10 @@ const EDGE_INSET = 16;
 
 const ICONS: Record<string, { active: string; inactive: string; label: string }> = {
   index: { active: 'grid', inactive: 'grid-outline', label: 'Home' },
-  list: { active: 'list', inactive: 'list-outline', label: 'List' },
+  transactions: { active: 'swap-vertical', inactive: 'swap-vertical-outline', label: 'Activity' },
+  list: { active: 'pie-chart', inactive: 'pie-chart-outline', label: 'Budget' },
   cards: { active: 'wallet', inactive: 'wallet-outline', label: 'Accounts' },
-  loans: { active: 'pie-chart', inactive: 'pie-chart-outline', label: 'Loans' },
+  loans: { active: 'cash', inactive: 'cash-outline', label: 'Loans' },
   settings: {
     active: 'settings',
     inactive: 'settings-outline',
@@ -403,7 +404,7 @@ function PlusMenu({
     onClose();
     router.push(href as never);
   };
-  const scope = tab === 'list' || tab === 'loans' ? 'money' : 'global';
+  const scope = tab === 'list' || tab === 'loans' || tab === 'transactions' ? 'money' : 'global';
   const items: {
     key: string;
     icon: keyof typeof Ionicons.glyphMap;
@@ -416,7 +417,7 @@ function PlusMenu({
       key: 'add',
       icon: 'add',
       title: 'Add transaction',
-      body: 'Log a payment or spending',
+      body: 'An expense or income',
       href: '/transaction/new',
       gradient: false,
     },

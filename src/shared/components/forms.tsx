@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -483,6 +483,8 @@ export function AmountField({
   allowExpression?: boolean;
 }) {
   const { colors, radius, space } = useTheme();
+  const inputRef = useRef<TextInput>(null);
+  const [focused, setFocused] = useState(false);
 
   /*
    * Every keystroke is reshaped before it reaches the caller, so thousands
@@ -518,6 +520,29 @@ export function AmountField({
    * keystroke: the size holds until the number genuinely needs more room.
    */
   const heroFontSize = value.length > 12 ? 28 : value.length > 9 ? 34 : 42;
+  const currencyChip = (ghost: boolean) => (
+    <View
+      // The ghost copy only reserves width; hidden from screen readers.
+      accessibilityElementsHidden={ghost}
+      importantForAccessibility={ghost ? 'no-hide-descendants' : 'auto'}
+      pointerEvents="none"
+      style={{
+        opacity: ghost ? 0 : 1,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: radius.pill,
+        backgroundColor: focused ? colors.accentSoft : colors.surfaceRaised,
+      }}
+    >
+      <Text
+        variant="caption"
+        style={{ fontWeight: '700', letterSpacing: 0.6, color: focused ? colors.accentInk : colors.inkSecondary }}
+      >
+        {currency}
+      </Text>
+    </View>
+  );
+  const showHint = !focused && value.length === 0;
 
   if (!hero) {
     return (
@@ -588,72 +613,97 @@ export function AmountField({
   }
 
   return (
-    <View style={{ alignItems: 'center', gap: 4 }}>
+    <View style={{ gap: space.sm }}>
       {label ? <Label>{label}</Label> : null}
-      {/* `sm` rather than `xs`: the gap sits against 42px digits here, and the
-          4px that reads as a space beside body text reads as the code touching
-          the number at this size. */}
       {/*
-        Padded and width-bounded, so a big figure cannot reach the edges.
-        
-        `LKR 7,500,000` ran flush into both sides of the sheet: the row had no
-        horizontal padding, and a fixed 42px font has no way to give ground. The
-        padding buys the margin; `maxWidth` plus `flexShrink` stop the input
-        claiming more room than the row has.
+        The figure sits in a sunken "well" so it reads as a field, not a label.
+
+        A bare centred "LKR 0" looked like a read-only total: nothing said it
+        could be typed into. The well keeps the big centred figure but gives it
+        an edge, the whole well focuses the input on tap (the digits alone were
+        a small target), and the border turns accent while editing so the user
+        sees where the keyboard is writing.
+
+        Padded and width-bounded so a big figure cannot reach the edges;
+        symmetric horizontal padding leaves room for the ✕ at the right without
+        pulling the figure off centre.
       */}
-      <View
+      <Pressable
+        onPress={() => inputRef.current?.focus()}
+        accessible={false}
         style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: space.sm,
-          // Wide enough on both sides for the ✕ (32px) to sit at the right
-          // edge without ever touching the digits; symmetric so the figure
-          // stays centred whether or not the ✕ is showing.
-          paddingHorizontal: 40,
           alignSelf: 'stretch',
+          // Left-aligned like every other field: the figure starts where the
+          // label does, and grows rightward toward the ✕.
+          alignItems: 'flex-start',
+          gap: 6,
+          paddingLeft: space.lg,
+          paddingRight: 48,
+          paddingTop: space.md,
+          paddingBottom: showHint ? space.sm + 2 : space.md,
+          minHeight: 84,
+          justifyContent: 'center',
+          borderRadius: radius.xl,
+          // A faint accent wash while typing — the field visibly "lights up"
+          // without a loud fill (soft tiles, never solid brand colour).
+          backgroundColor: focused && !error ? `${colors.accent}12` : colors.surfaceSunken,
+          borderWidth: 1.5,
+          borderColor: error ? colors.danger : focused ? colors.accent : colors.hairline,
         }}
       >
-        <Text variant="title" tone="muted">
-          {currency}
-        </Text>
-        <TextInput
-          value={value}
-          onChangeText={handleChange}
-          // `decimal-pad` rather than `numeric`: the numeric pad on iOS offers
-          // punctuation this field would only strip again, and no minus sign is
-          // wanted on an amount.
-          keyboardType="decimal-pad"
-          autoFocus={autoFocus}
-          placeholder={placeholder}
-          placeholderTextColor={colors.inkMuted}
-          accessibilityLabel={label ?? 'Amount'}
-          style={{
-            fontSize: heroFontSize,
-            fontWeight: '800',
-            letterSpacing: -1.2,
-            color: error ? colors.danger : colors.ink,
-            /*
-             * Sized to its CONTENT, not to a fixed floor.
-             *
-             * `minWidth: 110` held the input wider than a short amount needed,
-             * and since the row centres `LKR` and the input as a pair, that
-             * empty slack sat to the right of the digits — pushing the visible
-             * number off centre and parking the cursor near the edge. The
-             * placeholder keeps an empty field from collapsing, so nothing is
-             * gained by reserving width up front.
-             */
-            flexShrink: 1,
-            textAlign: 'left',
-            padding: 0,
-          }}
-        />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+          {/* Currency as a soft chip: it reads as the unit of the field rather
+              than a second, competing number beside the digits. */}
+          {currencyChip(false)}
+          <TextInput
+            ref={inputRef}
+            value={value}
+            onChangeText={handleChange}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            // `decimal-pad` rather than `numeric`: the numeric pad on iOS offers
+            // punctuation this field would only strip again, and no minus sign is
+            // wanted on an amount.
+            keyboardType="decimal-pad"
+            autoFocus={autoFocus}
+            placeholder={placeholder}
+            placeholderTextColor={colors.inkFaint}
+            selectionColor={colors.accent}
+            cursorColor={colors.accent}
+            accessibilityLabel={label ?? 'Amount'}
+            style={{
+              fontSize: heroFontSize,
+              fontWeight: '800',
+              letterSpacing: -1.2,
+              color: error ? colors.danger : colors.ink,
+              // Sized to its CONTENT, not a fixed floor: a min width left slack
+              // right of the digits and pushed the figure off centre.
+              flexShrink: 1,
+              textAlign: 'left',
+              padding: 0,
+            }}
+          />
+          {/* An invisible twin of the chip balances the row, so the DIGITS sit
+              on the well's centre line (over the hint) instead of the
+              chip+digits group — which pushed the figure right of centre. */}
+          {currencyChip(true)}
+        </View>
+        {/* Says outright that this is where the amount goes — only while it is
+            empty and idle, so it never sits under a real figure. */}
+        {showHint ? (
+          <Row align="center" gap={5}>
+            <Ionicons name="keypad-outline" size={12} color={colors.inkMuted} />
+            <Text variant="caption" tone="muted">
+              Tap to enter amount
+            </Text>
+          </Row>
+        ) : null}
         {value.length > 0 ? (
-          <View style={{ position: 'absolute', right: 4, top: 0, bottom: 0, justifyContent: 'center' }}>
+          <View style={{ position: 'absolute', right: 10, top: 0, bottom: 0, justifyContent: 'center' }}>
             <ClearTextButton onPress={() => onChangeText('')} label={label ?? 'Amount'} size={20} />
           </View>
         ) : null}
-      </View>
+      </Pressable>
       {error ? (
         <Text variant="caption" color={colors.danger}>
           {error}

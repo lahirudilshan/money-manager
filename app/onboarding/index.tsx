@@ -114,7 +114,7 @@ export default function OnboardingBanksScreen() {
       showsVerticalScrollIndicator={false}
     >
       <Section title="BANKS" tiles={banks} selected={selected} onToggle={toggle} />
-      <Section title="WALLETS & CASH" tiles={wallets} selected={selected} onToggle={toggle} />
+      <Section title="WALLETS" tiles={wallets} selected={selected} onToggle={toggle} />
 
     </ScrollView>
 

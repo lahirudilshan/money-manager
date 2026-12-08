@@ -101,6 +101,21 @@ describe('summariseCategory', () => {
     expect(summary.counts).toEqual({ pending: 3, paid: 1 });
   });
 
+  it('keeps linked credit-card payments out of category spending', () => {
+    const payment = {
+      ...cat(25_000, 'paid', 25_000),
+      type: 'expense' as const,
+      paysCardId: 'visa',
+    };
+    const summary = summariseCategory([payment], 0);
+
+    expect(summary.totalMinor).toBe(0);
+    expect(summary.plannedTotalMinor).toBe(0);
+    expect(summary.actualTotalMinor).toBe(0);
+    expect(summary.subcategoryCount).toBe(0);
+    expect(summary.income.lineCount).toBe(0);
+  });
+
   it('reports a shortfall when underfunded', () => {
     const summary = summariseCategory(homeExpenses, toMinor(20_000));
     expect(summary.shortfallMinor).toBe(toMinor(48_000));

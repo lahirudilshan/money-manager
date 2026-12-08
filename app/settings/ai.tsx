@@ -255,7 +255,7 @@ export default function AiSettingsSheet() {
             <Point
               tile={<Glyph icon="wallet-outline" color={colors.completed} />}
               title="Money works without AI"
-              body="Bills, SMS and balances are worked out on your phone. Money is only sent to AI if you allow it below — and then only totals."
+              body="Bills, SMS and balances are worked out on your phone. Money is only sent to AI if you allow it below — and then never account numbers, SMS text or notes."
             />
           </Surface>
         </View>

@@ -9,6 +9,9 @@ import { useModalClose } from '~/shared/hooks/useModalClose';
 import { formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
 import { describeDays, TRACKER_COLOR } from '~/features/refills/logic/refills';
 import { refillRepo } from '~/db/repositories/trackers';
+import { AccountField } from '~/features/accounts/components/AccountPicker';
+import { defaultWallet, isWallet } from '~/features/accounts/logic/wallets';
+import { rankLinesFor } from '~/features/refills/logic/refillLine';
 import { useAppStore } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
@@ -57,10 +60,36 @@ export default function RefillForm() {
    * should not gain one on an unrelated edit — either would change the budget
    * from a screen the user opened to fix a date.
    */
-  const [alsoLog, setAlsoLog] = useState(false);
-  const [subcategoryId, setSubcategoryId] = useState<string | null>(null);
+  const cards = useAppStore((s) => s.cards);
+  const categories = useAppStore((s) => s.categories);
+  const addSubcategory = useAppStore((s) => s.addSubcategory);
+  const wallet = defaultWallet(cards);
 
-  const expenseLines = subcategories.filter((sub) => sub.type === 'expense');
+  const expenseLines = subcategories.filter((sub) => sub.type === 'expense' && !sub.archivedAt);
+  const ranked = rankLinesFor(item?.name ?? '', expenseLines, categories);
+
+  /*
+   * Bought with cash (the usual way for a gas cylinder), there is no bank SMS
+   * to catch it — so with a cash wallet set up, logging the expense is the
+   * default and the wallet is where it is paid from. Without one it stays
+   * opt-in, because a card purchase is already caught by Smart Detect.
+   */
+  const [alsoLog, setAlsoLog] = useState(Boolean(wallet));
+  const [subcategoryId, setSubcategoryId] = useState<string | null>(ranked.best?.id ?? null);
+  const [paidFromId, setPaidFromId] = useState<string | null>(wallet?.id ?? null);
+  const [showAllLines, setShowAllLines] = useState(false);
+  const NEW_LINE = '__new_line__';
+  const newLineName = item?.name?.trim() || 'Other';
+  const newLineCategory = ranked.homeCategory;
+  const lineOptions = [
+    ...(ranked.exact || !newLineCategory
+      ? []
+      : [{ key: NEW_LINE, label: `+ New line "${newLineName}" in ${newLineCategory.name}` }]),
+    ...(showAllLines ? ranked.all : ranked.all.slice(0, 5)).map((sub) => ({
+      key: sub.id,
+      label: `${sub.name} · ${categories.find((c) => c.id === sub.categoryId)?.name ?? ''}`,
+    })),
+  ];
   const priceMinor = price.trim() ? parseAmount(price) : null;
   const priceError = price.trim() && priceMinor === null ? 'Enter a valid amount' : undefined;
 
@@ -76,7 +105,7 @@ export default function RefillForm() {
     ? Math.round((filledOn.getTime() - previous.filledOn.getTime()) / 86_400_000)
     : null;
 
-  const canSave = Boolean(item) && !priceError && (!alsoLog || Boolean(subcategoryId));
+  const canSave = Boolean(item) && !priceError && (!alsoLog || priceMinor === null || Boolean(subcategoryId));
 
   function save() {
     if (!item || !canSave) return;
@@ -88,10 +117,20 @@ export default function RefillForm() {
         note: note.trim() || null,
       });
     } else {
+      let lineId = subcategoryId;
+      if (alsoLog && lineId === NEW_LINE && newLineCategory) {
+        lineId = addSubcategory({
+          name: newLineName,
+          categoryId: newLineCategory.id,
+          plannedMinor: 0,
+          frequency: 'ongoing',
+          icon: item.icon ?? undefined,
+        }).id;
+      }
       addRefill(
         { itemId: item.id, filledOn, priceMinor, note: note.trim() || null },
-        alsoLog && subcategoryId
-          ? { subcategoryId, name: item.name }
+        alsoLog && lineId && lineId !== NEW_LINE
+          ? { subcategoryId: lineId, name: item.name, cardId: paidFromId }
           : null,
       );
     }
@@ -196,18 +235,43 @@ export default function RefillForm() {
             <View style={{ flex: 1 }}>
               <Text variant="body">Also log as an expense</Text>
               <Text variant="small" tone="muted">
-                Leave off if your bank SMS already covers it
+                {wallet ? 'Paid in cash? This takes it out of your wallet' : 'Leave off if your bank SMS already covers it'}
               </Text>
             </View>
           </Pressable>
 
           {alsoLog ? (
-            <PillSelect
-              label="WHICH LINE"
-              options={expenseLines.map((sub) => ({ key: sub.id, label: sub.name }))}
-              selectedKey={subcategoryId}
-              onSelect={setSubcategoryId}
-            />
+            <>
+              <PillSelect
+                label="WHICH LINE"
+                options={lineOptions}
+                selectedKey={subcategoryId}
+                onSelect={setSubcategoryId}
+              />
+              {ranked.all.length > 5 ? (
+                <Pressable onPress={() => setShowAllLines((v) => !v)} hitSlop={8}>
+                  <Text variant="caption" color={TRACKER_COLOR} style={{ fontWeight: '700' }}>
+                    {showAllLines ? 'Show fewer lines' : `Show all ${ranked.all.length} lines`}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {/* Paid from: the wallet for cash, an account or card otherwise.
+                  "The line's usual account" leaves it on the line's own. */}
+              <AccountField
+                label="Paid from"
+                cards={cards.filter((c) => !c.archivedAt)}
+                selectedId={paidFromId}
+                onSelect={setPaidFromId}
+                allowNone
+                noneLabel="The line's usual account"
+                noneDetail="Whatever account the line pays from"
+              />
+              {paidFromId && !isWallet(cards.find((c) => c.id === paidFromId) ?? { kind: 'bank', bankId: null, isCard: false }) ? (
+                <Text variant="caption" tone="muted">
+                  Paid by card or bank? If your bank texts you about it, confirm that message in Smart Detect instead — logging both counts it twice.
+                </Text>
+              ) : null}
+            </>
           ) : null}
         </View>
       ) : null}

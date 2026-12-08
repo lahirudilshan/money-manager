@@ -241,7 +241,40 @@ export function resolveUsdRate(options: {
  * digits are below the granularity of the thing being measured.
  */
 export function roundRate(rate: number): number {
+  // Small-unit currencies (JPY ≈ 2.04, INR ≈ 3.6) lose a real share of their
+  // value at two decimals — 2.0357 → 2.04 is 0.2% on every yen — so below 10
+  // the rate keeps four, which is what banks publish those at.
+  if (Math.abs(rate) < 10) return Math.round(rate * 10_000) / 10_000;
   return Math.round(rate * 100) / 100;
+}
+
+/**
+ * Currencies the per-bank source publishes TT rates for (checked 2026-12-09).
+ *
+ * Every currency someone in Sri Lanka is commonly paid in — a Gulf salary in
+ * AED/SAR/QAR/KWD/OMR/BHD, a European one in EUR/GBP/CHF/SEK/NOK/DKK, and the
+ * rest — so a line, an income or an account in any of them is converted at
+ * what the bank really pays, not at mid-market.
+ */
+export const BANK_RATE_CURRENCIES = [
+  'USD', 'EUR', 'GBP', 'AUD', 'AED', 'SAR', 'QAR', 'KWD', 'OMR', 'BHD', 'JPY', 'SGD',
+  'CAD', 'CHF', 'NZD', 'INR', 'MYR', 'CNY', 'HKD', 'SEK', 'NOK', 'DKK',
+] as const;
+
+/** Whether the per-bank source carries this currency (into LKR only). */
+export function hasBankRates(currency: string, homeCurrency: string): boolean {
+  return (
+    homeCurrency.toUpperCase() === 'LKR' &&
+    (BANK_RATE_CURRENCIES as readonly string[]).includes(currency.toUpperCase())
+  );
+}
+
+/** Per-currency cached bank rows: "USD" → rows, "AED" → rows. */
+export type BankRatesByCurrency = Readonly<Record<string, readonly BankRate[]>>;
+
+/** A rate formatted at the precision it is kept at — 328.25, 2.0357. */
+export function formatRate(rate: number): string {
+  return Math.abs(rate) < 10 ? String(roundRate(rate)) : roundRate(rate).toFixed(2);
 }
 
 /**

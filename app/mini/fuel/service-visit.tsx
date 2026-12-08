@@ -66,6 +66,9 @@ const KIND_OPTIONS: { key: LineKind; label: string }[] = [
   { key: 'other', label: 'Other' },
 ];
 
+/** The "Counts as" choice that turns a bill line into a new schedule item. */
+const NEW_SERVICE_KEY = '__new_service__';
+
 let lineSeq = 0;
 const toEdit = (line: DraftLine, fromAi = false): EditLine => ({
   ...line,
@@ -146,6 +149,14 @@ export default function ServiceVisitSheet() {
   const [lines, setLines] = useState<EditLine[]>(() => (initial?.lines ?? []).map((l) => toEdit(l)));
   const [extraKeys, setExtraKeys] = useState<string[]>(initial?.extraKeys ?? []);
   const [openLine, setOpenLine] = useState<string | null>(null);
+  /*
+   * What is folded away to keep the form short. Only the date, odometer, the
+   * bill lines and the total are asked up front; the title writes itself, and
+   * a line's type / brand / grade and the "also done" list open on demand.
+   */
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [lineMore, setLineMore] = useState<string | null>(null);
+  const [alsoOpen, setAlsoOpen] = useState(false);
 
 
   if (!vehicle) {
@@ -160,6 +171,9 @@ export default function ServiceVisitSheet() {
   const lineKeys = new Set(lines.map((l) => l.itemKey).filter(Boolean));
   const otherLines = lines.filter((l) => l.name.trim() && !l.itemKey);
   const covered = coveredKeys(lines, extraKeys);
+  // Ticked by hand (not already covered by a bill line), plus "Other" jobs.
+  const alsoCount = extraKeys.filter((k) => !lineKeys.has(k)).length + otherLines.length;
+  const alsoShown = alsoOpen || alsoCount > 0;
   const linesTotal = lines.reduce(
     (sum, l) => sum + (Number.parseFloat(l.qtyText) || 1) * (parseAmount(l.priceText) ?? 0),
     0,
@@ -435,31 +449,44 @@ export default function ServiceVisitSheet() {
           selectedKey={kind}
           onSelect={(key) => setKind(key as ServiceKind)}
         />
-        <Field
-          label="Title"
-          value={titleTyped ? title : suggestedTitle}
-          onChangeText={(text) => {
-            setTitle(text);
-            setTitleTyped(text.trim().length > 0);
-          }}
-          placeholder={suggestedTitle}
-        />
-        {titleTyped ? (
-          <Pressable
-            onPress={() => {
-              setTitle('');
-              setTitleTyped(false);
-            }}
-            hitSlop={8}
-          >
-            <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
-              Use the automatic title: {suggestedTitle}
-            </Text>
-          </Pressable>
+        {editingTitle || titleTyped ? (
+          <>
+            <Field
+              label="Title"
+              value={titleTyped ? title : suggestedTitle}
+              onChangeText={(text) => {
+                setTitle(text);
+                setTitleTyped(text.trim().length > 0);
+              }}
+              placeholder={suggestedTitle}
+              autoFocus={editingTitle && !titleTyped}
+            />
+            <Pressable
+              onPress={() => {
+                setTitle('');
+                setTitleTyped(false);
+                setEditingTitle(false);
+              }}
+              hitSlop={8}
+            >
+              <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
+                Use the automatic title: {suggestedTitle}
+              </Text>
+            </Pressable>
+          </>
         ) : (
-          <Text variant="caption" tone="muted">
-            Filled in from the visit — type to change it.
-          </Text>
+          <Pressable
+            onPress={() => setEditingTitle(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`Title: ${suggestedTitle}. Edit`}
+            hitSlop={6}
+          >
+            <Row align="center" style={{ gap: space.sm }}>
+              <Text variant="caption" tone="muted">Title</Text>
+              <Text variant="small" numberOfLines={1} style={{ flex: 1 }}>{suggestedTitle}</Text>
+              <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>Edit</Text>
+            </Row>
+          </Pressable>
         )}
       </View>
 
@@ -610,21 +637,19 @@ export default function ServiceVisitSheet() {
                         />
                       </Row>
                       <PillSelect
-                        label="Type"
-                        options={KIND_OPTIONS}
-                        selectedKey={line.kind}
-                        onSelect={(key) => patchLine(line.id, { kind: key as LineKind })}
-                        singleRow
-                      />
-                      <PillSelect
                         label="Counts as"
                         options={[
                           { key: '', label: 'Not on the schedule' },
                           ...schedule.map((i) => ({ key: i.key, label: i.title })),
+                          // A job the schedule does not know yet — a full
+                          // service, a tune-up — becomes one, with its interval.
+                          { key: NEW_SERVICE_KEY, label: '+ New service' },
                         ]}
                         selectedKey={line.itemKey}
                         onSelect={(key) =>
-                          (() => {
+                          key === NEW_SERVICE_KEY
+                            ? startAdding(line)
+                            : (() => {
                             // Fill brand / grade from the line's name, but never over what was typed.
                             const found = key ? detectPart(key, vehicle.kind, vehicle.fuelType, line.name) : null;
                             patchLine(line.id, {
@@ -636,7 +661,33 @@ export default function ServiceVisitSheet() {
                           })()
                         }
                       />
-                      {parts ? (
+                      <Pressable
+                        onPress={() => setLineMore(lineMore === line.id ? null : line.id)}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: lineMore === line.id }}
+                        hitSlop={6}
+                      >
+                        <Row align="center" style={{ gap: 4 }}>
+                          <Text variant="caption" tone="accent" style={{ fontWeight: '700' }}>
+                            {lineMore === line.id ? 'Fewer details' : 'More details'}
+                          </Text>
+                          <Text variant="caption" tone="muted" numberOfLines={1} style={{ flex: 1 }}>
+                            {lineMore === line.id
+                              ? ''
+                              : ` · ${[KIND_OPTIONS.find((k) => k.key === line.kind)?.label, line.brand, line.spec].filter(Boolean).join(' · ')}`}
+                          </Text>
+                        </Row>
+                      </Pressable>
+                      {lineMore === line.id ? (
+                        <PillSelect
+                          label="Type"
+                          options={KIND_OPTIONS}
+                          selectedKey={line.kind}
+                          onSelect={(key) => patchLine(line.id, { kind: key as LineKind })}
+                          singleRow
+                        />
+                      ) : null}
+                      {parts && lineMore === line.id ? (
                         <>
                           {parts.brands.length > 0 ? (
                             <View style={{ gap: space.sm }}>
@@ -692,7 +743,19 @@ export default function ServiceVisitSheet() {
 
       {/* Work with no line of its own — a free tyre rotation, a checked brake. */}
       <View style={{ gap: space.sm }}>
-        <Label>ALSO DONE ON THIS VISIT</Label>
+        <Pressable
+          onPress={() => setAlsoOpen((v) => !v)}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: alsoShown }}
+          hitSlop={6}
+        >
+          <Row justify="space-between" align="center">
+            <Label>{`ALSO DONE OR CHECKED${alsoCount > 0 ? ` · ${alsoCount}` : ''}`}</Label>
+            <Ionicons name={alsoShown ? 'chevron-up' : 'chevron-down'} size={16} color={colors.inkMuted} />
+          </Row>
+        </Pressable>
+        {alsoShown ? (
+        <>
         <Text variant="caption" tone="secondary">
           Tick anything that was done or checked without its own line on the bill. Green ones come
           from the lines above.
@@ -836,6 +899,8 @@ export default function ServiceVisitSheet() {
               <Button label="Add" icon="add" variant="secondary" onPress={addOther} disabled={!otherName.trim()} />
             </Row>
           </Surface>
+        ) : null}
+        </>
         ) : null}
       </View>
 

@@ -195,6 +195,26 @@ function trimZeros(value: string): string {
   return value.replace(/\.0$/, '');
 }
 
+/**
+ * An amount as `formatMoney` SHOWS it by default: whole major units.
+ *
+ * Plans carry cents (a loan instalment of 158,346.77) but the app prints
+ * whole rupees, so a total of exact amounts can disagree with the figures
+ * printed above it — 294,533.59 + 158,346.77 is 452,880.36, shown as 452,880,
+ * while the two rows read 294,534 and 158,347. Any total printed beside its
+ * parts sums them through this.
+ */
+export function asShown(minor: Minor): Minor {
+  return Math.round(minor / 100) * 100;
+}
+
+/** Sum amounts the way they are displayed — see `asShown`. */
+export function sumAsShown(values: readonly Minor[]): Minor {
+  let total = 0;
+  for (const value of values) total += asShown(value);
+  return total;
+}
+
 /** Sum minor amounts. Integer-safe by construction. */
 export function sumMinor(values: readonly Minor[]): Minor {
   let total = 0;

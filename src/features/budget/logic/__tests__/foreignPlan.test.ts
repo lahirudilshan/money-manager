@@ -9,10 +9,14 @@ import {
 
 const context = {
   homeCurrency: 'LKR',
-  bankRates: [
-    { bankName: 'DFCC Bank', ttBuying: 328.35, ttSelling: 337.85, at: '2026-11-30T00:00:00Z' },
-    { bankName: 'Hatton National Bank', ttBuying: 329.15, ttSelling: 336.4, at: '2026-11-30T00:00:00Z' },
-  ],
+  bankRatesByCurrency: {
+    USD: [
+      { bankName: 'DFCC Bank', ttBuying: 328.35, ttSelling: 337.85, at: '2026-11-30T00:00:00Z' },
+      { bankName: 'Hatton National Bank', ttBuying: 329.15, ttSelling: 336.4, at: '2026-11-30T00:00:00Z' },
+    ],
+    AED: [{ bankName: 'Hatton National Bank', ttBuying: 88.96, ttSelling: 92.29, at: '2026-11-30T00:00:00Z' }],
+    JPY: [{ bankName: 'DFCC Bank', ttBuying: 2.0357, ttSelling: 2.1157, at: '2026-11-30T00:00:00Z' }],
+  },
   rates: { USD: 1, LKR: 1 / 328, GBP: 1.31 },
   savedUsdRate: 300,
 };
@@ -24,7 +28,12 @@ describe('a line set in another currency', () => {
     expect(estimateHomeMinor(250000, rate)).toBe(82087500);
   });
 
-  it('converts other currencies at the market rate', () => {
+  it('converts any currency at its own bank rate — AED averages the banks, JPY keeps 4 decimals', () => {
+    expect(foreignLineRate('AED', 'dfcc', context)).toEqual({ rate: 88.96, source: 'average', banks: 1 });
+    expect(foreignLineRate('JPY', 'dfcc', context)).toEqual({ rate: 2.0357, source: 'bank' });
+  });
+
+  it('a currency with no bank rows falls back to the market rate', () => {
     const rate = foreignLineRate('GBP', null, context);
     expect(rate?.source).toBe('market');
     expect(rate!.rate).toBeCloseTo(429.68, 1);

@@ -1,13 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React from 'react';
-import { Alert, Image, Linking, Pressable, Switch, View } from 'react-native';
+import { Alert, AppState, Image, Linking, Platform, Pressable, Switch, View } from 'react-native';
 import { SMART_DETECT_NAME, SmartDetectBadge } from '~/features/sms/components/SmartDetectBadge';
 import { BottomSheet, Button, GradientButton, Label, Row, Surface, Text } from '~/shared/components/ui';
 import { describeDrain } from '~/features/sms/logic/smsInbox';
 import { cleanPhoneNumber, openTestAlertComposer } from '~/shared/lib/testAlert';
 import { fetchAppConfig } from '~/shared/lib/catalogApi';
 import { isShortcutLink, resolveShortcutUrl } from '~/features/sms/logic/shortcutLink';
+import { intakeStatus, iosMajor, setupPathFor } from '~/features/sms/logic/smsIntakeHealth';
+import { readIntakeHeartbeat } from '~/features/sms/services/intakeHeartbeat';
 import { settingsRepo, SETTINGS_KEYS } from '../../src/db/repositories';
 import { lastDrainReport, useAppStore } from '../../src/store/useAppStore';
 import { useModalClose } from '~/shared/hooks/useModalClose';
@@ -49,6 +51,27 @@ export default function SmsAutomationGuide() {
   React.useEffect(() => {
     refreshInboxCount();
   }, [refreshInboxCount]);
+
+  // See smsIntakeHealth.ts: the link only carries the trigger from iOS 27, the
+  // trigger itself only exists from iOS 17.
+  const setupPath = setupPathFor(iosMajor(Platform.Version));
+
+  // Re-read the heartbeat on return from Shortcuts, where the user just ran it.
+  const [beat, setBeat] = React.useState(readIntakeHeartbeat);
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setBeat(readIntakeHeartbeat());
+    });
+    return () => sub.remove();
+  }, []);
+  const status = intakeStatus(beat, Date.now());
+
+  function openShortcuts() {
+    settingsRepo.set(SETTINGS_KEYS.smsInboxEnabled, 'true');
+    void Linking.openURL('shortcuts://').catch(() =>
+      Alert.alert('Could not open Shortcuts', 'Open the Shortcuts app from your Home Screen.'),
+    );
+  }
 
   // The link lives on the server so a new shortcut needs no app release. Start
   // from the cached one, then take the server's if it answers with a valid link.
@@ -199,9 +222,16 @@ export default function SmsAutomationGuide() {
      * settings that account for nearly every silent setup, in the order the
      * steps below set them.
      */
+    // The heartbeat separates "the automation never ran" from "it ran, but
+    // that text was not a bank alert" — opposite fixes.
+    const latest = readIntakeHeartbeat();
+    setBeat(latest);
+    const ran = intakeStatus(latest, Date.now());
     Alert.alert(
       'Nothing has arrived yet',
-      `${describeDrain(summary)}\n\nIf you sent a test alert, open the Shortcuts app and check that the Dayly App Automation is added, and that you ran it once with the play button and chose Allow.`,
+      latest
+        ? `${describeDrain(summary)}\n\nThe automation is running (${ran.title.toLowerCase()}), so the message reached Dayly but was not a bank alert, or it has not arrived yet. Try again in a few seconds.`
+        : `${describeDrain(summary)}\n\nThe automation has not run yet. Open the Shortcuts app and check that the Dayly automation is added and set to Run Immediately${setupPath === 'link' ? ', and that you ran it once with the play button and chose Allow' : ''}.`,
     );
   }
 
@@ -230,48 +260,94 @@ export default function SmsAutomationGuide() {
       */}
       <View style={{ gap: space.sm }}>
         <Label>Set up</Label>
-        <Surface style={{ gap: space.lg }}>
-          <View style={{ gap: 3 }}>
-            <Text variant="heading">Add the Dayly automation</Text>
-            <Text variant="small" tone="secondary">
-              An automation in Apple&apos;s Shortcuts app passes each new message to Dayly, so your
-              bank alerts arrive here on their own. Tap below — the Shortcuts app opens; follow its
-              steps to add it.
-            </Text>
-            <Text variant="small" tone="secondary">
-              Works with every bank. Dayly keeps only the bank alerts and ignores your other
-              messages.
-            </Text>
-          </View>
-
-          <GradientButton label="Add automation" icon="add-circle-outline" onPress={handleInstall} />
-
-          {/*
-            The one step the Shortcuts app does not prompt for: an added
-            automation asks permission the first time it runs, and an
-            automation that fires on its own cannot ask. Running it once by
-            hand from its tile is where that Allow appears — skip it and the
-            automation never runs.
-          */}
-          <Row
-            gap={space.md}
-            align="center"
-            style={{ padding: space.md, borderRadius: radius.md, backgroundColor: colors.surfaceSunken }}
-          >
-            <Image
-              source={require('../../assets/images/shortcut-run-once.png')}
-              style={{ width: 108, height: 70, borderRadius: radius.sm }}
-              accessibilityLabel="The Dayly App Automation tile in Shortcuts, with its play button highlighted"
-            />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text variant="bodyStrong">Then run it once</Text>
+        <IntakeStatusRow status={status} />
+        {setupPath === 'link' ? (
+          <Surface style={{ gap: space.lg }}>
+            <View style={{ gap: 3 }}>
+              <Text variant="heading">Add the Dayly automation</Text>
               <Text variant="small" tone="secondary">
-                In the Shortcuts app, tap the play button on Dayly App Automation and choose Allow.
-                After that the automation runs by itself whenever a message arrives.
+                An automation in Apple&apos;s Shortcuts app passes each new message to Dayly, so
+                your bank alerts arrive here on their own. Tap below — the Shortcuts app opens;
+                follow its steps to add it.
+              </Text>
+              <Text variant="small" tone="secondary">
+                Works with every bank. Dayly keeps only the bank alerts and ignores your other
+                messages.
               </Text>
             </View>
-          </Row>
-        </Surface>
+
+            <GradientButton label="Add automation" icon="add-circle-outline" onPress={handleInstall} />
+
+            {/*
+              The one step the Shortcuts app does not prompt for: an added
+              automation asks permission the first time it runs, and an
+              automation that fires on its own cannot ask. Running it once by
+              hand from its tile is where that Allow appears — skip it and the
+              automation never runs.
+            */}
+            <Row
+              gap={space.md}
+              align="center"
+              style={{ padding: space.md, borderRadius: radius.md, backgroundColor: colors.surfaceSunken }}
+            >
+              <Image
+                source={require('../../assets/images/shortcut-run-once.png')}
+                style={{ width: 108, height: 70, borderRadius: radius.sm }}
+                accessibilityLabel="The Dayly App Automation tile in Shortcuts, with its play button highlighted"
+              />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="bodyStrong">Then run it once</Text>
+                <Text variant="small" tone="secondary">
+                  In the Shortcuts app, tap the play button on Dayly App Automation and choose
+                  Allow. After that the automation runs by itself whenever a message arrives.
+                </Text>
+              </View>
+            </Row>
+          </Surface>
+        ) : setupPath === 'manual' ? (
+          /*
+           * iOS 17–26: a shared shortcut cannot carry its trigger, so the link
+           * would add a shortcut that never runs. The automation is built here
+           * by hand and runs Dayly's action directly — no shortcut in between.
+           */
+          <Surface style={{ gap: space.lg }}>
+            <View style={{ gap: 3 }}>
+              <Text variant="heading">Add the Dayly automation</Text>
+              <Text variant="small" tone="secondary">
+                An automation in Apple&apos;s Shortcuts app passes each new message to Dayly. On
+                this iOS version it takes five steps, once. Dayly keeps only bank alerts and
+                ignores your other messages.
+              </Text>
+            </View>
+            <View style={{ gap: space.md }}>
+              <SetupStep n={1} text="In Shortcuts, open Automation and tap +. Choose Message." />
+              <SetupStep n={2} text="Tap Message Contains and type the letter a. Leave Sender empty — that catches every bank." />
+              <SetupStep n={3} text="Choose Run Immediately and turn off Notify When Run. Tap Next." />
+              <SetupStep n={4} text="Tap New Blank Automation, then Add Action. Search Dayly and pick Send Message to Dayly." />
+              <SetupStep n={5} text="Tap Message in that action and choose Shortcut Input. Tap Done." />
+            </View>
+            <GradientButton label="Open Shortcuts" icon="open-outline" onPress={openShortcuts} />
+          </Surface>
+        ) : (
+          /*
+           * iOS 16: Shortcuts has no Message trigger, so nothing can run when a
+           * text arrives. Paste SMS is the honest way in until the phone updates.
+           */
+          <Surface style={{ gap: space.md }}>
+            <Text variant="heading">Needs iOS 17 or later</Text>
+            <Text variant="small" tone="secondary">
+              Automatic detection uses the Message automation in Apple&apos;s Shortcuts app, which
+              arrived in iOS 17. Until you update, copy a bank alert in Messages and use Paste SMS
+              — Dayly reads it the same way.
+            </Text>
+            <Button
+              label="Paste SMS"
+              icon="clipboard-outline"
+              variant="secondary"
+              onPress={() => router.push('/settings/sms-history')}
+            />
+          </Surface>
+        )}
       </View>
 
       <View style={{ gap: space.sm }}>
@@ -387,6 +463,57 @@ export default function SmsAutomationGuide() {
         </Surface>
       </Pressable>
     </BottomSheet>
+  );
+}
+
+/** Whether the automation is actually running, from the native heartbeat. */
+function IntakeStatusRow({ status }: { status: ReturnType<typeof intakeStatus> }) {
+  const { colors, radius, space } = useTheme();
+  const tint =
+    status.tone === 'ok' ? colors.completed : status.tone === 'warn' ? colors.pending : colors.inkMuted;
+  const icon = status.tone === 'ok' ? 'checkmark-circle' : status.tone === 'warn' ? 'alert-circle' : 'time-outline';
+  return (
+    <Row
+      gap={space.sm}
+      align="flex-start"
+      style={{ padding: space.md, borderRadius: radius.md, backgroundColor: colors.surfaceSunken }}
+    >
+      <Ionicons name={icon} size={17} color={tint} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text variant="bodyStrong">{status.title}</Text>
+        {status.detail ? (
+          <Text variant="caption" tone="muted">
+            {status.detail}
+          </Text>
+        ) : null}
+      </View>
+    </Row>
+  );
+}
+
+/** A numbered step of the hand-built automation. */
+function SetupStep({ n, text }: { n: number; text: string }) {
+  const { colors, space } = useTheme();
+  return (
+    <Row gap={space.sm} align="flex-start">
+      <View
+        style={{
+          width: 22,
+          height: 22,
+          borderRadius: 11,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: colors.accentSoft,
+        }}
+      >
+        <Text variant="caption" style={{ color: colors.accent }}>
+          {n}
+        </Text>
+      </View>
+      <Text variant="small" tone="secondary" style={{ flex: 1 }}>
+        {text}
+      </Text>
+    </Row>
   );
 }
 

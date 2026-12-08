@@ -11,7 +11,8 @@ import type { AskArea } from '~/features/ask/logic/askScope';
  * balance.
  */
 const KEY: Record<Exclude<AskArea, 'health'>, string> = {
-  money: 'ai_consent_money',
+  // v2: money now also sends shop names and recent payments — asked again.
+  money: 'ai_consent_money_v2',
   life: 'ai_consent_life',
 };
 

@@ -303,10 +303,62 @@ export function MovementRow({
       { text: 'Delete', style: 'destructive', onPress: () => useAppStore.getState().removeMove(m.moveId!) },
     ]);
 
+  /*
+   * Hold a row to remove it. What "remove" means depends on what the row IS:
+   * a logged payment is deleted (with Undo), a hand move is undone, a buddy
+   * loan is managed in Buddy loans. Rows the app WORKS OUT — a planned bill,
+   * the salary, the bank-balance correction — have no record to delete, so
+   * the sheet says where to change them instead of offering a button that
+   * cannot work.
+   */
+  const removeRow = () => {
+    if (txn) {
+      Alert.alert('Remove this payment?', `${m.label} · ${amount}. It comes off its line and this account. You can undo right after.`, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Open it', onPress: () => router.push(`/transaction/view/${txn.id}`) },
+        { text: 'Remove', style: 'destructive', onPress: () => useAppStore.getState().deleteTransaction(txn.id) },
+      ]);
+    } else if (handMove) {
+      confirmRemoveMove();
+    } else if (m.buddyLoanId) {
+      Alert.alert('A buddy loan', 'This row comes from Buddy loans. Change or delete it there.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Open Buddy loans', onPress: () => router.push(`/mini/buddyloans/detail?id=${m.buddyLoanId}`) },
+      ]);
+    } else if (m.kind === 'adjustment') {
+      Alert.alert(
+        'Matched to the bank',
+        "This row is the difference between your records and the bank's balance. Record what it was (or confirm it in Smart Detect) and it goes away.",
+      );
+    } else {
+      Alert.alert(
+        'Worked out from your plan',
+        info?.name
+          ? `This comes from "${info.name}". Open the line to change or remove it.`
+          : 'This row is calculated, not recorded, so there is nothing to delete here.',
+        info && m.subcategoryId
+          ? [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Open line', onPress: () => router.push(`/subcategory/${m.subcategoryId}`) },
+            ]
+          : undefined,
+      );
+    }
+  };
+
   return (
     <Pressable
-      disabled={!txn && !handMove}
-      onPress={() => (txn ? router.push(`/transaction/view/${txn.id}`) : handMove ? confirmRemoveMove() : undefined)}
+      onLongPress={removeRow}
+      delayLongPress={350}
+      onPress={() =>
+        txn
+          ? router.push(`/transaction/view/${txn.id}`)
+          : handMove
+            ? confirmRemoveMove()
+            : m.buddyLoanId
+              ? router.push(`/mini/buddyloans/detail?id=${m.buddyLoanId}`)
+              : undefined
+      }
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
@@ -315,7 +367,8 @@ export function MovementRow({
         paddingVertical: space.md,
         backgroundColor: pressed ? colors.surfaceSunken : 'transparent',
       })}
-      accessibilityRole={txn || handMove ? 'button' : undefined}
+      accessibilityRole="button"
+      accessibilityHint="Hold to remove"
       accessibilityLabel={`${m.label}, ${what}${merchant ? `, ${merchant}` : ''}${date ? `, ${date}` : ''}, ${incoming ? 'money in' : 'money out'} ${amount}, balance from ${plain(balanceBeforeMinor)} to ${plain(balanceAfterMinor)}`}
     >
       <MovementIcon movement={m} line={info} size={36} />

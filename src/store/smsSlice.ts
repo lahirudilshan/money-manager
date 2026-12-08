@@ -12,9 +12,21 @@
  * that reason — it reads board state it does not own.
  */
 
-import { aiHintFeedback, aiRuleBehind, teachSmartDetect, templateFeedback } from '~/features/sms/services/smartLearn';
-import type { StateCreator } from 'zustand';
 import {
+  aiHintFeedback,
+  aiRuleBehind,
+  forgetFormatAsked,
+  isSmartLearnEnabled,
+  teachFromUser,
+  teachSmartDetect,
+  templateFeedback,
+  wasFormatAsked,
+} from '~/features/sms/services/smartLearn';
+import type { StateCreator } from 'zustand';
+import { standardRateFor } from '~/features/rates/logic/standardRate';
+import {
+  billAccountOf,
+  billerFromText,
   extractStatementBill,
   isRejectedAsNoise,
   looksTruncated,
@@ -23,6 +35,7 @@ import {
   splitItemisedFee,
   type ParsedSms,
 } from '~/features/sms/logic/smsParser';
+import { normalizeSender } from '~/features/sms/logic/smsSender';
 import { declaredIncomeFor, orderDraftsWithFees, reconcileSms } from '~/features/sms/logic/smsReconcile';
 import { buildCategoryHistory, type CategoryHistory } from '~/features/sms/logic/categoryHistory';
 import {
@@ -37,7 +50,6 @@ import { matchTransferToAccount } from '~/features/budget/logic/autoTransfer';
 import { periodKey } from '~/features/budget/logic/planning';
 import { fileForMonth } from '~/store/paymentFiling';
 import { findHandEntry, type HandMatch } from '~/features/sms/logic/handEntryMatch';
-import { confidentIncomeArrival, scoreIncomeArrival } from '~/features/budget/logic/incomeArrival';
 import {
   accountFragmentOf,
   isForeignAccountMessage,
@@ -57,6 +69,9 @@ function periodDay(date: Date): string {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 import { selectAccountTransfers } from '~/store/selectors';
+import { billAccountForSms } from '~/features/bills/logic/billAccounts';
+import { isOneTimeCode } from '~/features/sms/logic/smsClassifier';
+import { acceptOtpText } from '~/features/sms/services/otpVault';
 import {
   pairInternalTransfers,
   cardPaymentTwins,
@@ -74,15 +89,19 @@ import {
 import {
   countWaiting,
   drainInbox,
+  dropParkedMessage,
   ensureInboxExists,
   watchInbox,
 } from '~/features/sms/logic/smsInboxFile';
 import { onForeground } from '~/shared/lib/network';
 import { notifyDraftsImported } from '~/shared/lib/notifications';
 import { lockScreenCardWillShow } from '~/features/widgets/logic/lockScreenGate';
+import { noticeFromSms, noticeIdFor } from '~/features/bills/logic/billNotices';
+import { amountChoices } from '~/features/sms/logic/userTeach';
 import {
   accountMoveRepo,
   balanceCheckpointRepo,
+  billNoticeRepo,
   accountTransferRepo,
   merchantRuleRepo,
   meterReadingRepo,
@@ -95,7 +114,6 @@ import {
   transactionSplitRepo,
   SETTINGS_KEYS,
 } from '~/db/repositories';
-import { expoDb } from '~/db/client';
 import type { AppState } from '~/store/useAppStore';
 import { isFuelLine } from '~/features/fuel/logic/fuelCharge';
 import { applyFuelChoice } from '~/features/fuel/services/fuelCharges';
@@ -152,9 +170,46 @@ export let lastDrainReport: {
  */
 const loggedUnreadable = new Set<string>();
 
+/**
+ * A bank message that arrived but cannot be read yet.
+ *
+ * - `reading`: Smart Detect is learning its format (AI on, not yet asked).
+ * - `unread`: asked and still unreadable, or learning is off — the user decides.
+ * - `cut`: arrived cut short, so no format can read it — a Shortcut problem.
+ */
+export interface LearningSms {
+  fingerprint: string;
+  raw: string;
+  status: 'reading' | 'unread' | 'cut';
+}
+
+/** Retry learning this soon while a message is waiting on it (the usual pass is once a minute). */
+const LEARNING_RETRY_MS = 15_000;
+
+function learningOf(raws: readonly string[]): LearningSms[] {
+  const learning = isSmartLearnEnabled();
+  return raws.map((raw) => {
+    const fingerprint = fingerprintMessage(raw);
+    const status: LearningSms['status'] = looksTruncated(raw)
+      ? 'cut'
+      : learning && !wasFormatAsked(fingerprint)
+        ? 'reading'
+        : 'unread';
+    return { fingerprint, raw, status };
+  });
+}
+
+function sameLearning(a: readonly LearningSms[], b: readonly LearningSms[]): boolean {
+  return a.length === b.length && a.every((item, i) => item.fingerprint === b[i].fingerprint && item.status === b[i].status);
+}
+
 /** The actions this slice contributes. Derived from AppState so it cannot drift. */
 export type SmsSlice = Pick<
   AppState,
+  | 'smsLearning'
+  | 'dismissLearningSms'
+  | 'retryLearningSms'
+  | 'teachLearningSms'
   | 'ingestSmsText'
   | 'pruneSmsQueue'
   | 'loadSmsDrafts'
@@ -171,13 +226,8 @@ export type SmsSlice = Pick<
 >;
 
 /**
- * Tick income that has certainly arrived — the salary's SWIFT credit — without
- * asking. Only a credit `scoreIncomeArrival` puts at 95%+ for exactly ONE
- * income line is confirmed; everything else stays in Smart Detect. The SMS
- * log says it was automatic and why, so a wrong tick can be explained.
- * Returns how many were confirmed.
+ * `findHandEntry` against the store's rows.
  */
-/** `findHandEntry` against the store's rows. */
 function findHandEntryFor(
   state: AppState,
   message: Parameters<typeof findHandEntry>[0],
@@ -201,49 +251,7 @@ function findHandEntryFor(
   );
 }
 
-/**
- * Pair every waiting message with the payment the user already typed for it,
- * without asking — the same entry, now confirmed by the bank. Only an
- * unambiguous match (see `findHandEntry`); everything else stays in Smart
- * Detect. Returns how many were paired.
- */
-export function autoPairHandEntries(get: () => AppState): number {
-  let paired = 0;
-  for (const draft of [...get().smsDrafts]) {
-    const at = alertMoment(draft.parsed.date, draft.parsed.time);
-    if (!at) continue;
-    const leg = matchAccountLeg(get().cards, accountFragmentOf(draft.parsed));
-    const home = (get().currency || 'LKR').toUpperCase();
-    const stated = draft.parsed.currency?.toUpperCase() ?? null;
-    const match = findHandEntryFor(get(), {
-      direction: draft.parsed.direction === 'credit' ? 'credit' : 'debit',
-      amountMinor: draft.amountMinor,
-      foreign: stated && stated !== home ? { minor: draft.parsed.amountMinor, currency: stated } : null,
-      at,
-      accountId: leg?.account.id ?? null,
-      foreignLeg: Boolean(leg && legOf(leg.account, leg.leg, draft.parsed.currency, get().currency) === 'foreign'),
-    }, null);
-    if (!match) continue;
-    const line = match.kind === 'entries' ? match.subcategoryIds[0] : match.subcategoryId;
-    get().confirmDraft(draft.id, {
-      subcategoryId: line,
-      period: match.period,
-      monthChecked: true,
-      pairLines: match.kind === 'entries' ? match.subcategoryIds : [match.subcategoryId],
-    });
-    if (!get().smsDrafts.some((d) => d.id === draft.id)) paired += 1;
-  }
-  return paired;
-}
-
-/**
- * Log, without asking, every waiting payment Smart Detect is 95%+ sure of
- * (`SmsDraft.autoConfirm`): a merchant the user has filed to the same line at
- * least twice, or a payment to an account number linked to a bill. The SMS log
- * says it was automatic and why. Returns how many were logged.
- */
-/**
- * Settle "which month?" questions the app can now answer itself: re-file each
+/** Settle "which month?" questions the app can now answer itself: re-file each
  * flagged payment by `fileForMonth` (without counting the payment itself) and,
  * where the month is clear-cut and is where it already sits, clear the flag.
  * Only genuinely unclear ones stay in NEEDS YOU. Returns how many were settled.
@@ -262,100 +270,6 @@ export function settleClearMonths(get: () => AppState): number {
     }
   }
   return settled;
-}
-
-/** Has a payment from this merchant ever been split across lines? */
-function wasEverSplit(merchant: string): boolean {
-  const hit = expoDb.getFirstSync(
-    `SELECT 1 FROM transaction_splits ts JOIN transactions t ON t.id = ts.transaction_id
-      WHERE ts.deleted_at IS NULL AND t.deleted_at IS NULL AND instr(lower(t.note), lower(?)) > 0 LIMIT 1`,
-    merchant,
-  );
-  return hit != null;
-}
-
-export function autoConfirmSure(get: () => AppState): number {
-  let logged = 0;
-  for (const draft of [...get().smsDrafts]) {
-    if (!draft.autoConfirm || !draft.subcategoryId) continue;
-    // A shop the user SPLITS (groceries + pet food) is never one line: keep asking.
-    if (draft.parsed.merchant && wasEverSplit(draft.parsed.merchant)) continue;
-    get().confirmDraft(draft.id, { subcategoryId: draft.subcategoryId });
-    if (get().smsDrafts.some((d) => d.id === draft.id)) continue;
-    logged += 1;
-    const line = get().subcategories.find((s) => s.id === draft.subcategoryId);
-    smsLogRepo.record({
-      raw: draft.parsed.raw,
-      fingerprint: fingerprintMessage(draft.parsed.raw),
-      outcome: 'queued',
-      reason:
-        draft.parsed.merchant === INTEREST_TAX_NAME
-          ? `Logged automatically to ${line?.name ?? 'the interest line'} — tax withheld on the interest credited at the same time`
-          : `Logged automatically to ${line?.name ?? 'its line'} — you filed this before`,
-      amountMinor: draft.parsed.amountMinor,
-      merchant: draft.parsed.merchant,
-      kind: draft.parsed.kind,
-      occurredOn: draft.parsed.date,
-    });
-  }
-  return logged;
-}
-
-export function autoReceiveIncome(get: () => AppState): number {
-  const state = get();
-  const homeCurrency = (state.currency || 'LKR').toUpperCase();
-  const incomeLines = state.subcategories.filter((line) => line.type === 'income' && line.frequency === 'monthly');
-  if (incomeLines.length === 0) return 0;
-  let confirmed = 0;
-  for (const draft of [...state.smsDrafts]) {
-    if (draft.parsed.direction !== 'credit') continue;
-    const occurredAt = alertMoment(draft.parsed.date, draft.parsed.time);
-    if (!occurredAt) continue;
-    const leg = matchAccountLeg(state.cards, accountFragmentOf(draft.parsed));
-    const candidates = incomeLines.map((line) => {
-      const lineCard = line.cardId ?? state.categories.find((c) => c.id === line.categoryId)?.cardId ?? null;
-      const past = transactionRepo
-        .bySubcategory(line.id)
-        .filter((t) => t.deletedAt == null && t.amountMinor > 0);
-      const paidPeriods = new Set<string>([
-        ...past.map((t) => t.period),
-        ...state.history.states.filter((st) => st.subcategoryId === line.id && st.status === 'paid').map((st) => st.period),
-      ]);
-      return {
-        lineId: line.id,
-        ...scoreIncomeArrival({
-          sms: {
-            direction: 'credit',
-            amountMinor: draft.parsed.amountMinor,
-            currency: draft.parsed.currency,
-            occurredAt,
-          },
-          homeAmountMinor: draft.amountMinor,
-          homeCurrency,
-          line,
-          ownAccount: leg != null && lineCard != null && leg.account.id === lineCard,
-          paidPeriods,
-          pastAmounts: past.map((t) => t.foreignAmountMinor ?? t.amountMinor),
-        }),
-      };
-    });
-    const sure = confidentIncomeArrival(candidates);
-    if (!sure || !sure.period) continue;
-    // The entry's note stays the SMS itself — it is what pairs it back to the message.
-    get().confirmDraft(draft.id, { subcategoryId: sure.lineId, period: sure.period });
-    smsLogRepo.record({
-      raw: draft.parsed.raw,
-      fingerprint: fingerprintMessage(draft.parsed.raw),
-      outcome: 'queued',
-      reason: `Marked received automatically (${Math.round(sure.confidence * 100)}% sure): ${sure.reasons.join(', ')}`,
-      amountMinor: draft.parsed.amountMinor,
-      merchant: draft.parsed.merchant,
-      kind: draft.parsed.kind,
-      occurredOn: draft.parsed.date,
-    });
-    confirmed++;
-  }
-  return confirmed;
 }
 
 /**
@@ -382,6 +296,8 @@ export function recordBalanceCheckpoints(
       fingerprint: fingerprintMessage(entry.raw),
     });
     if (isNew) added += 1;
+    // Already stored: make sure it sits on the account the message names now.
+    else balanceCheckpointRepo.rehome(fingerprintMessage(entry.raw), checkpoint.cardId, checkpoint.leg);
   }
   return added;
 }
@@ -513,9 +429,17 @@ function confirmedHistory(lineIds: readonly string[]): CategoryHistory {
 }
 
 export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, get) => ({
-  ingestSmsText(text) {
+  ingestSmsText(text, sender = null) {
+    // A one-time code goes to the memory-only vault, never the queue.
+    if (isOneTimeCode(text)) {
+      acceptOtpText(text);
+      return null;
+    }
     const parsed = parseSms(text);
-    if (!parsed) return null;
+    if (!parsed) {
+      get().captureOffer(text);
+      return null;
+    }
     // A pasted message anchors its account exactly as a drained one does.
     recordBalanceCheckpoints(get, [{ raw: parsed.raw, sms: parsed }]);
 
@@ -529,6 +453,22 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * evaporated with the process.
      */
     const fingerprint = fingerprintMessage(parsed.raw);
+
+    /*
+     * A bill notice (reminder or statement) is kept as a notice whatever then
+     * happens to its draft — the queue retires it as "not a payment", and that
+     * used to be the end of the one message saying what the bill is and when
+     * it is due. Upserted by fingerprint, so a re-send changes nothing.
+     */
+    const notice = noticeFromSms(parsed);
+    if (notice) {
+      try {
+        billNoticeRepo.record({ id: noticeIdFor(fingerprint), ...notice, subcategoryId: null, source: 'sms', noticedAt: new Date() });
+        get().refreshBillNotices();
+      } catch {
+        // Non-fatal: the draft below still stands.
+      }
+    }
 
     /*
      * Already settled by the app without ever reaching the queue — half of an
@@ -565,6 +505,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       account: parsed.account,
       occurredOn: parsed.date,
       occurredAt: parsed.time,
+      sender: normalizeSender(sender),
     });
 
     /*
@@ -974,6 +915,16 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
           date: when,
           fingerprint: fingerprintMessage(creditRaw),
           note: `${from.currency} → ${to.currency}`,
+          standardRate: standardRateFor({
+            cards: get().cards,
+            home: get().currency,
+            rates: get().rates,
+            bankRatesByCurrency: get().bankRatesByCurrency,
+            fromCardId: from.cardId,
+            fromLeg: from.leg === 'foreign' ? 'foreign' : null,
+            toCardId: to.cardId,
+            toLeg: to.leg === 'foreign' ? 'foreign' : null,
+          }),
         });
         for (const half of [pair.debit, pair.credit]) {
           const entry = waiting.find((e) => e.sms === half)!;
@@ -1061,6 +1012,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
 
       for (const entry of ordered) {
         if (doomed.has(entry.row.id)) continue;
+        // A bill's account is the UTILITY account, never one of the user's banks.
+        if (entry.sms.kind === 'utility') continue;
         if (!isForeignAccountMessage({ accounts: ownedAccounts, fragment: entry.sms.account })) {
           continue;
         }
@@ -1199,7 +1152,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         draft.subcategoryId &&
         !reversalHasLoggedCharge(draft.parsed, loggedDebits)
       ) {
-        return { ...draft, subcategoryId: '', hint: null, confidence: 'unknown' as const };
+        return { ...draft, subcategoryId: '', hint: null, confidence: 'unknown' as const, sender: row.sender };
       }
       // A credit that is exactly a declared income (a USD salary by SWIFT).
       // `transfer` is only the default reading of a credit, so a declared income outranks it.
@@ -1208,9 +1161,9 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         (!draft.hint || draft.hint === 'transfer') &&
         declaredIncomeFor(draft.parsed, get().incomes, currency)
       ) {
-        return { ...draft, hint: 'income' as const };
+        return { ...draft, hint: 'income' as const, sender: row.sender };
       }
-      return draft;
+      return { ...draft, sender: row.sender };
     });
 
     /*
@@ -1250,11 +1203,9 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         confidence: interestLine ? ('likely' as const) : draft.confidence,
         matches: interestLine ? [{ subcategoryId: interestLine.id, score: 1 }] : draft.matches,
         /*
-         * Certain, not guessed: same account, same minute, a small fraction of
-         * an interest credit. Logged on the interest line without asking —
-         * nothing for the user to decide (see `autoConfirmSure`).
+         * Tax withheld alongside interest is suggested with the interest line;
+         * it remains a draft for the user to review before either is recorded.
          */
-        autoConfirm: Boolean(interestLine),
         note: `Tax on interest — ${tax.percent}% of the ${formatMoney(tax.interestMinor, { showDecimals: true })} credited at the same time. Kept with the interest, so it shows what you really earned.`,
       };
     });
@@ -1325,6 +1276,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     let internalTransfers = 0;
     /** Bank fees logged straight to the charges line without review. */
     let autoFiled = 0;
+    /** What this drain left parked because it could not be read yet. */
+    let parked: string[] = [];
 
     /*
      * Re-entrancy guard.
@@ -1338,7 +1291,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     draining = true;
 
     try {
-      const drained = drainInbox((messages) => {
+      const drained = drainInbox((messages, senderOf) => {
         /*
          * Cancel reversal pairs across the WHOLE batch before anything is
          * stored.
@@ -1409,6 +1362,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         const rejected = parsed.filter((entry) => entry.sms === null).map((entry) => entry.raw);
         const noise = rejected.filter((raw) => isRejectedAsNoise(raw));
         const unreadable = rejected.filter((raw) => !isRejectedAsNoise(raw));
+        parked = unreadable;
 
         /*
          * Log each unreadable message ONCE, not on every tick.
@@ -1455,6 +1409,9 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
          * trace instead of disappearing without evidence.
          */
         for (const raw of noise) {
+          // A promotion is not a transaction, but it may be an offer worth
+          // keeping — see features/offers.
+          get().captureOffer(raw);
           const key = fingerprintMessage(raw);
           smsLogRepo.record({
             raw,
@@ -1465,7 +1422,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
 
           if (loggedUnreadable.has(key)) continue;
           loggedUnreadable.add(key);
-          logSmsIntake('noise-discarded', raw);
+          // A one-time code leaves no text behind, even in diagnostics.
+          logSmsIntake('noise-discarded', isOneTimeCode(raw) ? '[one-time code — deleted]' : raw);
         }
 
         ignored += rejected.length;
@@ -1662,6 +1620,9 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
 
           if (
             hideForeign &&
+            // A bill notice names the UTILITY account (CEB 4818257605), which is
+            // never one of the user's banks — hiding it lost every reminder.
+            entry.sms.kind !== 'utility' &&
             isForeignAccountMessage({ accounts: ownedAccounts, fragment: entry.sms.account })
           ) {
             // Logged, never silently vanished: "why did this not appear?" has
@@ -1679,7 +1640,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
             continue;
           }
 
-          const result = get().ingestSmsText(entry.raw);
+          const result = get().ingestSmsText(entry.raw, senderOf(entry.raw));
 
           smsLogRepo.record({
             raw: entry.raw,
@@ -1742,6 +1703,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
          * to re-render an unchanged board.
          */
         if (get().smsInboxWaiting !== 0) set({ smsInboxWaiting: 0 });
+        // Only a drain that READ the file can say what is parked; a failed one keeps the list.
+        if (drained.ok && get().smsLearning.length > 0) set({ smsLearning: [] });
         return { ...EMPTY_SUMMARY, deferred: drained.deferred };
       }
 
@@ -1761,6 +1724,8 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
       }
 
       set({ smsInboxWaiting: drained.deferred });
+      const learning = learningOf(parked);
+      if (!sameLearning(learning, get().smsLearning)) set({ smsLearning: learning });
 
       // Recorded BEFORE the reload below, then updated after, so the two views
       // of the queue can be compared — see `lastDrainReport`.
@@ -1812,7 +1777,15 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
        * self-limiting (switch, AI readiness, at most once a minute); the
        * drafts above are already final without it.
        */
-      if (queued > 0 || ignored > 0) void teachSmartDetect(() => get());
+      if (queued > 0 || ignored > 0) {
+        const waiting = learning.some((item) => item.status === 'reading');
+        void teachSmartDetect(() => get(), waiting ? { minIntervalMs: LEARNING_RETRY_MS } : undefined).then(
+          (report) => {
+            // A learned format: read the parked message now, not on the next tick.
+            if (report && report.formatsTaught > 0) get().syncSmsNow();
+          },
+        );
+      }
 
       return {
         queued,
@@ -1882,16 +1855,90 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     const summary = get().drainSmsInbox();
     get().pruneSmsQueue();
     get().loadSmsDrafts();
-    if (autoPairHandEntries(get) > 0) get().refreshBoard();
-    if (autoReceiveIncome(get) > 0) get().refreshBoard();
-    if (autoConfirmSure(get) > 0) get().refreshBoard();
     settleClearMonths(get);
-    // Only a real import changes the board's figures; the queue itself is
-    // already re-rendered by `loadSmsDrafts` above.
-    if (summary.queued > 0) {
-      get().refreshBoard();
-      get().refreshMerchantRules();
+    /*
+     * Reload the board whenever ANYTHING was written since it last loaded —
+     * not only when this drain imported. A widget/lock-screen "Log it", a
+     * learned format bringing a message back, a Drive sync, an auto-filed
+     * fee: each writes without this screen hearing about it, and the user
+     * saw stale figures until something unrelated refreshed. The check is
+     * one SQLite counter read, so it is free when nothing changed.
+     */
+    if (get().refreshBoardIfChanged() || summary.queued > 0) get().refreshMerchantRules();
+
+    /*
+     * A message waiting on its format: ask now rather than on the next minute
+     * tick. This is what makes opening the app after a locked-phone arrival
+     * show the transaction within seconds instead of "sometime later".
+     */
+    if (get().smsLearning.some((item) => item.status === 'reading')) {
+      void teachSmartDetect(() => get(), { minIntervalMs: LEARNING_RETRY_MS }).then((report) => {
+        if (report && report.formatsTaught > 0) get().syncSmsNow();
+      });
     }
+  },
+
+  smsLearning: [],
+
+  dismissLearningSms(fingerprint) {
+    const item = get().smsLearning.find((entry) => entry.fingerprint === fingerprint);
+    if (!item) return;
+    dropParkedMessage(item.raw);
+    smsLogRepo.setOutcome(fingerprint, 'ignored', 'You marked it as not a transaction');
+    set({ smsLearning: get().smsLearning.filter((entry) => entry.fingerprint !== fingerprint) });
+  },
+
+  teachLearningSms(fingerprint, answer) {
+    const item = get().smsLearning.find((entry) => entry.fingerprint === fingerprint);
+    if (!item) return 'gone';
+    const forget = () => {
+      dropParkedMessage(item.raw);
+      set({ smsLearning: get().smsLearning.filter((entry) => entry.fingerprint !== fingerprint) });
+    };
+
+    // Learned: the message now reads like any other, through the normal intake.
+    if (teachFromUser(item.raw, answer)) {
+      get().ingestSmsText(item.raw);
+      smsLogRepo.setOutcome(fingerprint, 'queued', 'You taught Smart Detect this message');
+      forget();
+      get().pruneSmsQueue();
+      get().loadSmsDrafts();
+      return 'learned';
+    }
+
+    // Not learnable — the answer itself still counts.
+    const amount = amountChoices(item.raw).find((choice) => choice.index === answer.amountIndex);
+    if (answer.what === 'bill' && amount) {
+      billNoticeRepo.record({
+        id: noticeIdFor(fingerprint),
+        biller: billerFromText(item.raw),
+        accountNumber: billAccountOf(item.raw)?.digits ?? null,
+        amountMinor: amount.amountMinor,
+        currency: /\bLKR\b|\bRs\b/i.test(item.raw) ? 'LKR' : null,
+        dueOn: answer.date?.iso ?? null,
+        period: null,
+        subcategoryId: null,
+        source: 'user',
+        noticedAt: new Date(),
+      });
+      get().refreshBillNotices();
+      smsLogRepo.setOutcome(fingerprint, 'skipped', 'You said it is a bill reminder');
+      forget();
+      return 'recorded';
+    }
+    smsLogRepo.setOutcome(fingerprint, 'skipped', 'You entered it by hand');
+    forget();
+    return 'manual';
+  },
+
+  retryLearningSms(fingerprint) {
+    forgetFormatAsked(fingerprint);
+    set({
+      smsLearning: get().smsLearning.map((entry) =>
+        entry.fingerprint === fingerprint && entry.status !== 'cut' ? { ...entry, status: 'reading' as const } : entry,
+      ),
+    });
+    void teachSmartDetect(() => get(), { force: true }).then(() => get().syncSmsNow());
   },
 
   confirmDraft(draftId, overrides) {
@@ -1978,6 +2025,15 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * Only a non-primary house redirects; the user's own home stays on the bill
      * line, which is exactly what that line is for. See `fileUnderHouseLine`.
      */
+    /*
+     * The house: the user's answer on the review screen, else the house the
+     * bill's account was named for ("Weligama electricity"), so a one-tap
+     * "Log it" on the dashboard files it in the same place.
+     */
+    const houseId =
+      overrides?.houseId !== undefined
+        ? overrides.houseId
+        : (billAccountForSms(get().billAccounts, draft.parsed)?.houseId ?? null);
     const houseLines = get()
       .subcategories.map((line) => ({
         subcategoryId: line.id,
@@ -1987,13 +2043,19 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         entry.houseId !== null,
       );
     const filedUnder = fileUnderHouseLine(
-      overrides?.houseId ?? null,
+      houseId,
       get().houses,
       houseLines,
     );
     if (filedUnder) subcategoryId = filedUnder;
 
     const target = get().subcategories.find((s) => s.id === subcategoryId);
+    const paidCard = draft.parsed.payeeAccount
+      ? matchAccountLeg(
+          get().cards.filter((c) => c.isCard),
+          draft.parsed.payeeAccount,
+        )?.account
+      : undefined;
 
     /*
      * The month the payment is FOR. A salary due on the 25th that lands on
@@ -2005,18 +2067,22 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     let monthCheck: 'late' | 'early' | null = null;
     if (target && !splits) {
       isRefund = target.type === 'income' ? draft.parsed.direction === 'debit' : draft.parsed.direction === 'credit';
-      /*
-       * The same rule as a payment typed by hand (see `fileForMonth`): filed
-       * where the guess puts it, and asked about in NEEDS YOU when that is
-       * early or late and the user did not pick the month themselves.
-       */
-      const filing = fileForMonth(get().history, target, occurredAt, {
-        reversed: isRefund,
-        period: overrides?.period ?? null,
-        monthChecked: overrides?.monthChecked,
-      });
-      occurredPeriod = filing.period;
-      monthCheck = filing.monthCheck;
+      if (target.paysCardId || paidCard) {
+        occurredPeriod = overrides?.period ?? periodKey(occurredAt);
+      } else {
+        /*
+         * The same rule as a payment typed by hand (see `fileForMonth`): filed
+         * where the guess puts it, and asked about in NEEDS YOU when that is
+         * early or late and the user did not pick the month themselves.
+         */
+        const filing = fileForMonth(get().history, target, occurredAt, {
+          reversed: isRefund,
+          period: overrides?.period ?? null,
+          monthChecked: overrides?.monthChecked,
+        });
+        occurredPeriod = filing.period;
+        monthCheck = filing.monthCheck;
+      }
     } else if (overrides?.period) {
       occurredPeriod = overrides.period;
     }
@@ -2026,12 +2092,6 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * teaches that line which credit card it pays: from now on every payment
      * on it also lands on the card, so the card's owed balance drops by it.
      */
-    const paidCard = draft.parsed.payeeAccount
-      ? matchAccountLeg(
-          get().cards.filter((c) => c.isCard),
-          draft.parsed.payeeAccount,
-        )?.account
-      : undefined;
     if (target && paidCard && target.type === 'expense' && !target.paysCardId) {
       subcategoryRepo.update(target.id, { paysCardId: paidCard.id });
     }
@@ -2095,16 +2155,26 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
      * anyone who types at the till and lets Smart Detect run too. A line picked
      * on the confirm screen must agree, or it is a different payment.
      */
-    const claimed = !splits
-      ? findHandEntryFor(get(), {
-          direction: draft.parsed.direction === 'credit' ? 'credit' : 'debit',
-          amountMinor,
-          foreign: foreignAmountMinor != null && foreignCurrency ? { minor: foreignAmountMinor, currency: foreignCurrency } : null,
-          at: occurredAt,
-          accountId: messageCardId,
-          foreignLeg: cardLeg === 'foreign',
-        }, overrides?.pairLines ?? (overrides?.subcategoryId ? [overrides.subcategoryId] : null))
-      : null;
+    const claimed = findHandEntryFor(
+      get(),
+      {
+        direction: draft.parsed.direction === 'credit' ? 'credit' : 'debit',
+        amountMinor,
+        foreign:
+          foreignAmountMinor != null && foreignCurrency
+            ? { minor: foreignAmountMinor, currency: foreignCurrency }
+            : null,
+        at: occurredAt,
+        accountId: messageCardId,
+        foreignLeg: cardLeg === 'foreign',
+      },
+      overrides?.pairLines ??
+        (splits
+          ? splits.map((part) => part.subcategoryId)
+          : overrides?.subcategoryId
+            ? [overrides.subcategoryId]
+            : null),
+    );
     if (claimed?.kind === 'entries') {
       for (const id of claimed.ids) {
         const entry = transactionRepo.byId(id);
@@ -2211,7 +2281,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         amountMinor: signedAmount,
         date: occurredAt,
         note: overrides?.note ?? draft.parsed.raw,
-        houseId: overrides?.houseId ?? null,
+        houseId,
         cardId: paymentCardId,
         cardLeg,
         foreignAmountMinor,
@@ -2274,7 +2344,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         amountMinor: signedAmount,
         date: occurredAt,
         note: overrides?.note ?? draft.parsed.raw,
-        houseId: overrides?.houseId ?? null,
+        houseId,
         cardId: paymentCardId,
         cardLeg,
         foreignAmountMinor,
@@ -2296,7 +2366,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         status: 'paid',
         actualMinor: amountMinor,
         note: overrides?.note ?? `From SMS: ${draft.parsed.raw}`,
-        houseId: overrides?.houseId ?? null,
+        houseId,
       });
     }
 
@@ -2483,7 +2553,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
     set({ ignoredAccountTails: next });
   },
 
-  resolveDraftAsMove(draftId) {
+  resolveDraftAsMove(draftId, reason = 'Moved between your accounts') {
     const draft = get().smsDrafts.find((d) => d.id === draftId);
     // Confirmed, not dismissed: the bank-gap check reads a dismissed message as
     // money never recorded, and this one was — as the move.
@@ -2493,7 +2563,7 @@ export const createSmsSlice: StateCreator<AppState, [], [], SmsSlice> = (set, ge
         raw: draft.parsed.raw,
         fingerprint: fingerprintMessage(draft.parsed.raw),
         outcome: 'confirmed',
-        reason: 'Moved between your accounts',
+        reason,
         amountMinor: draft.parsed.amountMinor,
         merchant: draft.parsed.merchant,
         kind: draft.parsed.kind,

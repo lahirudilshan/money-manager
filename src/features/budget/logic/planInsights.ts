@@ -86,11 +86,18 @@ export function computePlanInsights(views: CategoryView[], period: string): Plan
       // here reported a salary as "1 overdue" and inflated "still to pay" by
       // its amount — the same exclusion `summariseCategory` already applies,
       // which is why the category itself correctly read LKR 0.
-      if (!isSpend(line)) continue;
+      /*
+       * A credit-card payment IS still to pay, though it is not spending (the
+       * purchases were counted where they were made). Leaving it out made this
+       * list read 36,667 less than the month screen's STILL TO PAY and the
+       * Accounts tab's "Bills still to pay", which both count it — and it sits
+       * beside PLANNED/PAID figures that include it (plannedOut/paidOut).
+       */
+      if (line.type === 'income') continue;
       // A one-time cost counts only in its own month, as in the summary.
       if (!appliesToPeriod(line, period)) continue;
 
-      if (line.actualMinor != null && line.actualMinor > line.plannedMinor) {
+      if (isSpend(line) && line.actualMinor != null && line.actualMinor > line.plannedMinor) {
         catOver += line.actualMinor - line.plannedMinor;
       }
       /*

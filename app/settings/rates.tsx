@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
+import { CurrencyChips } from '~/features/rates/components/CurrencyChips';
 import {
+  formatRate,
   gapToBest,
   usdNeededFor,
   type BankRate,
@@ -28,7 +30,7 @@ import { Field } from '~/shared/components/forms';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { formatMoney, toMajor } from '~/shared/lib/money';
 import { settingsRepo, SETTINGS_KEYS } from '../../src/db/repositories';
-import { selectAccountTransfers, useAppStore } from '../../src/store/useAppStore';
+import { selectMonthlyConversion, useAppStore } from '~/store/useAppStore';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /**
@@ -70,21 +72,21 @@ export default function RatesScreen() {
    * presented as stale rather than passed off as current.
    */
   /*
-   * The currency the SALARY arrives in — the only one this screen shows.
-   *
-   * There is no picker. A board may hold several foreign currencies, but the
-   * rate that matters is the one the income is paid in: that is what the board
-   * converts with and what the user actually has to move. Offering the others
-   * would be a choice with no consequence, and the screen would have to explain
-   * which of them was the real answer.
+   * Opens on the currency the SALARY arrives in, with every other currency a
+   * bank publishes one tap away — people are paid in dollars, dirhams, euros,
+   * riyals, and each line converts at its own currency's bank rate.
    *
    * Falls back to USD before any account declares one, so a fresh board still
    * opens on something real rather than an empty list.
    */
-  const currency = useMemo(
+  const salaryCurrency = useMemo(
     () => salaryRateCurrency(state),
     [state.cards, state.incomes, state.currency],
   );
+  const [currency, setCurrency] = useState(salaryCurrency);
+  const isSalaryCurrency = currency === salaryCurrency;
+  const shownCurrency = useRef(currency);
+  shownCurrency.current = currency;
 
   const [rates, setRates] = useState<BankRate[]>(() =>
     readCachedRates(settingsRepo.get(SETTINGS_KEYS.bankRatesFor(currency))),
@@ -120,9 +122,9 @@ export default function RatesScreen() {
    * disagree — this screen is stating the dashboard's number in another
    * currency, not computing a second opinion about it.
    */
-  const accounts = useMemo(() => selectAccountTransfers(state), [state]);
-  const toMoveMinor = accounts.reduce((sum, account) => sum + account.toTransferMinor, 0);
-  const usdNeeded = myRate?.ttBuying ? usdNeededFor(toMoveMinor, myRate.ttBuying) : null;
+  const toMoveMinor = useMemo(() => selectMonthlyConversion(state), [state]);
+  const usdNeeded =
+    isSalaryCurrency && myRate?.ttBuying ? usdNeededFor(toMoveMinor, myRate.ttBuying) : null;
 
   const load = useCallback(
     async (currency: string) => {
@@ -140,6 +142,8 @@ export default function RatesScreen() {
         currency,
         force: true,
       });
+      // The user switched currency while this was in flight: its rows are cached, not shown.
+      if (shownCurrency.current !== currency) return;
       if (fetched) {
         setRates(fetched);
         setFetchedAt(settingsRepo.get(SETTINGS_KEYS.bankRatesFetchedAtFor(currency)) ?? null);
@@ -218,6 +222,8 @@ export default function RatesScreen() {
         Repeating it here made this a second, competing answer to a question
         the dashboard had already answered.
       */}
+      <CurrencyChips value={currency} onChange={setCurrency} includeHome={false} />
+
       {myRate?.ttBuying ? (
         /*
           The brand gradient, like every other headline card in the app.
@@ -249,7 +255,7 @@ export default function RatesScreen() {
             <BankLogo brand={resolveBrand({ bankId: myBankId })} size={64} onBrand />
 
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Label color="rgba(255,255,255,0.75)">YOUR SALARY BANK</Label>
+              <Label color="rgba(255,255,255,0.75)">{isSalaryCurrency ? 'YOUR SALARY BANK' : 'YOUR BANK'}</Label>
               <Text variant="bodyStrong" color="#FFFFFF" numberOfLines={1}>
                 {myRate.bankName}
               </Text>
@@ -261,7 +267,7 @@ export default function RatesScreen() {
             {/* `flexShrink: 0` — the rate is the one thing on this row that
                 must never be squeezed; a long bank name truncates instead. */}
             <Text variant="display" color="#FFFFFF" style={{ flexShrink: 0 }}>
-              {myRate.ttBuying.toFixed(2)}
+              {formatRate(myRate.ttBuying)}
             </Text>
           </Row>
 
@@ -293,7 +299,7 @@ export default function RatesScreen() {
               <Text variant="caption" color="rgba(255,255,255,0.92)" style={{ flex: 1 }}>
                 {gap.best.bankName} pays{' '}
                 <Text variant="caption" color="#FFFFFF" style={{ fontWeight: '800' }}>
-                  {gap.gap.toFixed(2)}
+                  {formatRate(gap.gap)}
                 </Text>{' '}
                 more per {currency}
                 {usdNeeded !== null
@@ -314,8 +320,8 @@ export default function RatesScreen() {
         <Row gap={space.sm} align="flex-start">
           <Ionicons name="information-circle-outline" size={16} color={colors.inkMuted} />
           <Text variant="caption" tone="muted" style={{ flex: 1 }}>
-            Set a USD account with your salary planned against it, and its bank’s rate is
-            highlighted here.
+            Set the account your salary is paid into, and its bank’s rate is highlighted
+            here.
           </Text>
         </Row>
       ) : null}
@@ -334,7 +340,7 @@ export default function RatesScreen() {
         act on, and fourteen rows of comparison are what you scroll to when you
         want them.
       */}
-      {manualOpen ? (
+      {currency !== 'USD' ? null : manualOpen ? (
         <View style={{ gap: space.sm }}>
           <Label>SET IT YOURSELF</Label>
           <Field
@@ -473,7 +479,7 @@ function BankRateRow({
         </Row>
         {rate.ttSelling ? (
           <Text variant="caption" tone="muted" numberOfLines={1}>
-            sells at {rate.ttSelling.toFixed(2)}
+            sells at {formatRate(rate.ttSelling)}
           </Text>
         ) : null}
       </View>
@@ -484,7 +490,7 @@ function BankRateRow({
       >
         {/* A bank that publishes no TT rate shows a dash, never a zero — the
             figure is unknown, not nothing. */}
-        {rate.ttBuying !== null ? rate.ttBuying.toFixed(2) : '—'}
+        {rate.ttBuying !== null ? formatRate(rate.ttBuying) : '—'}
       </Text>
     </Row>
   );

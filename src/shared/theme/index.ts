@@ -276,6 +276,44 @@ export interface HealthVisual {
   ink: string;
 }
 
+/**
+ * Each screen's top card wears its own gradient, so the tabs read apart at a
+ * glance while sharing one look: white ink, glass tiles (ON_GRADIENT). Home
+ * keeps the brand pair (gradientStart → gradientEnd). Every pair starts dark
+ * enough for small white text at its start side; dark mode lifts each a step.
+ */
+export type HeroScreen = 'activity' | 'budget' | 'accounts' | 'income' | 'loans' | 'settings';
+
+export const HERO_GRADIENTS: Record<HeroScreen, Record<ThemeMode, readonly [string, string]>> = {
+  // Graphite: the plain record of what happened.
+  activity: { light: ['#2A3449', '#0E1322'], dark: ['#2A3449', '#0E1322'] },
+  // Deep emerald → teal: the month's spending plan, on track.
+  budget: { light: ['#065F46', '#0D9488'], dark: ['#047857', '#14B8A6'] },
+  // Navy → sky: money held in the bank.
+  accounts: { light: ['#1E3A8A', '#0369A1'], dark: ['#1E40AF', '#0284C7'] },
+  // Green → lime: money coming in.
+  income: { light: ['#166534', '#4D7C0F'], dark: ['#15803D', '#65A30D'] },
+  // Wine → rose: money owed.
+  loans: { light: ['#831843', '#BE123C'], dark: ['#9D174D', '#E11D48'] },
+  // Deep ocean → teal: the quiet one.
+  settings: { light: ['#0C4A6E', '#0F766E'], dark: ['#075985', '#0D9488'] },
+};
+
+/** Ink and glass for content laid on any gradient card. */
+export const ON_GRADIENT = {
+  ink: '#FFFFFF',
+  soft: 'rgba(255,255,255,0.82)',
+  faint: 'rgba(255,255,255,0.68)',
+  glass: 'rgba(255,255,255,0.16)',
+  glassPressed: 'rgba(255,255,255,0.26)',
+  track: 'rgba(255,255,255,0.25)',
+  rule: 'rgba(255,255,255,0.2)',
+  /** Money in / money out / warning on a gradient — light enough to read. */
+  positive: '#A7F3D0',
+  negative: '#FECACA',
+  warning: '#FDE68A',
+} as const;
+
 export const HEALTH_VISUALS: Record<
   'healthy' | 'tight' | 'critical' | 'overspent' | 'unknown',
   HealthVisual

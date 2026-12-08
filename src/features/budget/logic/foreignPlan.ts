@@ -9,18 +9,20 @@
  * was simply stale.
  *
  * The rate is the one the money is actually converted at: for USD, the TT
- * buying rate of the bank the line is paid into (see `incomeUsdRate`), and for
- * any other currency the market rate from the fetched table.
+ * buying rate of the bank the line is paid into for THAT currency (see
+ * `incomeForeignRate`) — USD, EUR, AED, any the bank source carries — falling
+ * back to the banks' average, then the market rate.
  */
 
-import { incomeUsdRate, type IncomeRate } from '~/features/rates/logic/incomeRate';
-import { roundRate, type BankRate } from '~/features/rates/logic/bankRates';
+import { incomeForeignRate, type IncomeRate } from '~/features/rates/logic/incomeRate';
+import { hasBankRates, type BankRatesByCurrency } from '~/features/rates/logic/bankRates';
 import { rateBetween, type RateTable } from '~/features/rates/logic/rateTable';
 import type { Minor } from '~/shared/lib/money';
 
 export interface ForeignRateContext {
   homeCurrency: string;
-  bankRates: readonly BankRate[];
+  /** Cached bank rows per currency — `state.bankRatesByCurrency`. */
+  bankRatesByCurrency: BankRatesByCurrency;
   rates: RateTable;
   savedUsdRate: number;
 }
@@ -34,17 +36,14 @@ export function foreignLineRate(
 ): IncomeRate | null {
   const code = currency.toUpperCase();
   if (code === context.homeCurrency.toUpperCase()) return { rate: 1, source: 'market' };
-  if (code === 'USD') {
-    return incomeUsdRate({
-      bankId,
-      bankRates: context.bankRates,
-      rates: context.rates,
-      homeCurrency: context.homeCurrency,
-      savedUsdRate: context.savedUsdRate,
-    });
-  }
-  const market = rateBetween(context.rates, code, context.homeCurrency);
-  return market !== null && market > 0 ? { rate: roundRate(market), source: 'market' } : null;
+  return incomeForeignRate({
+    currency: code,
+    bankId,
+    bankRates: hasBankRates(code, context.homeCurrency) ? (context.bankRatesByCurrency[code] ?? []) : [],
+    rates: context.rates,
+    homeCurrency: context.homeCurrency,
+    savedUsdRate: context.savedUsdRate,
+  });
 }
 
 /** The home-currency estimate of a foreign figure, or null with no rate. */

@@ -1,10 +1,15 @@
 /** Utility meter readings. */
 
-import { asc, eq } from 'drizzle-orm';
+import { asc, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '~/db/client';
 import {
+  billAccounts,
+  billNotices,
+  type BillAccount,
   meterReadings,
+  type BillNotice,
   type MeterReading,
+  type NewBillNotice,
   type NewMeterReading,
 } from '~/db/schema';
 import { createId, now } from './internal';
@@ -44,6 +49,95 @@ export const meterReadingRepo = {
           totalDueMinor: input.totalDueMinor,
           monthlyBillMinor: input.monthlyBillMinor,
           updatedAt: now(),
+        },
+      })
+      .run();
+  },
+};
+
+/**
+ * Bills owed, from reminders and statements — see `billNotices` in schema.
+ */
+export const billNoticeRepo = {
+  /** Every live notice, newest first. */
+  all(): BillNotice[] {
+    return db
+      .select()
+      .from(billNotices)
+      .where(isNull(billNotices.deletedAt))
+      .orderBy(desc(billNotices.noticedAt))
+      .all();
+  },
+
+  /**
+   * Record a notice. The same message delivered twice (forwarded, re-shared)
+   * updates the row it already made — and never undoes what the user did to
+   * it: a line they picked, or a notice they hid, stays that way.
+   */
+  record(input: Omit<NewBillNotice, 'createdAt' | 'updatedAt' | 'deletedAt' | 'dismissedAt'>): void {
+    db.insert(billNotices)
+      .values(input)
+      .onConflictDoUpdate({
+        target: billNotices.id,
+        set: {
+          biller: input.biller,
+          accountNumber: input.accountNumber,
+          amountMinor: input.amountMinor,
+          currency: input.currency,
+          dueOn: input.dueOn,
+          period: input.period,
+          subcategoryId: sql`COALESCE(${billNotices.subcategoryId}, ${input.subcategoryId ?? null})`,
+          updatedAt: now(),
+        },
+      })
+      .run();
+  },
+
+  /** The bill line it belongs to, as the user chose. */
+  setLine(id: string, subcategoryId: string | null): void {
+    db.update(billNotices).set({ subcategoryId, updatedAt: now() }).where(eq(billNotices.id, id)).run();
+  },
+
+  /** Hide it — paid elsewhere, or not the user's bill. */
+  dismiss(id: string): void {
+    const at = now();
+    db.update(billNotices).set({ dismissedAt: at, updatedAt: at }).where(eq(billNotices.id, id)).run();
+  },
+};
+
+/**
+ * A bill's own account, named by the user — see `billAccounts` in schema.
+ */
+export const billAccountRepo = {
+  /** Every live account. */
+  all(): BillAccount[] {
+    return db.select().from(billAccounts).where(isNull(billAccounts.deletedAt)).all();
+  },
+
+  /**
+   * Name an account (and its house). Keyed by the account, so saving twice —
+   * or from two phones — edits the one row. A cleared nickname or house is a
+   * real answer and is written as null, not skipped.
+   */
+  save(input: {
+    accountKey: string;
+    accountNumber: string;
+    biller: string | null;
+    nickname: string | null;
+    houseId: string | null;
+  }): void {
+    const at = now();
+    db.insert(billAccounts)
+      .values({ id: `ba_${input.accountKey}`, ...input })
+      .onConflictDoUpdate({
+        target: billAccounts.accountKey,
+        set: {
+          accountNumber: input.accountNumber,
+          biller: sql`COALESCE(${input.biller}, ${billAccounts.biller})`,
+          nickname: input.nickname,
+          houseId: input.houseId,
+          deletedAt: null,
+          updatedAt: at,
         },
       })
       .run();

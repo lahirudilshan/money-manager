@@ -1,9 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Alert, Linking, Pressable, TextInput, View } from 'react-native';
-import { Field } from '~/shared/components/forms';
-import { BottomSheet, Button, Divider, GradientButton, Label, Segmented, Surface, Text } from '~/shared/components/ui';
+import { Alert, Linking, Platform, Pressable, TextInput, View } from 'react-native';
+import { BottomSheet, Button, GradientButton, Label, Surface, Text } from '~/shared/components/ui';
 import { useModalClose } from '~/shared/hooks/useModalClose';
 import { reminderRepo } from '~/db/repositories/reminders';
 import { useTheme } from '~/shared/theme/ThemeProvider';
@@ -27,7 +26,7 @@ import {
   ensurePermissions,
   resyncReminders,
 } from '~/features/reminders/services/reminderSync';
-import { Chip, ChipRow, DateTimeField, OptionCards, REMINDERS_COLOR } from '~/features/reminders/components/ReminderParts';
+import { Chip, ChipRow, OptionCards, REMINDERS_COLOR, StartEndPicker } from '~/features/reminders/components/ReminderParts';
 
 const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -225,6 +224,7 @@ export default function ReminderForm() {
     <BottomSheet
       visible
       asRoute
+      fullScreen={Platform.OS === 'android'}
       scroll
       onClose={close}
       title={existing ? 'Edit reminder' : 'New reminder'}
@@ -236,25 +236,32 @@ export default function ReminderForm() {
       <View style={{ gap: space.sm }}>
         <View
           style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: space.sm,
-            paddingHorizontal: space.lg,
             borderRadius: radius.lg,
             backgroundColor: colors.surface,
             borderWidth: 1.5,
             borderColor: title.trim() ? colors.accent : colors.hairlineStrong,
+            paddingHorizontal: space.lg,
           }}
         >
           <TextInput
             value={title}
             onChangeText={setTitle}
-            placeholder="What to remember — “Call the bank at 3”"
+            placeholder="Title — try “Call the bank at 3”"
             placeholderTextColor={colors.inkFaint}
             autoFocus={!existing && !params.q && !params.copy}
             returnKeyType="done"
-            accessibilityLabel="Reminder"
-            style={{ flex: 1, paddingVertical: space.lg, fontSize: 19, fontWeight: '700', color: colors.ink }}
+            accessibilityLabel="Reminder title"
+            style={{ paddingVertical: space.lg, fontSize: 19, fontWeight: '700', color: colors.ink }}
+          />
+          <View style={{ height: 1, backgroundColor: colors.hairline }} />
+          <TextInput
+            value={notes}
+            onChangeText={setNotes}
+            placeholder="Notes (shown on the alert)"
+            placeholderTextColor={colors.inkFaint}
+            multiline
+            accessibilityLabel="Notes"
+            style={{ paddingVertical: space.md, minHeight: 44, fontSize: 15, color: colors.ink }}
           />
         </View>
         {reading ? (
@@ -281,24 +288,27 @@ export default function ReminderForm() {
             </View>
           </Pressable>
         ) : null}
-        <Field label="Notes" value={notes} onChangeText={setNotes} placeholder="Shown on the alert (optional)" multiline />
       </View>
 
       {/* When */}
       {section(
         'WHEN',
         <View style={{ gap: space.sm }}>
-          <Segmented
-            options={[
-              { key: 'moment', label: 'At a time', icon: 'time-outline' },
-              { key: 'window', label: 'Time window', icon: 'hourglass-outline' },
-            ]}
-            selectedKey={kind}
-            onSelect={(k) => {
-              setKind(k as 'moment' | 'window');
-              if (k === 'window' && end.getTime() <= start.getTime()) setEnd(new Date(start.getTime() + HOUR));
-            }}
-          />
+          <Surface>
+            <StartEndPicker
+              start={start}
+              end={kind === 'window' ? end : null}
+              onChangeStart={setStart}
+              onChangeEnd={(d) => {
+                if (d) {
+                  setEnd(d);
+                  setKind('window');
+                } else {
+                  setKind('moment');
+                }
+              }}
+            />
+          </Surface>
           {kind === 'moment' && !existing ? (
             <ChipRow>
               {presets.map((p) => (
@@ -306,25 +316,6 @@ export default function ReminderForm() {
               ))}
             </ChipRow>
           ) : null}
-          <Surface>
-            <View style={{ gap: space.xs }}>
-              <DateTimeField
-                label={kind === 'window' ? 'From' : 'At'}
-                value={start}
-                onChange={(d) => {
-                  const length = end.getTime() - start.getTime();
-                  setStart(d);
-                  if (kind === 'window') setEnd(new Date(d.getTime() + (length > 0 ? length : HOUR)));
-                }}
-              />
-              {kind === 'window' ? (
-                <>
-                  <Divider />
-                  <DateTimeField label="Until" value={end} onChange={setEnd} minimumDate={start} />
-                </>
-              ) : null}
-            </View>
-          </Surface>
           {kind === 'window' ? (
             <Text variant="caption" tone="secondary">
               {alert === 'nag'

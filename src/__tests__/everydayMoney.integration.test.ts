@@ -47,7 +47,8 @@ function at(iso: string) {
 
 function appBalances(): Record<AccountName, number> {
   const out = {} as Record<AccountName, number>;
-  for (const view of selectors.selectCardViews(S())) out[view.card.nickname as AccountName] = view.balanceMinor;
+  // The always-present Cash wallet (ensureCashWallet) is not part of these scenarios.
+  for (const view of selectors.selectCardViews(S())) if (view.card.id !== 'cash-wallet') out[view.card.nickname as AccountName] = view.balanceMinor;
   return out;
 }
 

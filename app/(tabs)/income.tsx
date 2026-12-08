@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { foreignLineRate, isDeclaredTwin } from '~/features/budget/logic/foreignPlan';
-import { useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { useRouter, useScrollToTop } from 'expo-router';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { Alert, ScrollView, View } from 'react-native';
-import { Field, PillSelect } from '~/shared/components/forms';
+import { Field } from '~/shared/components/forms';
 import { AccountField } from '~/features/accounts/components/AccountPicker';
 import { BankLogo } from '~/features/accounts/components/BankLogo';
 import { InterestTaxCard } from '~/features/budget/components/InterestTaxCard';
@@ -11,26 +11,39 @@ import { AppHeader, BottomSheet, Button, Divider, Empty, GradientButton, Gradien
 import { useTabBarClearance } from '~/shared/components/TabBar';
 import { convertToLocalMinor, formatAmountInput, formatMoney, parseAmount } from '~/shared/lib/money';
 import { accountName, resolveBrand } from '~/shared/data/banks';
-import { describeIncomeRate, incomeUsdRate } from '~/features/rates/logic/incomeRate';
+import { describeIncomeRate } from '~/features/rates/logic/incomeRate';
+import { formatRate } from '~/features/rates/logic/bankRates';
+import { CurrencyChips } from '~/features/rates/components/CurrencyChips';
 import {
   selectBoardTotals,
   selectCategoryViews,
-  selectTotalIncome,
+  selectIncomeBreakdown,
   useAppStore,
 } from '../../src/store/useAppStore';
 import type { Income } from '../../src/db/schema';
+import { HERO_GRADIENTS } from '~/shared/theme';
 import { useTheme } from '~/shared/theme/ThemeProvider';
 
 /** Income sources, including foreign-currency ones converted at a stored rate. */
 export default function IncomeScreen() {
-  const { colors, space } = useTheme();
+  const tabScrollRef = useRef<ScrollView>(null);
+  // Tapping this tab again while on it scrolls back to the top.
+  useScrollToTop(tabScrollRef);
+  const { colors, space, mode } = useTheme();
   const tabClearance = useTabBarClearance();
   const router = useRouter();
   const state = useAppStore();
 
-  const total = useMemo(() => selectTotalIncome(state), [state]);
+  /*
+   * One breakdown for the total AND the rows under it, so they add up: a
+   * declared salary that arrived above its plan counts the arrival in the
+   * total (820,375) — its row has to say so too, not the plan (750,000).
+   */
+  const breakdown = useMemo(() => selectIncomeBreakdown(state), [state]);
+  const total = breakdown.totalMinor;
   const totals = useMemo(() => selectBoardTotals(state), [state]);
-  const left = total - totals.plannedMinor;
+  // Planned OUT, so LEFT here is the dashboard's LEFT AFTER PLAN, not a second figure.
+  const left = total - totals.plannedOutMinor;
 
   // Income typed onto the board as a category line. Onboarding writes a salary
   // both ways, so anything the `incomes` table already declares is filtered out
@@ -49,10 +62,11 @@ export default function IncomeScreen() {
           category: view.category,
           // What actually arrived this month — "Interest · LKR 0" read as nothing
           // while 2,128 had come in against a plan of 0.
-          receivedMinor: view.subcategories.find((p) => p.id === line.id)?.actualMinor ?? 0,
+          receivedMinor:
+            breakdown.received.get(line.id) ?? view.subcategories.find((p) => p.id === line.id)?.actualMinor ?? 0,
         })),
     );
-  }, [state]);
+  }, [state, breakdown]);
 
   // null closed; '' new; an id edits that source.
   const [formId, setFormId] = useState<string | null>(null);
@@ -66,6 +80,7 @@ export default function IncomeScreen() {
       />
 
       <ScrollView
+        ref={tabScrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingTop: space.md,
@@ -75,7 +90,7 @@ export default function IncomeScreen() {
         }}
         showsVerticalScrollIndicator={false}
       >
-        <GradientCard>
+        <GradientCard gradient={HERO_GRADIENTS.income[mode]}>
           <View style={{ gap: space.lg }}>
             <View style={{ gap: 2 }}>
               <Label color="rgba(255,255,255,0.75)">MONTHLY INCOME</Label>
@@ -88,7 +103,7 @@ export default function IncomeScreen() {
               <View>
                 <Label color="rgba(255,255,255,0.65)">PLANNED OUT</Label>
                 <Text variant="figureLarge" color="#FFFFFF">
-                  {formatMoney(totals.plannedMinor, { compact: true })}
+                  {formatMoney(totals.plannedOutMinor, { compact: true })}
                 </Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
@@ -178,15 +193,16 @@ export default function IncomeScreen() {
                         const payCard = state.cards.find((c) => c.id === item.cardId) ?? null;
                         const payBrand = payCard ? resolveBrand(payCard) : null;
                         const payBankId = payBrand && payBrand.id !== 'other' ? payBrand.id : null;
-                        const live = foreignLineRate('USD', payBankId, {
+                        const code = (item.foreignCurrency || 'USD').toUpperCase();
+                        const live = foreignLineRate(code, payBankId, {
                           homeCurrency: state.currency || 'LKR',
-                          bankRates: state.bankRates,
+                          bankRatesByCurrency: state.bankRatesByCurrency,
                           rates: state.rates,
                           savedUsdRate: state.usdRate,
                         });
-                        const saved = `$${item.foreignAmount.toLocaleString()} @ ${item.foreignRate}`;
+                        const saved = `${code} ${item.foreignAmount.toLocaleString()} @ ${item.foreignRate}`;
                         return live && item.foreignRate && Math.abs(live.rate - item.foreignRate) / live.rate >= 0.01
-                          ? `${saved} · ${payBankId ? `${payBrand!.shortName} pays` : 'Banks pay'} ${live.rate} today`
+                          ? `${saved} · ${payBankId ? `${payBrand!.shortName} pays` : 'Banks pay'} ${formatRate(live.rate)} today`
                           : saved;
                       }
 
@@ -219,11 +235,21 @@ export default function IncomeScreen() {
                         </Row>
                       );
                     })()}
-                    trailing={
-                      <Text variant="figure" color={colors.completed}>
-                        {formatMoney(item.amountMinor)}
-                      </Text>
-                    }
+                    trailing={(() => {
+                      const counted = breakdown.declared.get(item.id) ?? item.amountMinor;
+                      return (
+                        <View style={{ alignItems: 'flex-end' }}>
+                          <Text variant="figure" color={colors.completed}>
+                            {formatMoney(counted)}
+                          </Text>
+                          {counted !== item.amountMinor ? (
+                            <Text variant="caption" tone="muted">
+                              {`arrived · planned ${formatMoney(item.amountMinor, { compact: true })}`}
+                            </Text>
+                          ) : null}
+                        </View>
+                      );
+                    })()}
                     chevron
                     onPress={() => setFormId(item.id)}
                     accessibilityLabel={`Edit ${item.name}, ${formatMoney(item.amountMinor)}`}
@@ -249,7 +275,12 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
   const existing = editId ? state.incomes.find((i) => i.id === editId) : undefined;
 
   const [name, setName] = useState(existing?.name ?? '');
-  const [isForeign, setIsForeign] = useState(Boolean(existing?.foreignAmount));
+  const home = (state.currency || 'LKR').toUpperCase();
+  // The currency the income is PAID in — home, or any foreign one.
+  const [currency, setCurrency] = useState(
+    existing?.foreignAmount ? (existing.foreignCurrency || 'USD').toUpperCase() : home,
+  );
+  const isForeign = currency !== home;
   // Seeded through `formatAmountInput` so an existing amount opens grouped
   // rather than gaining its separators only on the first keystroke.
   const [amount, setAmount] = useState(
@@ -263,7 +294,8 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
 
   /*
    * The rate comes from the account it is PAID INTO: that bank's TT buying
-   * rate, else the average banks pay today (see `incomeUsdRate`). It follows
+   * rate for the currency, else the average banks pay today (see
+   * `incomeForeignRate`). It follows
    * the account until the user types their own; an existing income keeps the
    * rate it was saved at and is offered today's instead.
    */
@@ -272,19 +304,27 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
   const bankId = brand && brand.id !== 'other' ? brand.id : null;
   const liveRate = useMemo(
     () =>
-      incomeUsdRate({
-        bankId,
-        bankRates: state.bankRates,
-        rates: state.rates,
-        homeCurrency: state.currency,
-        savedUsdRate: state.usdRate,
-      }),
-    [bankId, state.bankRates, state.rates, state.currency, state.usdRate],
+      isForeign
+        ? foreignLineRate(currency, bankId, {
+            homeCurrency: home,
+            bankRatesByCurrency: state.bankRatesByCurrency,
+            rates: state.rates,
+            savedUsdRate: state.usdRate,
+          })
+        : null,
+    [isForeign, currency, bankId, state.bankRatesByCurrency, state.rates, home, state.usdRate],
   );
   const [rate, setRate] = useState(
-    existing?.foreignRate ? String(existing.foreignRate) : String(liveRate?.rate ?? state.usdRate),
+    existing?.foreignRate ? String(existing.foreignRate) : String(liveRate?.rate ?? ''),
   );
   const [rateTouched, setRateTouched] = useState(Boolean(existing?.foreignRate));
+  // A different currency is a different rate: drop the typed one.
+  const firstCurrency = useRef(currency);
+  useEffect(() => {
+    if (currency === firstCurrency.current) return;
+    firstCurrency.current = currency;
+    setRateTouched(false);
+  }, [currency]);
   useEffect(() => {
     if (!rateTouched && liveRate) setRate(String(liveRate.rate));
   }, [liveRate, rateTouched]);
@@ -312,8 +352,9 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
       amountMinor: preview,
       cardId,
       foreignAmount: isForeign ? foreignMajor : null,
-      foreignRate: isForeign ? Number.parseFloat(rate) : null,
-      icon: isForeign ? 'logo-usd' : 'cash-outline',
+      foreignRate: isForeign ? Number.parseFloat(rate.split(',').join('')) : null,
+      foreignCurrency: isForeign ? currency : null,
+      icon: currency === 'USD' ? 'logo-usd' : isForeign ? 'globe-outline' : 'cash-outline',
     };
     if (editId) state.updateIncome(editId, patch);
     else
@@ -341,7 +382,7 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
       visible
       onClose={onClose}
       title={editId ? 'Edit income' : 'New income'}
-      icon={isForeign ? 'logo-usd' : 'cash-outline'}
+      icon={currency === 'USD' ? 'logo-usd' : isForeign ? 'globe-outline' : 'cash-outline'}
       iconColor={colors.accent}
       scroll
       footer={
@@ -354,17 +395,14 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
       }
     >
           <Field label="Name" value={name} onChangeText={setName} placeholder="e.g. LKR Salary" autoFocus={!editId} />
-          <PillSelect
-            label="Currency"
-            options={[
-              { key: 'local', label: 'LKR', icon: 'cash-outline' },
-              { key: 'foreign', label: 'USD', icon: 'logo-usd' },
-            ]}
-            selectedKey={isForeign ? 'foreign' : 'local'}
-            onSelect={(key) => setIsForeign(key === 'foreign')}
-          />
+          <View style={{ gap: space.xs }}>
+            <Text variant="small" tone="secondary">
+              Paid in
+            </Text>
+            <CurrencyChips value={currency} onChange={setCurrency} />
+          </View>
           <Field
-            label={isForeign ? 'Amount in USD' : 'Amount'}
+            label={isForeign ? `Amount in ${currency}` : 'Amount'}
             value={amount}
             onChangeText={setAmount}
             placeholder="0"
@@ -384,7 +422,7 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
               {liveRate && rateCaption ? (
                 rateDiffers ? (
                   <Button
-                    label={`Use ${liveRate.rate.toFixed(2)} — ${rateCaption}`}
+                    label={`Use ${formatRate(liveRate.rate)} — ${rateCaption}`}
                     icon="refresh-outline"
                     variant="ghost"
                     size="sm"
@@ -401,7 +439,7 @@ function IncomeFormModal({ editId, onClose }: { editId: string | null; onClose: 
               ) : null}
               <Surface style={{ backgroundColor: colors.accentSoft }}>
                 <Row justify="space-between">
-                  <Text variant="small">Converts to</Text>
+                  <Text variant="small">{`${currency} ${formatAmountInput(String(foreignMajor))} converts to`}</Text>
                   <Text variant="figure">{formatMoney(preview)}</Text>
                 </Row>
               </Surface>
